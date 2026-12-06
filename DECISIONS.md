@@ -188,6 +188,13 @@ Decision: Every POST requires `Content-Type: application/json` (else `400 invali
 Alternatives: Synchronizer CSRF tokens (more state and client plumbing for the same protection on a JSON API); `SameSite=Strict` (breaks top-level navigations from links into the app, and still per-site).
 Consequences: Server config gains `allowedOrigins`. Non-browser clients must send an allowed `Origin`. S11 tests form posts, foreign origins and missing origins.
 
+## D-028 — Pending registrations expire and yield to the mailbox owner; verification by POST
+Date: 2026-12-07 · Session: R0f · Status: accepted
+Context: R0 I11 and OQ-7. Pending records had no TTL (anyone could squat a username or email indefinitely), and the verification link was unspecified. An attacker could register the victim's email with their own key; if the victim, or a mail scanner pre-fetching links, opened the link, the account would activate with the attacker's key (pre-hijacking).
+Decision: Verification token = 32 random bytes, SHA-256 stored, 24 h, single use, delivered in the URL fragment and redeemed by `POST /verify {token}` from a landing page (GET never changes state). Pending records expire after 24 h. A registration for an email held only by a pending record replaces it. Reset on a pending account activates it. Reset links also carry the token in the fragment.
+Alternatives: GET link that activates directly (scanner pre-fetch activates attacker registrations); first pending registration wins (squatting).
+Consequences: S13 implements `/verify`, the TTL and the replace rule; S15 implements reset-activates-pending. The demo app needs `/verify` and `/reset` landing pages.
+
 ---
 
 ## Open questions (resolve in the session named)

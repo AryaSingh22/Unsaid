@@ -262,7 +262,13 @@ Challenge: `challenge_id` 16 random bytes, `nonce` 32 random bytes, TTL **60 s**
 2. Server validates `X` (decodes, not identity), validates the proof if policy requires it.
    `email` is **required** (D-025): it is the only channel for verification, reset and unlock.
 3. Server always answers `202 check_email`. If the username/email is free, it creates a `pending_verification` record and sends a verification link; if taken, it sends the existing owner a "someone tried to register with your address" email instead. The response is identical either way.
-4. Verification link activates the record.
+4. Verification activates the record (D-028):
+   - Token: 32 random bytes, stored as SHA-256, TTL 24 h, single use.
+   - The emailed link carries the token in the URL **fragment** (`https://app/verify#t=<token>`), so it never reaches server logs or `Referer`. The landing page posts `POST /verify {token}`. A `GET` never changes state, so mail scanners that pre-fetch links cannot activate accounts.
+   - Success → `status = active`, `200 {"status":"ok"}`; no session is created. Unknown, used or expired token → `401 invalid_credentials`.
+5. **Pending records expire** after 24 h (TTL index), freeing the username and email.
+6. **Pending never blocks the mailbox owner:** if a registration arrives for an email that is held only by a `pending_verification` record, the new registration **replaces** it (new key, new token; the old token dies). Only the mailbox owner can verify, so the latest pending registration for an address is the only one that can win. A username held only by a pending record with a *different* email stays held until it expires.
+7. Password reset (§9.4) on a `pending_verification` account sets it `active` (the mailbox is proven) and replaces the key. This also undoes a pre-hijack (someone registering with the victim's email and their own key).
 Dev/demo uses a local mail catcher (Mailpit) or console output.
 
 ### 9.2 Login
@@ -277,7 +283,7 @@ Authenticated session required. One request:
 
 ### 9.4 Password reset
 1. `POST /password/reset/request {email}` → always `202`.
-2. Server creates a 32-byte random token, stores **SHA-256(token)**, TTL 15 min, single use, emails the link.
+2. Server creates a 32-byte random token, stores **SHA-256(token)**, TTL 15 min, single use, emails the link. The token goes in the URL fragment and is posted by the landing page, as for verification (§9.1).
 3. `POST /password/reset/complete {token, new: {...registration payload}}` → atomically consumes the token, replaces the record, revokes all sessions.
 
 ### 9.5 Upgrade (crypto agility)

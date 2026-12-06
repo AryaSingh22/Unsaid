@@ -204,7 +204,7 @@ Every endpoint in SPEC §8.4 and §9:
 | # | Method + path | SPEC | Auth needed | Success |
 |---|---|---|---|---|
 | E1 | `POST /register` | §8.4, §9.1 | none | `202 {"status":"check_email"}` always |
-| E2 | email verification link | §9.1 step 4 | link token | path/format unspecified: **OQ-7** |
+| E2 | `POST /verify` | §9.1 step 4 | verification token | `200 {"status":"ok"}`; record `active` |
 | E3 | `POST /login/start` | §8.4, §9.2 | none | `200 {challenge_id, nonce, salt, kdf, mode, expires_at}` |
 | E4 | `POST /login/finish` | §8.4, §9.2, §9.5 | proof | `200` + `Set-Cookie: __Host-unsaid_session=…` (+ optional `upgrade`) |
 | E5 | `POST /password/change/start` | §9.3 | session | fresh `change-password` challenge (shape: **OQ-8**) |
@@ -266,7 +266,8 @@ Content-Type: application/json
 if the policy requires one. Then:
 - username/email free → create a `pending_verification` record (fresh `user_id`, `record_version: 1`,
   `mode: "schnorr-v1"`) and email a verification link (E2);
-- taken → email the existing owner "someone tried to register with your address"; create nothing.
+- email held only by a `pending_verification` record → replace that record (new key, new verification token) and email the new link (SPEC §9.1 step 6);
+- taken by an active account → email the existing owner "someone tried to register with your address" (capped, SPEC §10.4); create nothing.
 
 **Error cases**
 
@@ -281,10 +282,23 @@ if the policy requires one. Then:
 | unparseable JSON / wrong content type / oversized body | **OQ-13** | |
 | per-IP token bucket exhausted (default 30/min, SPEC §10.4) | `429 rate_limited` + `Retry-After` | depends only on the caller's IP |
 
-### E2 — email verification link
-SPEC §9.1 step 4: "Verification link activates the record." It names no path, method, token format,
-TTL or storage. **OQ-7** (S13 should fix it, presumably mirroring the reset token: 32 B random, store SHA-256,
-single use). Effect: `status: pending_verification → active`.
+### E2 — `POST /verify` (SPEC §9.1 steps 4–7, D-028)
+The verification email links to `https://<app>/verify#t=<token>`. The token is in the **fragment**, so it reaches neither
+server logs nor `Referer`. The landing page reads it and posts:
+```json
+{ "token": "nQ0bGJ3h2mX4w6V8yZ1aC3eE5gI7kM9oQ1sU3wY5a7c" }
+```
+Token: 32 random bytes, server stores `SHA-256(token)`, TTL 24 h, single use. `GET` never changes state, so a mail scanner
+that pre-fetches the link cannot activate anything.
+
+| Condition | Response |
+|---|---|
+| valid token | `200 {"status":"ok"}`; `status: pending_verification → active`; no session |
+| token malformed, unknown, used or expired | `401 {"error":"invalid_credentials"}` |
+| malformed body / wrong content type | `400 invalid_request` |
+
+Pending records expire after 24 h. A new E1 for an email held only by a pending record **replaces** that record and its
+token. E8 on a pending account activates it.
 
 ### E3 — `POST /login/start`
 **Request**

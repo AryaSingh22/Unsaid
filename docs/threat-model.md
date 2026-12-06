@@ -264,6 +264,7 @@ These three statements are part of the threat model. SPEC §2.3 also requires th
 | Threat | Exposure | Mitigation in SPEC |
 |---|---|---|
 | **User enumeration** via login, register, reset or timing | Fake salts, dummy-key verification, constant 202s, keyed rate limits | §9.1, §10.2–§10.4. Gaps: wrap-mode `mode` value (protocol.md OQ-25); pending/locked behaviour (OQ-16); `server_secret` breach (row 4) |
+| **Registration squatting / pre-hijacking** | Someone registers the victim's email with their own key; if the victim (or a link-prefetching mail scanner) activates it, the attacker's key guards the victim's account | §9.1 (D-028): pending records expire after 24 h; a later registration for the same email replaces a pending one; verification needs a POST from the landing page (scanners only GET); reset on a pending account activates it with the owner's new key |
 | **Account lockout DoS** | Anyone who knows a username can make 50 failures and lock it | Unlock by email only (§10.4). This trades availability for guessing resistance, and is a deliberate trade-off to document for users |
 | **Mailbox compromise** | Reset (and probably unlock) goes through email, so mailbox control is account control | Out of scope for the protocol; second-factor hook (§10.5) |
 | **Reset token leak** (logs, referrer, mail scanners) | Login-equivalent for up to 15 min | Stored only as SHA-256, single use, 15 min TTL (§9.4); never logged (§10.6) |
