@@ -73,7 +73,7 @@ Next: <next card id>
 | R0f | Spec review fixes (all R0 findings + OQ rulings) | 0 | ✅ |
 | S02 | Core types + strict encoding | 1 | ✅ |
 | S03 | Password normalization (RFC 8265) | 1 | ✅ |
-| S04 | Argon2id KDF + key derivation | 1 | ⬜ |
+| S04 | Argon2id KDF + key derivation | 1 | ✅ |
 | S05 | Transcript + Schnorr prove/verify | 1 | ⬜ |
 | S06 | Test vectors, property tests, fuzzing | 1 | ⬜ |
 | R1 | Crypto core review | 1 | ⬜ |

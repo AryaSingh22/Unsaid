@@ -6,6 +6,9 @@
 //!
 //! S03 adds RFC 8265 password and username normalization (SPEC §5, §7.1): see
 //! [`normalize_password`] and [`normalize_username`].
+//!
+//! S04 adds Argon2id key derivation (SPEC §6): [`derive_keypair`] turns a normalized password,
+//! the realm, the normalized username, the record salt and checked [`KdfParams`] into `(x, X)`.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 // Rule 5 (CLAUDE.md): no panics on untrusted input. Tests may unwrap.
@@ -23,6 +26,7 @@ pub mod encoding;
 mod error;
 mod fixed;
 mod group;
+mod kdf;
 mod kdf_params;
 mod normalize;
 mod session;
@@ -31,7 +35,8 @@ mod time;
 pub use error::Error;
 pub use fixed::{ChallengeId, Nonce, Salt};
 pub use group::{Commitment, PublicKey, Response, SecretKey};
-pub use kdf_params::{KdfAlgorithm, KdfParams, KdfWindow};
+pub use kdf::{KDF_OUTPUT_LEN, derive_keypair, kdf_salt_input};
+pub use kdf_params::{KdfAlgorithm, KdfParams, KdfWindow, kdf_v1};
 pub use normalize::{
     MAX_INPUT_LEN, MAX_NORMALIZED_LEN, NormalizedPassword, normalize_password, normalize_username,
 };
