@@ -213,6 +213,7 @@ The hedged nonce mixes the secret, the transcript, and fresh randomness, so a br
 ```
 load challenge by challenge_id with ATOMIC consume (delete-on-read); fail if missing/expired
 check challenge.username == request username
+check client_binding is in the accepted set (§13.3); absent = b"web-unbound"
 decode R strictly (canonical Ristretto); reject identity
 decode s with Scalar::from_canonical_bytes; reject non-canonical
 build ACTION from the request's `new` payload (change-password, upgrade) or b"" (login)
@@ -372,7 +373,12 @@ Evaluate WEBCAT (signed manifest verified by a browser extension before code run
 - Transcript field `client-binding` (§8.1):
   - plain web: `b"web-unbound"`,
   - extension/native: `b"origin:" || origin` where origin is obtained **from the browser** (`sender.origin` / tab URL), never from page JavaScript.
-- Server config `require_origin_binding: bool` and `expected_origin`. When true, `web-unbound` proofs are rejected.
+- `origin` is the ASCII serialization of the origin (HTML Standard): `scheme://host[:port]`, lowercase host, default port omitted, no trailing slash.
+- Server config `require_origin_binding: bool` and `expected_origin`. The verifier **never** puts a request-supplied binding into the transcript unchecked. It accepts `client_binding` only if it is (D-021):
+  - exactly `b"origin:" || expected_origin`, or
+  - absent or `b"web-unbound"`, and only when `require_origin_binding = false`.
+  Any other value → the uniform 401 (§10.1), before the transcript is built. A proof bound to another origin is therefore rejected whatever `require_origin_binding` says.
+- The same rule applies to every proof-carrying request (login, change-password, upgrade).
 - Extension (Manifest V3) bundles the same WASM SDK; the page talks to it through `window.postMessage` → content script → service worker with strict origin checks.
 
 ---
@@ -452,7 +458,7 @@ pub fn verify(ctx: &ProofContext, pk: &PublicKey, proof: &Proof) -> Result<(), E
 
 ## 16. Testing and assurance requirements
 
-- Unit tests for every module; **one tamper test per transcript field** (changing any field breaks verification), including a change/upgrade proof replayed with a substituted `new` payload.
+- Unit tests for every module; **one tamper test per transcript field** (changing any field breaks verification), including a change/upgrade proof replayed with a substituted `new` payload, and a valid proof bound to another origin (must be rejected, §13.3).
 - `test-vectors/v1.json`: inputs → normalized bytes → `x` → `X` → proof for fixed RNG seeds (test-only feature `deterministic-rng`, never in release).
 - Property tests (`proptest`): prove/verify round-trips; random byte strings never decode to valid points unexpectedly.
 - `cargo-fuzz` targets for every decoder (points, scalars, records, messages, opaque messages); CI runs each for 60 s.

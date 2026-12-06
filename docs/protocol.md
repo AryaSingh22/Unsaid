@@ -100,7 +100,7 @@ The transcript is a Merlin transcript (STROBE-128). Byte-level framing comes fro
 | 5 | `username` | UTF-8 of normalized username | var | client normalizes the typed username | normalized username of the stored challenge (equal to the request's, checked) |
 | 6 | `mode` | `schnorr-v1` \| `schnorr-bcrypt-wrap-v1` | 10 / 22 | `mode` from `login/start` (or the start response of the flow) | stored record's mode; `schnorr-v1` for unknown users (§7) |
 | 7 | `public-key` | `X` compressed | 32 | `X = x·G` it just derived | stored record's `X`, or `X_dummy` (§7) |
-| 8 | `client-binding` | `BINDING` | var | SPEC §13.3; `web-unbound` in plain web | decoded `client_binding` from the request, or `web-unbound` if absent |
+| 8 | `client-binding` | `BINDING` | var | SPEC §13.3; `web-unbound` in plain web | the request's `client_binding` **only after** it passed the accept-set check (SPEC §13.3, D-021): `origin:` ‖ `expected_origin`, or `web-unbound`/absent when `require_origin_binding = false`; anything else is rejected before the transcript is built |
 | 9 | `challenge-id` | `challenge_id` | 16 | from the start response | from the request (the challenge consumed under it) |
 | 10 | `nonce` | `nonce` | 32 | from the start response | from the **stored challenge** (never from the request) |
 | 11 | `action` | `""` (login) or `NEW_RECORD` (change-password, upgrade) | 0 / 61 | empty, or the `new` payload it is about to send | empty, or `NEW_RECORD` rebuilt from the request's `new` object |
@@ -151,6 +151,8 @@ Verifier (check order is normative; every failure gives the same 401, §10):
    The challenge is gone from here on, whatever happens next.
 2. Check `challenge.username == normalize(request.username)` (where the request carries a username) and
    `challenge.purpose == endpoint purpose` (**OQ-6**: SPEC stores the purpose but lists only the username check).
+   Check `client_binding` against the accept set (SPEC §13.3): `origin:` ‖ `expected_origin`, or absent/`web-unbound`
+   only when `require_origin_binding = false`. A binding for any other origin fails here.
 3. Decode `R` strictly (canonical Ristretto); reject the identity.
 4. Decode `s` with `Scalar::from_canonical_bytes`; reject non-canonical.
 5. Build `action` (empty for login, `NEW_RECORD` from the request's `new` for change/upgrade). Recompute `c` with the record's `X`, or `X_dummy` for an unknown user.
@@ -370,7 +372,7 @@ If the second-factor hook returns `"require_second_factor"`, the response is uns
 | `username` fails normalization | 401 |
 | `commitment` malformed / non-canonical / identity | 401 |
 | `response` malformed / `≥ ℓ` | 401 |
-| `client_binding` malformed or not acceptable under §13.3 | 401 |
+| `client_binding` malformed, for an origin other than `expected_origin`, or absent/`web-unbound` while `require_origin_binding = true` | 401 |
 | unknown user (verified against `X_dummy`, always fails) | 401 |
 | record `pending_verification` or `locked` | **OQ-16** |
 | per-account backoff active | **OQ-14** |

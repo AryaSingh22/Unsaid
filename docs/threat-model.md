@@ -216,7 +216,9 @@ The table is copied verbatim from SPEC §2.2. The reasoning for each row follows
 ### Row 9: phishing page, extension mode
 - **Why ✅ for the proof:** in extension mode the browser, not the page, supplies the origin that goes into
   the transcript's `client-binding` (SPEC §13.3). A proof made on `examp1e.com` carries that origin. The real
-  server expects its own origin and rejects the proof. A phisher who relays proofs in real time gains nothing.
+  server accepts only `origin:` ‖ its own `expected_origin` (or, if `require_origin_binding` is off, `web-unbound`), so
+  it rejects the proof (SPEC §13.3, D-021). A phisher who relays proofs in real time gains nothing. This depends on
+  the verifier checking the binding against its accept set and never trusting the request's value.
 - **Why the password is still exposed:** if the user types the password into the phishing page itself (not into
   the extension), the phisher has the password and can run an honest client against the real site (row 8).
   Extension mode stops relaying proofs; it does not stop the user from handing over the password.

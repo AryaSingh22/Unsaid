@@ -139,6 +139,13 @@ Decision: SPEC §8.1 gains `append_message(b"action", ACTION)` after `nonce` and
 Alternatives: SHA-512 of a canonical JSON `new` (needs a JSON canonicalization and an extra hash); binding only `new.public_key` (salt/kdf could then be swapped to break the account); bumping to v2 (rejected for the same reason as in D-018).
 Consequences: S05 adds `action` to `ProofContext` and a tamper test for a substituted `new` payload. Token-authorized upgrades (lazy bcrypt path) carry no proof and are not covered by this field.
 
+## D-021 — Client binding is checked against a server-side accept set
+Date: 2026-12-07 · Session: R0f · Status: accepted
+Context: R0 C2. protocol.md had the verifier use "the `client_binding` from the request". A phisher could relay an extension-made proof bound to its own origin together with that binding, and it would verify. SPEC §13.3 only rejected `web-unbound` when `require_origin_binding` was set.
+Decision: The verifier accepts `client_binding` only if it equals `origin:` ‖ `expected_origin`, or is absent/`web-unbound` while `require_origin_binding = false`. Anything else is the uniform 401 before the transcript is built. The origin is the HTML ASCII serialization (`scheme://host[:port]`, lowercase host, default port omitted, no trailing slash). The rule covers login, change-password and upgrade proofs.
+Alternatives: Always require origin binding (breaks plain web); compare origins after verification (same result, but leaves a code path that trusts the request).
+Consequences: S05/S07 test that a valid proof bound to another origin is rejected. S27 must obtain the origin from the browser in exactly this serialization.
+
 ---
 
 ## Open questions (resolve in the session named)
