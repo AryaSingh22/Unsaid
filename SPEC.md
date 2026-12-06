@@ -1,0 +1,483 @@
+# ZeroPass — Specification
+
+> Working name. Check for name clashes on npm/crates.io before the first publish (PLAN S35).
+> Status: v1 draft (Dec 2026). This file is the source of truth for *what* to build.
+> PLAN.md says *in what order*. DECISIONS.md records *why* when something here changes.
+
+---
+
+## 1. Overview
+
+ZeroPass is a password authentication library in which the client proves knowledge of a
+password with a zero-knowledge proof instead of sending it. It ships with:
+
+- a Rust crypto core compiled to WebAssembly (one build for browser and Node),
+- TypeScript client and Express server packages,
+- three authentication modes (Schnorr, hardened Schnorr, OPAQUE),
+- account lifecycle flows (change, reset, upgrade, bcrypt migration),
+- optional ZK password-policy proofs (length + blocklist non-membership, Noir),
+- a code-integrity story (reproducible builds, WEBCAT, extension mode),
+- an **attack lab** demo app that shows what each mode does and does not protect against.
+
+### 1.1 Goals
+1. Password never transmitted to the server during registration or login (given honest client code — see §2).
+2. Replayed or forged login messages are rejected.
+3. Correct, auditable cryptography: strong Fiat–Shamir, strict decoding, test vectors, formal model.
+4. Breach resistance against offline guessing via OPAQUE mode (server OPRF key stored apart from the user DB).
+5. Adoption path: drop-in Express middleware + bcrypt migration.
+6. Honest documentation of every limit.
+
+### 1.2 Non-goals
+- Replacing passkeys/WebAuthn. ZeroPass is the best way to handle passwords *where passwords still exist*; it exposes a hook for a second factor.
+- Protecting a user who types their password into a phishing site in plain web mode (§2.3).
+- Inventing new cryptography. Only the Schnorr identification protocol is implemented in-house; OPAQUE comes from an audited library.
+- Post-quantum security in v1 (roadmap §18).
+
+---
+
+## 2. Threat model (summary — full version lives in `docs/threat-model.md`, written in S01)
+
+### 2.1 Assets
+Password; derived private key `x`; stored records; session tokens; server secrets (`server_secret`, OPAQUE `ServerSetup`).
+
+### 2.2 Attackers and what each mode protects
+
+| Attacker | Mode 1/2 (Schnorr) | Mode 3 (OPAQUE) |
+|---|---|---|
+| Passive network / TLS-terminating proxy / server logs | ✅ password never sent | ✅ |
+| Replay of a captured login | ✅ single-use challenge | ✅ |
+| DB breach only (no server secrets) | ⚠️ offline guessing possible (like a strong hash) | ✅ offline guessing impossible without `ServerSetup` |
+| DB **and** server secrets breached | ⚠️ offline guessing | ⚠️ offline guessing (no precomputation) |
+| Malicious server *at login time*, honest client code | ✅ learns nothing about password | ✅ |
+| Malicious server that can **change the client code** (plain web) | ❌ can ship code that steals the password | ❌ |
+| Same, with WEBCAT / extension / native client | ✅ (code tampering detectable/blocked) | ✅ |
+| Phishing page where the user types the password (plain web) | ❌ | ❌ |
+| Same, with extension mode (origin bound by the browser) | ✅ proof unusable at the real site; password still exposed to the phishing page | same |
+| Online guessing | ✅ rate limiting §10.4 | ✅ |
+| Quantum attacker with a stored DB | ❌ recovers `x` directly from `X` | ❌ (see §18) |
+
+### 2.3 Explicit statements that must appear in `docs/security.md`
+- "In a plain web deployment, the server delivers the code that does the hashing. ZeroPass then protects against passive leaks and honest-but-breached servers, not against a server that actively serves malicious code."
+- "If you type your password into a fake site, that site has your password. Use a password manager (autofill is domain-bound) and a second factor."
+- "Mode 1/2 breach resistance is comparable to a well-parameterised Argon2id hash. Use Mode 3 for breach resistance."
+
+---
+
+## 3. Modes
+
+| Mode | Record `mode` value | Summary |
+|---|---|---|
+| 1 Schnorr | `schnorr-v1` | Educational core: Argon2id → scalar `x`, public key `X = x·G`, non-interactive Schnorr proof bound to a server challenge. |
+| 2 Hardened Schnorr | `schnorr-v1` (same wire format) | Mode 1 + everything in §10 (fake salts, dummy verification, rate limits, enumeration-safe registration, hedged nonces, zeroization). Mode 2 is what ships; Mode 1 is the same code with the hardening explained step by step in docs. |
+| 3 OPAQUE | `opaque-v1` | RFC 9807 via `opaque-ke`. Mutual authentication, breach resistance. |
+| Migration | `schnorr-bcrypt-wrap-v1` | Schnorr where the KDF input is a client-computed bcrypt hash (§9.6). |
+
+A server can hold records of different modes at the same time; the record decides the flow.
+
+---
+
+## 4. Cryptographic primitives (pinned for v1)
+
+| Purpose | Choice |
+|---|---|
+| Group | Ristretto255 (`curve25519-dalek` 4.x), base point `G = RISTRETTO_BASEPOINT_POINT` |
+| Transcript / Fiat–Shamir | `merlin` (STROBE-128) with labels from §8 |
+| Password KDF | Argon2id (`argon2` crate), RFC 9106 |
+| Hashes | SHA-512 (wide scalar derivation where not via merlin), SHA-256 (token hashing), HMAC-SHA256 (fake salts) |
+| Randomness | `OsRng` / `getrandom` (browser: `crypto.getRandomValues` via `getrandom` `js` feature) |
+| Constant-time helpers | `subtle` |
+| Secret cleanup | `zeroize` on `x`, `r`, password buffers, KDF output |
+| OPAQUE | `opaque-ke` 4.x, Ristretto255 OPRF + TripleDH key exchange + Argon2id KSF (exact type params recorded in DECISIONS at S19) |
+| Circuits | Noir + Barretenberg (versions pinned in DECISIONS at S28), Poseidon2 for in-circuit hashing |
+
+No other primitive may be added without a DECISIONS entry.
+
+---
+
+## 5. Password preprocessing
+
+1. Input is a JS string / Rust `&str` (UTF-8).
+2. Apply the **RFC 8265 OpaqueString** profile:
+   - map non-ASCII space code points to U+0020,
+   - normalize to **NFC**,
+   - reject disallowed code points per the PRECIS FreeformClass (control characters etc.),
+   - reject the empty string.
+   Use the `precis-profiles` crate if it fits; otherwise implement the subset above with
+   `unicode-normalization` and record that in DECISIONS (S03).
+3. Length limits after normalization: **min 1 byte at the protocol layer** (policy decides the real minimum, §12), **max 256 bytes UTF-8** (allows ≥ 64 characters in any script).
+4. Output: `pw_bytes` (UTF-8 of the normalized string), held in a `Zeroizing<Vec<u8>>`.
+
+Exception: `schnorr-bcrypt-wrap-v1` skips normalization because legacy bcrypt hashes were computed over raw bytes (§9.6).
+
+---
+
+## 6. Key derivation
+
+```
+kdf_out (64 bytes) = Argon2id(password = pw_bytes, salt = salt (16 bytes),
+                              m = m_kib, t = t, p = p, output_len = 64)
+x = Scalar::from_bytes_mod_order_wide(kdf_out)
+if x == 0: error (astronomically unlikely; treat as KDF failure)
+X = x · G
+```
+
+- Default parameters (`kdf_v1`): `m_kib = 19456` (19 MiB), `t = 2`, `p = 1` — the OWASP baseline. Must run on low-end mobile browsers; benchmark in S12. Raise only via the upgrade flow (§9.5).
+- Parameters are stored per record so they can change over time.
+- The client always runs the KDF in a **Web Worker** so the UI does not freeze.
+- Wide (64-byte) reduction avoids the modular bias of reducing 32 bytes.
+
+---
+
+## 7. Stored records
+
+Bytes are encoded as **base64url without padding** everywhere in JSON and in MongoDB.
+
+```jsonc
+// UserRecord
+{
+  "record_version": 1,
+  "mode": "schnorr-v1" | "opaque-v1" | "schnorr-bcrypt-wrap-v1",
+  "username": "<normalized username>",   // see §7.1
+  "user_id": "<random 16 bytes>",         // stable internal id
+  "salt": "<16 bytes>",                   // schnorr modes only
+  "kdf": { "alg": "argon2id", "m_kib": 19456, "t": 2, "p": 1 },   // schnorr modes only
+  "public_key": "<32 bytes compressed Ristretto>",               // schnorr modes only
+  "bcrypt": { "cost": 12, "salt": "<bcrypt salt string>" },      // wrap mode only
+  "opaque_record": "<bytes>",             // opaque mode only (opaque-ke ServerRegistration)
+  "email": "<optional, for reset>",
+  "status": "active" | "pending_verification" | "locked",
+  "created_at": "...", "updated_at": "..."
+}
+```
+
+### 7.1 Usernames
+Usernames are normalized with RFC 8265 **UsernameCaseMapped** (case-folded, NFC). If the app uses emails as usernames, lowercase the whole address and trim it; document the choice in DECISIONS.
+
+### 7.2 Server secrets (never in the user DB)
+- `server_secret` (32 bytes): fake salts and dummy keys (§10.2).
+- `opaque_server_setup`: OPAQUE OPRF seed + server keypair (§11).
+Loaded from environment / secret file with restricted permissions / KMS. Rotating them is a documented procedure (S33).
+
+---
+
+## 8. Schnorr protocol (modes 1, 2, wrap)
+
+### 8.1 Transcript — exact labels
+
+```
+t = Transcript::new(b"zeropass/v1/schnorr")
+t.append_message(b"purpose",        PURPOSE)           // b"login" | b"change-password" | b"upgrade"
+t.append_message(b"group",          b"ristretto255")
+t.append_message(b"generator",      G.compress().as_bytes())
+t.append_message(b"realm",          REALM)             // server-configured, e.g. b"example.com"
+t.append_message(b"username",       USERNAME_NORM)
+t.append_message(b"mode",           MODE)              // b"schnorr-v1" | b"schnorr-bcrypt-wrap-v1"
+t.append_message(b"public-key",     X_bytes)
+t.append_message(b"client-binding", BINDING)           // §13.3; b"web-unbound" in plain web mode
+t.append_message(b"challenge-id",   CHALLENGE_ID)      // 16 bytes
+t.append_message(b"nonce",          NONCE)             // 32 bytes
+t.append_message(b"commitment",     R_bytes)
+c = t.challenge_scalar(b"challenge")
+```
+
+Rule (Frozen Heart): **every public value of the statement and every value the prover sends goes into the transcript before the challenge is drawn.** Adding a field later = new protocol version.
+
+### 8.2 Prover (client)
+
+```
+x, X           = derive(pw, salt, kdf)                 // §6
+r              = hedged nonce:
+                   rng = t_clone.build_rng()
+                         .rekey_with_witness_bytes(b"x", x.as_bytes())
+                         .finalize(&mut OsRng)
+                   r = Scalar::random(&mut rng)
+R              = r · G
+c              = transcript(...R) per §8.1
+s              = r + c · x
+send (challenge_id, R, s); zeroize x, r
+```
+
+The hedged nonce mixes the secret, the transcript, and fresh randomness, so a broken RNG alone cannot cause nonce reuse.
+
+### 8.3 Verifier (server)
+
+```
+load challenge by challenge_id with ATOMIC consume (delete-on-read); fail if missing/expired
+check challenge.username == request username
+decode R strictly (canonical Ristretto); reject identity
+decode s with Scalar::from_canonical_bytes; reject non-canonical
+recompute c with the stored record's X (or dummy X, §10.2)
+accept iff s·G == R + c·X   (vartime multiscalar allowed: all inputs public)
+```
+
+Any failure → the same generic error (§10.1).
+
+### 8.4 Messages (HTTP JSON, all under a configurable base path, default `/zp`)
+
+| Step | Request | Response |
+|---|---|---|
+| Register | `POST /register` `{username, email?, salt, kdf, public_key, policy_proof?}` | `202 {"status":"check_email"}` always (§10.3) |
+| Login start | `POST /login/start` `{username}` | `200 {challenge_id, nonce, salt, kdf, mode, expires_at}` |
+| Login finish | `POST /login/finish` `{challenge_id, username, commitment, response, client_binding?}` | `200` + session cookie, or `401 {"error":"invalid_credentials"}` |
+
+Challenge: `challenge_id` 16 random bytes, `nonce` 32 random bytes, TTL **60 s**, single use, stored with the username and purpose.
+
+---
+
+## 9. Lifecycle flows
+
+### 9.1 Registration (enumeration-safe)
+1. Client normalizes, picks a fresh 16-byte salt, derives `X`, optionally builds a policy proof (§12), posts.
+2. Server validates `X` (decodes, not identity), validates the proof if policy requires it.
+3. Server always answers `202 check_email`. If the username/email is free, it creates a `pending_verification` record and sends a verification link; if taken, it sends the existing owner a "someone tried to register with your address" email instead. The response is identical either way.
+4. Verification link activates the record.
+Dev/demo uses a local mail catcher (Mailpit) or console output.
+
+### 9.2 Login
+`login/start` → client derives `x` with returned salt/kdf → proof → `login/finish` → session.
+
+### 9.3 Password change
+Authenticated session required. One request:
+`POST /password/change {challenge_id, commitment, response, new: {salt, kdf, public_key, policy_proof?}}`
+- Proof uses `purpose = change-password` with a fresh challenge from `POST /password/change/start`.
+- Server verifies the proof against the current record and swaps the record in a single atomic update (compare-and-swap on `updated_at`).
+- All other sessions are revoked.
+
+### 9.4 Password reset
+1. `POST /password/reset/request {email}` → always `202`.
+2. Server creates a 32-byte random token, stores **SHA-256(token)**, TTL 15 min, single use, emails the link.
+3. `POST /password/reset/complete {token, new: {...registration payload}}` → atomically consumes the token, replaces the record, revokes all sessions.
+
+### 9.5 Upgrade (crypto agility)
+If a record's `record_version`, `mode` or `kdf` is older than the server's current default, the `login/finish` success response includes `{"upgrade": {"kdf": ..., "challenge_id": ..., "nonce": ...}}`. The client, still holding the password in memory, derives the new key and posts
+`POST /upgrade {challenge_id, commitment, response, new: {...}}` with `purpose = upgrade`, proving the *old* key. The server swaps the record atomically. The client then wipes the password.
+
+### 9.6 bcrypt migration
+**Lazy path (default):** a legacy endpoint verifies the bcrypt hash one last time (the password travels once over TLS), then the response asks the client to upgrade (§9.5 flow with a registration payload). On success the bcrypt hash is deleted.
+
+**Instant wrapping (`tools/migrate-bcrypt`):** for every legacy record with bcrypt hash `h`:
+```
+salt = random 16 bytes
+x = wide_reduce(Argon2id(h_bytes, salt, kdf_v1)) ; X = x·G
+store mode = schnorr-bcrypt-wrap-v1, bcrypt {cost, salt}, salt, kdf, public_key
+DELETE h  (h is now login-equivalent — must not survive)
+```
+At login the client computes `h = bcrypt(raw_password_bytes, cost, bcrypt_salt)` in WASM, then continues as §8.2 with `h` as the KDF input. Notes: no OpaqueString normalization (legacy bytes); bcrypt's 72-byte truncation is inherited; records move to `schnorr-v1` via the upgrade flow on the next login.
+
+---
+
+## 10. Server behaviour (hardening = Mode 2)
+
+### 10.1 Uniform errors
+Every authentication failure (unknown user, wrong proof, expired/missing challenge, malformed point) returns `401 {"error":"invalid_credentials"}` with the same headers. Internal logs keep the real reason.
+
+### 10.2 Unknown users
+`login/start` for an unknown username returns a normal-looking response:
+- `salt = HMAC-SHA256(server_secret, "zp/fake-salt/" || username)[0..16]` (stable per username),
+- `kdf = current default`, `mode = "schnorr-v1"`,
+- a real stored challenge.
+`login/finish` then verifies against a dummy key `X_dummy = wide_reduce(HMAC-SHA512(server_secret, "zp/fake-key/" || username)) · G` so the work done matches a real verification. Response timing for real and unknown users must be within noise (smoke test in S07).
+
+### 10.3 Registration
+Identical responses for free and taken usernames (§9.1).
+
+### 10.4 Rate limiting and lockout (NIST SP 800-63B-4 aligned)
+- Per account: after 5 consecutive failures, exponential backoff starting at 1 s, doubling, capped at 15 min.
+- Per account: at 50 consecutive failures → `locked`, unlock only through the email flow. (NIST caps consecutive failures at 100 before the verifier must act.)
+- Per IP: token bucket on `login/start` and `register` (default 30/min), configurable.
+- A successful login resets the account counter.
+- Limits apply to unknown usernames too (keyed by normalized username), so they do not reveal existence.
+
+### 10.5 Sessions
+- 32 random bytes → cookie `zp_session` (`HttpOnly; Secure; SameSite=Lax; Path=/`), stored as SHA-256 in the DB.
+- Default absolute lifetime 24 h, idle 2 h; configurable.
+- Revocation API: per session, all sessions for a user.
+- Optional second-factor hook: `onPrimaryAuthSuccess(user) => Promise<"done" | "require_second_factor">`.
+
+### 10.6 Logging rules
+Never log: password, `pw_bytes`, `x`, `r`, `s`, KDF output, session tokens, reset tokens, `server_secret`.
+Log: event type, `user_id` (or HMAC of username for unknown users), result, coarse IP (/24 or /48), timestamp. A CI grep check (S11) fails the build on obvious violations.
+
+### 10.7 Challenge store
+Interface with `put(challenge)`, `consume(challenge_id) -> Option<Challenge>` (atomic delete-on-read). MongoDB implementation: TTL index on `expires_at` + `findOneAndDelete`.
+
+---
+
+## 11. OPAQUE mode (Mode 3)
+
+- Library: `opaque-ke` 4.x (audited by NCC Group in 2021 at v0.5.0; fixes in v1.2.0+). **No custom OPAQUE code.**
+- Ciphersuite: Ristretto255 OPRF, TripleDH over Ristretto255 with SHA-512, Argon2id key-stretching function with `kdf_v1` parameters.
+- `ServerSetup` generated once, stored as a server secret (§7.2), never in the user DB. DB breach alone ⇒ no offline guessing.
+- Unknown users: use the library's built-in dummy-record handling.
+- Mutual authentication: the client checks the server's key-exchange message; a mismatch aborts the login.
+- Messages: `/opaque/register/start|finish`, `/opaque/login/start|finish` carrying opaque-ke's serialized messages (base64url), plus the same session handling (§10.5).
+- Enumeration, rate limits, logging, lifecycle (§9, §10) apply the same way; password change/reset re-run OPAQUE registration.
+- Optional: use the OPAQUE `session_key` for channel binding of the session token (stretch, documented if not done).
+
+---
+
+## 12. Password policy and ZK policy proofs
+
+### 12.1 Policy (NIST SP 800-63B-4, final July 2025)
+- **No composition rules** (no "must contain a digit/symbol").
+- Minimum length: **15 characters** when the password is the only factor, **8** when a second factor is enabled. Configurable.
+- Maximum: at least 64 characters accepted (256 bytes, §5).
+- **Blocklist screening is mandatory.**
+- No periodic forced rotation; force change only on evidence of compromise.
+- Allow paste and password-manager autofill (`autocomplete="new-password"` / `"current-password"`).
+
+### 12.2 Enforcement layers
+1. **Client-side UX check** (always): length + blocklist with clear guidance messages.
+2. **HIBP fallback** (client-side, optional): Pwned Passwords range API — send only the first 5 hex chars of SHA-1, request with `Add-Padding: true`.
+3. **ZK policy proof** (optional, Noir): lets the server *verify* the policy was met without seeing the password.
+
+### 12.3 ZK policy circuit (`circuits/policy`)
+- Private inputs: `pw` (padded to 256 bytes), `len`, blocklist neighbour leaves `low`, `high`, their Merkle paths.
+- Public inputs: `min_len`, `blocklist_root`, `reg_binding`.
+- Constraints:
+  1. `len >= min_len`, bytes after `len` are zero, `len <= 256`.
+  2. `h = Poseidon2(pack(pw, len))` (31-byte chunks → field elements; same packing as the blocklist builder).
+  3. `low < h < high`, `low` and `high` are adjacent leaves (index `i` and `i+1`) under `blocklist_root`.
+  4. `reg_binding` is constrained (e.g. `assert(reg_binding != 0)`) so it cannot be optimized out.
+- `reg_binding = Field(SHA-256(canonical JSON of the registration payload without the proof)[0..31])` — ties the proof to this registration so it cannot be replayed.
+- Blocklist: built by `tools/blocklist` from a public common-password list with a permissive license (verify license in S29), normalized with OpaqueString, hashed with the same Poseidon2 packing, sorted, with sentinels `0` and `p−1`, Merkle tree of fixed depth (default 17).
+- Verification on the server with NoirJS / bb.js.
+
+### 12.4 Known limitation (must be documented)
+The proof shows "the client knows *a* password that satisfies the policy". It does **not** prove that this password is the one behind `X`, because Argon2id cannot be proven in a circuit at reasonable cost. A modified client can therefore lie; the proof protects against honest-client bugs and makes policy *auditable*, not tamper-proof. Linking the two is listed as research in §18.
+
+---
+
+## 13. Code integrity and extension mode
+
+### 13.1 Reproducible builds
+- `rust-toolchain.toml`, pinned `wasm-pack`/`wasm-bindgen` versions, committed lockfiles, `SOURCE_DATE_EPOCH`.
+- CI builds the WASM + JS bundles twice in clean environments and fails if the hashes differ.
+- Each release publishes SHA-256 hashes and SRI strings for the bundles.
+
+### 13.2 WEBCAT
+Evaluate WEBCAT (signed manifest verified by a browser extension before code runs). In S26 read the current WEBCAT docs; if tooling is usable, ship a manifest for the demo; otherwise document the integration plan in `docs/code-integrity.md`.
+
+### 13.3 Client binding and extension mode
+- Transcript field `client-binding` (§8.1):
+  - plain web: `b"web-unbound"`,
+  - extension/native: `b"origin:" || origin` where origin is obtained **from the browser** (`sender.origin` / tab URL), never from page JavaScript.
+- Server config `require_origin_binding: bool` and `expected_origin`. When true, `web-unbound` proofs are rejected.
+- Extension (Manifest V3) bundles the same WASM SDK; the page talks to it through `window.postMessage` → content script → service worker with strict origin checks.
+
+---
+
+## 14. Attack lab (`apps/demo`)
+
+React + Express + MongoDB. Side-by-side "Legacy (bcrypt, password sent)" vs "ZeroPass" login. Panels:
+
+1. **Network inspector** — shows the exact request bodies of both logins.
+2. **Replay** — captures a ZeroPass `login/finish` body and resends it → rejected (challenge consumed).
+3. **Breach + dictionary attack** — dumps the demo DB and runs a cracker (Web Worker) with a small wordlist against bcrypt, `schnorr-v1` and `opaque-v1` records. Expected: weak passwords fall for bcrypt and Schnorr at similar rates; OPAQUE records cannot be attacked without `ServerSetup`.
+4. **Nonce reuse** — with Cargo feature `insecure-demo`, the client reuses `r`; the panel recovers `x = (s1 − s2) / (c1 − c2)` and logs in as the victim.
+5. **Phishing** — a fake login page captures the password (plain web), then the same with extension mode showing the binding mismatch.
+
+`insecure-demo` safety: compile-time feature only, a red banner whenever it is on, and a CI check that release artifacts do not contain it.
+
+---
+
+## 15. Repository layout and public APIs
+
+```
+zeropass/
+├── CLAUDE.md  SPEC.md  PLAN.md  DECISIONS.md  README.md  SECURITY.md  LICENSE-MIT  LICENSE-APACHE
+├── docs/            protocol.md threat-model.md security.md benchmarks.md code-integrity.md pq-roadmap.md reviews/
+├── crates/
+│   ├── zeropass-core/     # types, encoding, normalization, KDF, transcript, Schnorr prove/verify
+│   ├── zeropass-server/   # server state machine, traits (UserStore, ChallengeStore, RateLimiter, Clock)
+│   ├── zeropass-opaque/   # opaque-ke wrapper
+│   └── zeropass-wasm/     # wasm-bindgen bindings (targets: web, nodejs)
+├── packages/
+│   ├── client/            # @zeropass/client (TS, Web Worker)
+│   ├── server/            # @zeropass/server (Express router + Mongo adapters)
+│   └── react/             # @zeropass/react (hook) — later
+├── circuits/policy/       # Noir
+├── tools/                 # migrate-bcrypt, blocklist
+├── extension/             # MV3 extension
+├── apps/demo/             # attack lab
+├── formal/                # ProVerif model
+├── test-vectors/          # v1.json
+└── fuzz/                  # cargo-fuzz targets
+```
+
+### 15.1 Client API (TypeScript)
+```ts
+const zp = createZeroPassClient({ baseUrl: "/zp", realm: "example.com" });
+await zp.register({ username, email, password, policyProof: true });
+await zp.login({ username, password });            // handles upgrade automatically
+await zp.changePassword({ oldPassword, newPassword });
+await zp.completeReset({ token, newPassword });
+```
+
+### 15.2 Server API (Express)
+```ts
+app.use("/zp", zeroPassRouter({
+  realm: "example.com",
+  serverSecret: process.env.ZP_SERVER_SECRET,
+  opaqueServerSetup: process.env.ZP_OPAQUE_SETUP,   // mode 3
+  stores: mongoStores(db),
+  mail: mailer,
+  policy: { minLength: 15, requireProof: false },
+  rateLimit: { /* §10.4 defaults */ },
+  requireOriginBinding: false,
+  onPrimaryAuthSuccess: async (user) => "done",
+}));
+app.get("/me", requireSession(), handler);
+```
+
+### 15.3 Rust API (core)
+```rust
+pub fn normalize_password(s: &str) -> Result<Zeroizing<Vec<u8>>, Error>;
+pub fn derive_keypair(pw: &[u8], salt: &[u8; 16], kdf: &KdfParams) -> Result<(SecretKey, PublicKey), Error>;
+pub fn prove(ctx: &ProofContext, sk: &SecretKey, pk: &PublicKey) -> Proof;              // ctx = purpose, realm, username, mode, binding, challenge
+pub fn verify(ctx: &ProofContext, pk: &PublicKey, proof: &Proof) -> Result<(), Error>;
+```
+
+---
+
+## 16. Testing and assurance requirements
+
+- Unit tests for every module; **one tamper test per transcript field** (changing any field breaks verification).
+- `test-vectors/v1.json`: inputs → normalized bytes → `x` → `X` → proof for fixed RNG seeds (test-only feature `deterministic-rng`, never in release).
+- Property tests (`proptest`): prove/verify round-trips; random byte strings never decode to valid points unexpectedly.
+- `cargo-fuzz` targets for every decoder (points, scalars, records, messages, opaque messages); CI runs each for 60 s.
+- No secret-dependent branches in our code; comparisons through `subtle`.
+- `cargo clippy -- -D warnings`, `cargo audit`, `npm audit` in CI.
+- Playwright end-to-end tests for every flow in §9.
+- ProVerif model (`formal/`) of Modes 1/2: injective agreement on login, replay resistance, and a `weaksecret` query on the password showing offline guessing once `X` leaks (expected result — documents the Mode 1/2 limit).
+- Circuit tests: valid / short / blocklisted / boundary inputs; review for under-constrained signals.
+
+## 17. Performance targets
+
+| Operation | Target |
+|---|---|
+| Client KDF + proof, desktop browser | ≤ 400 ms |
+| Client KDF + proof, mid-range Android | ≤ 1.5 s |
+| Server Schnorr verification | ≤ 1 ms |
+| OPAQUE login server cost | measured and published (S21) |
+| Policy proof generation in browser | measured; acceptable if ≤ 10 s (it is optional) |
+| WASM bundle (gzipped, no circuits) | ≤ 300 KB |
+
+## 18. Roadmap / research (not v1)
+- **Post-quantum:** a quantum attacker recovers `x` from `X` directly, and OPAQUE's OPRF has no efficient PQ replacement yet. Track the hybrid PQ aPAKE work (draft-vos-cfrg-pqpake, CPaceOQUAKE+). v1 provides crypto agility (record versions, upgrade flow) so a hybrid mode can be added later. Write `docs/pq-roadmap.md` (S33).
+- Linking policy proofs to `X` (§12.4).
+- Threshold OPAQUE (split the OPRF key across servers).
+- Auth.js provider, mobile native SDKs.
+
+## 19. Compliance mapping — NIST SP 800-63B-4
+
+| Requirement | Where |
+|---|---|
+| No composition rules | §12.1 |
+| Length minimums (15 single-factor / 8 with MFA) | §12.1 |
+| Blocklist screening | §12.2, §12.3 |
+| ≥ 64-character maximum | §5, §12.1 |
+| Rate limiting, ≤ 100 consecutive failures | §10.4 |
+| No forced periodic rotation | §12.1 |
+| Paste / password managers allowed | §12.1 |
+| Salted, memory-hard storage | §6 (client-side Argon2id) / §11 |

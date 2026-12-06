@@ -1,0 +1,460 @@
+# ZeroPass — Implementation Plan
+
+> Session-by-session build plan for Claude Code. One session = one card below.
+> SPEC.md = what to build · DECISIONS.md = why things changed · CLAUDE.md = standing rules.
+> **MVP line:** finishing Phase 0–2 + Phase 5 (attack lab) gives a complete, demo-able portfolio project.
+> Everything after that takes it toward production grade.
+
+---
+
+## How to run a session
+
+### Rules
+1. **Fresh context every session.** Start a new Claude Code session (or `/clear`). Never chain two cards in one context.
+2. **One card per session.** If a card turns out too big, stop, split it into `SNNa` / `SNNb` in this file, and commit the split.
+3. **Branch per session:** `git switch -c sNN-short-name`. Merge to `main` only after the card's *Done when* checks pass.
+4. **Review gates:** after each phase there is a review session (`RN`) in a **new** session that did not write the code. Reviews write findings only; fixes happen in a separate `RNf` session.
+5. **Tags:** after a review's fixes are merged, tag `review-RN`. The next review covers `git diff review-R(N-1)..HEAD`.
+6. **Status:** update the status table at the end of every session (⬜ todo · 🟨 in progress · ✅ done · 🔁 needs fix · ⏭ skipped).
+
+### Build session — starter prompt (copy, replace `SNN`)
+```
+Read CLAUDE.md. Then read only the PLAN.md card for SNN and the SPEC.md sections it lists.
+Read only the files the card lists under "Read"; ask me before reading anything else.
+Implement only SNN on branch sNN-<name>. Do not start the next card.
+Before finishing: run every check under "Done when" and show me the output.
+Then: tick SNN in PLAN.md's status table, add any decision you made to DECISIONS.md
+(next D-number), commit with message "SNN: <summary>", and print the end-of-session log.
+```
+
+### Review session — starter prompt (copy, replace `RN`)
+```
+Read CLAUDE.md and the PLAN.md card for RN. You are a reviewer, not the author.
+Do not modify source code. Review `git diff review-R<N-1>..HEAD` (or the whole repo for R0/R8)
+against SPEC.md and the RN checklist. Write findings to docs/reviews/RN.md, ranked
+critical / important / minor, each with file:line, the problem, and a suggested fix.
+End with a fix list I can hand to an RNf session, then stop.
+```
+
+### Fix session — starter prompt
+```
+Read CLAUDE.md and docs/reviews/RN.md. Fix only the critical and important findings
+(minor ones only if trivial). One commit per finding: "RNf: <finding id> <summary>".
+Run all checks from the cards in this phase. Update the status table, then tell me
+to tag review-RN after I merge.
+```
+
+### End-of-session log (Claude prints this; paste it into your claude.ai project-log chat)
+```
+Session: SNN — <title>          Branch: sNN-<name>   Commit: <hash>
+Status: done | partial | blocked
+Done: <3–5 bullets>
+Checks: <commands run + pass/fail>
+Decisions: <D-numbers or "none">
+Open issues / follow-ups: <bullets>
+Next: <next card id>
+```
+
+### Context-cost habits
+- Cards list exactly what to read; don't let the session explore the whole repo.
+- Keep CLAUDE.md short; detail lives in SPEC/PLAN.
+- If a session gets long, `/compact` with "keep: card SNN goal, files touched, failing checks".
+
+---
+
+## Status
+
+| ID | Title | Phase | Status |
+|---|---|---|---|
+| S00 | Repo scaffold + CI | 0 | ⬜ |
+| S01 | Protocol doc + threat model | 0 | ⬜ |
+| R0 | Spec review | 0 | ⬜ |
+| S02 | Core types + strict encoding | 1 | ⬜ |
+| S03 | Password normalization (RFC 8265) | 1 | ⬜ |
+| S04 | Argon2id KDF + key derivation | 1 | ⬜ |
+| S05 | Transcript + Schnorr prove/verify | 1 | ⬜ |
+| S06 | Test vectors, property tests, fuzzing | 1 | ⬜ |
+| R1 | Crypto core review | 1 | ⬜ |
+| S07 | Server state machine + traits | 2 | ⬜ |
+| S08 | Rate limiting + lockout | 2 | ⬜ |
+| S09 | WASM bindings | 2 | ⬜ |
+| S10 | @zeropass/client | 2 | ⬜ |
+| S11 | @zeropass/server (Express + Mongo + sessions) | 2 | ⬜ |
+| S12 | Minimal demo + e2e + device benchmark | 2 | ⬜ |
+| R2 | Integration + clarity review | 2 | ⬜ |
+| S13 | Enumeration-safe registration + email | 3 | ⬜ |
+| S14 | Password change | 3 | ⬜ |
+| S15 | Password reset | 3 | ⬜ |
+| S16 | Record versioning + upgrade flow | 3 | ⬜ |
+| S17 | bcrypt lazy migration | 3 | ⬜ |
+| S18 | bcrypt instant wrapping | 3 | ⬜ |
+| R3 | Lifecycle security review | 3 | ⬜ |
+| S19 | zeropass-opaque crate | 4 | ⬜ |
+| S20 | OPAQUE through WASM + packages | 4 | ⬜ |
+| S21 | Mutual auth check + benchmarks | 4 | ⬜ |
+| R4 | OPAQUE review | 4 | ⬜ |
+| S22 | Attack lab shell + network inspector | 5 | ⬜ |
+| S23 | Replay + breach/dictionary demos | 5 | ⬜ |
+| S24 | Nonce-reuse + phishing demos | 5 | ⬜ |
+| R5 | Attack lab review | 5 | ⬜ |
+| S25 | Reproducible builds + SRI | 6 | ⬜ |
+| S26 | WEBCAT spike | 6 | ⬜ |
+| S27 | Extension mode (origin binding) | 6 | ⬜ |
+| R6 | Code-integrity review | 6 | ⬜ |
+| S28 | Noir setup + length circuit | 7 | ⬜ |
+| S29 | Blocklist builder | 7 | ⬜ |
+| S30 | Non-membership circuit + integration | 7 | ⬜ |
+| S31 | HIBP client fallback + policy UX | 7 | ⬜ |
+| R7 | Circuit review | 7 | ⬜ |
+| S32 | ProVerif model | 8 | ⬜ |
+| S33 | Security docs + PQ roadmap + README | 8 | ⬜ |
+| S34 | Passport strategy + React hook | 8 | ⬜ |
+| S35 | Release v0.1.0 | 8 | ⬜ |
+| R8 | Final full-repo review | 8 | ⬜ |
+
+---
+
+## Phase 0 — Foundation
+
+### S00 — Repo scaffold + CI
+- **Spec:** §15 (layout), §16 (CI checks)
+- **Read:** CLAUDE.md, SPEC.md §15–16 only
+- **Do:**
+  - Cargo workspace with empty crates `zeropass-core`, `zeropass-server`, `zeropass-opaque`, `zeropass-wasm`; `rust-toolchain.toml` (pin stable).
+  - pnpm workspace with empty `packages/client`, `packages/server`; TypeScript strict config; vitest.
+  - Folders from §15 with `.gitkeep`; `.gitignore`; `LICENSE-MIT`, `LICENSE-APACHE`; `SECURITY.md` stub; `README.md` stub.
+  - GitHub Actions: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `pnpm -r test`, `cargo audit`.
+  - `docs/reviews/` folder.
+- **Done when:** `cargo test` and `pnpm -r test` pass locally on WSL; CI workflow file is valid (`act` optional).
+- **Out of scope:** any crypto code.
+
+### S01 — Protocol doc + threat model
+- **Spec:** §2, §7, §8, §9, §10
+- **Read:** SPEC.md §2, §7–10
+- **Do:**
+  - `docs/protocol.md`: byte-level description of every message and the transcript (§8.1), with an example JSON for each endpoint, every error case, and state diagrams (Mermaid) for login, change, reset, upgrade.
+  - `docs/threat-model.md`: assets, attackers, trust boundaries diagram, the full §2.2 table with reasoning per row, and the §2.3 statements.
+- **Done when:** both docs exist; every endpoint in SPEC §8.4/§9 appears in protocol.md; every row of §2.2 is explained.
+- **Out of scope:** code.
+
+### R0 — Spec review (new session)
+- **Scope:** SPEC.md, docs/protocol.md, docs/threat-model.md (whole files)
+- **Checklist:**
+  - Transcript includes every public value and every prover message (Frozen Heart rule).
+  - Every flow has replay protection and a uniform failure response.
+  - Nothing in the protocol leaks user existence (login, register, reset, timing).
+  - Records never hold anything login-equivalent (except the documented wrap-mode caveat).
+  - Every limitation in §2 is stated plainly somewhere a user will read it.
+  - Contradictions between SPEC, protocol.md and threat-model.md.
+- **Output:** docs/reviews/R0.md → R0f fixes → tag `review-R0`.
+
+---
+
+## Phase 1 — Crypto core (`crates/zeropass-core`)
+
+### S02 — Core types + strict encoding
+- **Spec:** §4, §7 (encoding), §8.3 (decode rules)
+- **Read:** crates/zeropass-core/
+- **Do:**
+  - Newtypes `PublicKey`, `SecretKey` (zeroize-on-drop, no `Debug` that prints bytes), `Commitment`, `Response`, `Salt`, `ChallengeId`, `Nonce`.
+  - Strict decoding: canonical Ristretto only, reject identity; `Scalar::from_canonical_bytes` only.
+  - base64url (no padding) helpers; `serde` support.
+  - `Error` enum with no secret data in messages.
+- **Done when:** tests cover non-canonical point, identity point, non-canonical scalar, wrong lengths, bad base64; `cargo clippy -D warnings` clean.
+- **Out of scope:** KDF, proofs.
+
+### S03 — Password normalization (RFC 8265 OpaqueString)
+- **Spec:** §5, §7.1
+- **Read:** crates/zeropass-core/src/lib.rs, error module
+- **Do:**
+  - `normalize_password()` per §5 (try `precis-profiles`; fall back to `unicode-normalization` subset and record D-entry).
+  - `normalize_username()` (UsernameCaseMapped).
+  - Max 256 bytes after normalization.
+- **Done when:** tests: NFC vs NFD inputs give identical bytes; U+00A0/U+3000 map to U+0020; control chars rejected; empty rejected; 64 Devanagari chars accepted; 257-byte input rejected.
+- **Out of scope:** KDF.
+
+### S04 — Argon2id KDF + key derivation
+- **Spec:** §6
+- **Read:** core types + normalization modules
+- **Do:**
+  - `KdfParams` (versioned, serde), `kdf_v1()` default.
+  - `derive_keypair()` → 64-byte Argon2id → `from_bytes_mod_order_wide` → reject zero → `X = x·G`; zeroize intermediates.
+  - Criterion bench for `kdf_v1`.
+- **Done when:** same inputs → same `X`; different salt/params/password → different `X`; bench runs; no `unsafe`.
+- **Out of scope:** proofs.
+
+### S05 — Transcript + Schnorr prove/verify
+- **Spec:** §8.1–8.3, §15.3
+- **Read:** core types, kdf module
+- **Do:**
+  - `ProofContext {purpose, realm, username, mode, client_binding, challenge_id, nonce}`.
+  - Transcript builder with the **exact** labels of §8.1 (one function, used by both prover and verifier).
+  - `prove()` with the hedged nonce (§8.2); `verify()` per §8.3.
+- **Done when:**
+  - happy path verifies;
+  - **one tamper test per transcript field** (11 fields) + tampered `R` + tampered `s` all fail;
+  - wrong public key fails; identity `R` rejected;
+  - all tests pass, clippy clean.
+- **Out of scope:** server state, storage.
+
+### S06 — Test vectors, property tests, fuzzing
+- **Spec:** §16
+- **Read:** crates/zeropass-core/src/
+- **Do:**
+  - Test-only feature `deterministic-rng`; generator writes `test-vectors/v1.json` (≥ 5 vectors incl. Unicode passwords); a test reads it back and checks every step.
+  - `proptest` round-trips; random bytes → decoders never panic.
+  - `fuzz/` with cargo-fuzz targets for point, scalar, proof and record decoding.
+  - CI job: each fuzz target runs 60 s (nightly toolchain job).
+- **Done when:** vectors committed and verified by tests; `cargo +nightly fuzz run <target> -- -max_total_time=60` clean for each target.
+
+### R1 — Crypto core review (new session)
+- **Scope:** `git diff review-R0..HEAD` (crates/zeropass-core, fuzz, test-vectors)
+- **Checklist:**
+  - Transcript labels match SPEC §8.1 exactly and in order; prover and verifier share one builder.
+  - Hedged nonce implemented as specified; no way to pass a caller-chosen `r` outside `insecure-demo`.
+  - Secrets: zeroize on drop, no `Debug`/`Display` leaks, no logging, no secret-dependent branches.
+  - Decoding strictness everywhere; no `unwrap()` on untrusted input.
+  - `deterministic-rng` cannot be enabled in release builds.
+  - Code clarity: module boundaries, naming, doc comments on public API.
+- **Output:** docs/reviews/R1.md → R1f → tag `review-R1`.
+
+---
+
+## Phase 2 — Server, bindings, packages
+
+### S07 — Server state machine + traits (`crates/zeropass-server`)
+- **Spec:** §8.3, §8.4, §10.1–10.3, §10.7
+- **Read:** zeropass-core public API (lib.rs + docs), SPEC sections
+- **Do:**
+  - Traits: `UserStore`, `ChallengeStore` (atomic `consume`), `Clock`, `RateLimiter` (stub until S08).
+  - In-memory implementations.
+  - `register()`, `login_start()`, `login_finish()` with uniform errors, fake salt + dummy key for unknown users.
+- **Done when:** tests: real login works; replayed finish fails; expired challenge fails; challenge for user A used for user B fails; unknown-user start response has the same shape and stable salt; timing smoke test (1 000 runs real vs unknown, medians within 10%).
+- **Out of scope:** HTTP, Mongo.
+
+### S08 — Rate limiting + lockout
+- **Spec:** §10.4
+- **Read:** zeropass-server traits + login functions
+- **Do:** account backoff (5 fails → 1 s doubling, cap 15 min), lock at 50, per-IP token bucket, reset on success, applies to unknown usernames.
+- **Done when:** tests with a fake clock cover every threshold; locked account rejects even a correct proof.
+
+### S09 — WASM bindings (`crates/zeropass-wasm`)
+- **Spec:** §15.3, D-entries on single WASM build
+- **Read:** core + server public APIs
+- **Do:** wasm-bindgen exports for client functions (normalize, derive, prove) and server functions (verify helpers); build for `web` and `nodejs` targets; `getrandom` js feature.
+- **Done when:** `wasm-pack test --node` passes; a Node script verifies a proof created by the web build (same bytes as test vectors).
+
+### S10 — `@zeropass/client`
+- **Spec:** §6 (Web Worker), §15.1
+- **Read:** packages/client, wasm bindings `.d.ts`
+- **Do:** `createZeroPassClient()`, `register()`, `login()`; Argon2 + proof run inside a Web Worker; typed errors; password string dropped from memory as soon as possible.
+- **Done when:** vitest tests (node build of wasm, mocked fetch) pass for register + login; bundle size reported.
+
+### S11 — `@zeropass/server` (Express + Mongo + sessions)
+- **Spec:** §8.4, §10.5–10.7, §15.2
+- **Read:** packages/server, wasm bindings, zeropass-server API
+- **Do:** `zeroPassRouter()`, Mongo adapters (TTL index + `findOneAndDelete` for challenges), session cookie + hashed token store, `requireSession()`, logging per §10.6; CI grep check for forbidden log fields.
+- **Done when:** supertest integration tests for register/login/replay/unknown user against a test Mongo (docker or `mongodb-memory-server`); log check passes.
+
+### S12 — Minimal demo + e2e + device benchmark
+- **Spec:** §17
+- **Read:** packages/*, apps/demo (new)
+- **Do:** minimal React + Express app (register, login, `/me`); Playwright e2e for register → login → me → logout; `/bench` page timing KDF + proof; record desktop + at least one Android phone result in `docs/benchmarks.md`.
+- **Done when:** Playwright passes; benchmark numbers recorded; if Android > 1.5 s, add a D-entry with the decision (keep params / lower / accept).
+
+### R2 — Integration + clarity review (new session)
+- **Scope:** `git diff review-R1..HEAD`
+- **Checklist:** enumeration on every endpoint; uniform 401s; cookie flags; secrets never logged; challenge consumption really atomic in Mongo; error handling across the WASM boundary; API ergonomics vs SPEC §15; `cargo audit` / `npm audit`; folder and naming clarity; dead code.
+- **Output:** docs/reviews/R2.md → R2f → tag `review-R2`. **← MVP core complete (jump to Phase 5 if you want the demo first).**
+
+---
+
+## Phase 3 — Account lifecycle
+
+### S13 — Enumeration-safe registration + email
+- **Spec:** §9.1, §10.3
+- **Read:** server register path, packages/server router
+- **Do:** pending records, verification tokens (hashed, TTL), "someone tried to register" mail, identical responses; Mailpit in docker-compose for dev.
+- **Done when:** tests prove responses are byte-identical for free vs taken usernames; verification activates the record.
+
+### S14 — Password change
+- **Spec:** §9.3
+- **Read:** server login path, client package
+- **Do:** `/password/change/start` + `/password/change`, purpose `change-password`, atomic compare-and-swap, revoke other sessions; client `changePassword()`.
+- **Done when:** tests: success; wrong old password; a login-purpose proof rejected for change; concurrent changes → one wins; other sessions revoked.
+
+### S15 — Password reset
+- **Spec:** §9.4
+- **Read:** server email + record update code
+- **Do:** request/complete endpoints, hashed single-use 15-min tokens, revoke all sessions; client `completeReset()`.
+- **Done when:** tests: success; reused token; expired token; unknown email gives the same response.
+
+### S16 — Record versioning + upgrade flow
+- **Spec:** §9.5
+- **Read:** record types, login finish, client login
+- **Do:** server compares record with current defaults; upgrade challenge in finish response; `/upgrade` endpoint with purpose `upgrade`; client handles it transparently.
+- **Done when:** test: a record with older KDF params is upgraded on login and the next login uses new params.
+
+### S17 — bcrypt lazy migration
+- **Spec:** §9.6 (lazy)
+- **Read:** upgrade flow code
+- **Do:** legacy login endpoint (bcrypt verify), upgrade-to-Schnorr on success, delete bcrypt hash.
+- **Done when:** test: legacy user logs in once via legacy path, then only via ZeroPass; no bcrypt hash remains.
+
+### S18 — bcrypt instant wrapping
+- **Spec:** §9.6 (instant), §5 exception
+- **Read:** tools/, core KDF, client login
+- **Do:** `tools/migrate-bcrypt` CLI (dry-run + apply, deletes `h`), `schnorr-bcrypt-wrap-v1` login path with bcrypt in WASM, auto-upgrade to `schnorr-v1` on next login.
+- **Done when:** test DB of bcrypt users migrated; each logs in with their old password; hashes gone; records become `schnorr-v1` after one login.
+
+### R3 — Lifecycle security review (new session)
+- **Scope:** `git diff review-R2..HEAD`
+- **Checklist:** token storage (hashed, single-use, TTL); race conditions in record swaps; session revocation completeness; enumeration in reset/registration; migration really deletes login-equivalent data; purpose labels enforced; email content does not leak account state to the requester.
+- **Output:** docs/reviews/R3.md → R3f → tag `review-R3`.
+
+---
+
+## Phase 4 — OPAQUE mode
+
+### S19 — `zeropass-opaque` crate
+- **Spec:** §11
+- **Read:** opaque-ke 4.x docs (docs.rs) — record exact ciphersuite types in DECISIONS
+- **Do:** ciphersuite definition; `ServerSetup` generation + load from secret; registration + login state machines; dummy-record handling for unknown users.
+- **Done when:** Rust tests: register/login; wrong password; unknown user indistinguishable in message shape; serialized messages round-trip.
+
+### S20 — OPAQUE through WASM + packages
+- **Spec:** §11 (messages), §3 (mixed modes)
+- **Read:** zeropass-opaque API, wasm crate, both packages
+- **Do:** WASM exports; `/opaque/*` routes; client chooses flow from `mode`; Mongo storage; change/reset re-run OPAQUE registration.
+- **Done when:** Playwright e2e for an OPAQUE user (register, login, change); a Schnorr user and an OPAQUE user coexist.
+
+### S21 — Mutual auth check + benchmarks
+- **Spec:** §11 (mutual auth), §17
+- **Read:** client OPAQUE flow, docs/benchmarks.md
+- **Do:** client aborts on server-auth failure (test with a wrong `ServerSetup`); criterion + browser benchmarks: Mode 1 vs Mode 3 vs bcrypt; update docs/benchmarks.md.
+- **Done when:** mutual-auth failure test passes; benchmark table published.
+
+### R4 — OPAQUE review (new session)
+- **Scope:** `git diff review-R3..HEAD`
+- **Checklist:** no custom OPAQUE crypto; `ServerSetup` never touches the user DB or logs; version pins; uniform errors; KSF params match `kdf_v1`; message decoding failures handled without panics (fuzz target added?).
+- **Output:** docs/reviews/R4.md → R4f → tag `review-R4`.
+
+---
+
+## Phase 5 — Attack lab (`apps/demo`)
+
+### S22 — Lab shell + network inspector
+- **Spec:** §14 (panel 1)
+- **Read:** apps/demo
+- **Do:** side-by-side Legacy (bcrypt, password sent) vs ZeroPass UI; inspector panel showing exact request bodies of both.
+- **Done when:** Playwright snapshot shows the plaintext password in the legacy body and only `commitment`/`response` in ZeroPass.
+
+### S23 — Replay + breach/dictionary demos
+- **Spec:** §14 (panels 2–3)
+- **Read:** apps/demo, test helpers
+- **Do:** replay button (capture + resend → 401); "dump DB" + Web Worker cracker with a small wordlist against bcrypt, schnorr-v1, opaque-v1 records; results table with explanations.
+- **Done when:** demo shows weak passwords cracked for bcrypt and Schnorr, OPAQUE uncrackable without `ServerSetup`; explanation text matches SPEC §2.2.
+
+### S24 — Nonce-reuse + phishing demos
+- **Spec:** §14 (panels 4–5, `insecure-demo` rules)
+- **Read:** core prove(), apps/demo
+- **Do:** `insecure-demo` Cargo feature (fixed `r`), red banner, key-recovery panel; phishing page capturing the password with explanation; CI check that release WASM lacks the feature (e.g. exported symbol / build flag check).
+- **Done when:** recovery panel logs in as the victim; CI check fails if the feature leaks into a release build.
+
+### R5 — Attack lab review (new session)
+- **Scope:** `git diff review-R4..HEAD`
+- **Checklist:** every claim in the lab text is accurate per SPEC §2.2; `insecure-demo` containment; UX clarity for a non-expert viewer; demo deploy instructions work from a clean clone.
+- **Output:** docs/reviews/R5.md → R5f → tag `review-R5`. **← MVP complete.**
+
+---
+
+## Phase 6 — Code integrity
+
+### S25 — Reproducible builds + SRI
+- **Spec:** §13.1
+- **Read:** CI workflows, build scripts
+- **Do:** pin wasm-pack/wasm-bindgen, `SOURCE_DATE_EPOCH`, CI double-build hash comparison, script to output SHA-256 + SRI; demo uses SRI attributes.
+- **Done when:** two clean CI builds produce identical hashes; SRI in demo HTML verified in the browser.
+
+### S26 — WEBCAT spike
+- **Spec:** §13.2
+- **Read:** current WEBCAT docs/repo (fetch at session time — it is evolving)
+- **Do:** evaluate tooling; if usable, produce a manifest + enrollment notes for the demo; otherwise write `docs/code-integrity.md` with the integration plan and blockers.
+- **Done when:** either a working manifest verified by the WEBCAT extension, or the doc with a clear plan; D-entry recording the outcome.
+
+### S27 — Extension mode (origin binding)
+- **Spec:** §13.3, §8.1 (`client-binding`)
+- **Read:** packages/client, core ProofContext, extension/ (new)
+- **Do:** MV3 extension bundling the WASM SDK; origin taken from `sender.origin`/tab URL; page ↔ content script ↔ service worker messaging with origin checks; server `requireOriginBinding`.
+- **Done when:** e2e: extension login works on the real origin; proof generated for a phishing origin is rejected by the real server; `web-unbound` rejected when binding is required.
+
+### R6 — Code-integrity review (new session)
+- **Scope:** `git diff review-R5..HEAD`
+- **Checklist:** page JavaScript cannot influence the origin used in the transcript; extension permissions minimal; reproducibility really holds; docs honest about what WEBCAT/extension do and don't solve.
+- **Output:** docs/reviews/R6.md → R6f → tag `review-R6`.
+
+---
+
+## Phase 7 — Policy proofs (stretch / research)
+
+### S28 — Noir setup + length circuit
+- **Spec:** §12.3 (constraint 1, 4), §12.4
+- **Read:** circuits/ (new); pin Noir + Barretenberg versions in DECISIONS
+- **Do:** `circuits/policy` with padded password input, `len >= min_len`, zero padding, `reg_binding` constrained; Noir tests; NoirJS/bb.js proof in browser + verification in Node.
+- **Done when:** circuit tests (valid, short, padding cheat, len > 256) pass; browser proof verified by Node; proving time recorded.
+
+### S29 — Blocklist builder
+- **Spec:** §12.3 (blocklist)
+- **Read:** core normalization, tools/
+- **Do:** `tools/blocklist`: download/import a permissively licensed common-password list (verify + record license), OpaqueString-normalize, Poseidon2 pack + hash (must match the circuit), sort, sentinels, Merkle tree, export root + leaves file.
+- **Done when:** builder output is deterministic (same input → same root); a cross-check test proves Rust/TS hashing equals the Noir hashing for sample passwords.
+
+### S30 — Non-membership circuit + integration
+- **Spec:** §12.3 (constraints 2–3), §9.1
+- **Read:** circuits/policy, tools/blocklist output, register path
+- **Do:** add Poseidon2 hash + adjacency + Merkle path checks; client builds witness (fetches leaves/paths); server verifies when `policy.requireProof`.
+- **Done when:** circuit tests: blocklisted password cannot produce a proof; non-adjacent leaves rejected; valid password passes; e2e registration with proof required.
+
+### S31 — HIBP fallback + policy UX
+- **Spec:** §12.1–12.2
+- **Read:** packages/client, demo registration page
+- **Do:** client-side HIBP range check with `Add-Padding: true`, opt-in config; NIST-style guidance messages (length, blocklisted, breached); `autocomplete` attributes; paste allowed.
+- **Done when:** tests with a mocked HIBP response; manual check in the demo.
+
+### R7 — Circuit review (new session)
+- **Scope:** `git diff review-R6..HEAD`
+- **Checklist:** under-constrained signals (every witness value constrained?); field comparison correctness; packing identical in builder, client and circuit; public-input binding cannot be stripped; §12.4 limitation documented in user-facing docs.
+- **Output:** docs/reviews/R7.md → R7f → tag `review-R7`.
+
+---
+
+## Phase 8 — Assurance and release
+
+### S32 — ProVerif model
+- **Spec:** §16 (formal)
+- **Read:** docs/protocol.md, formal/ (new)
+- **Do:** model of Mode 1/2 login; queries: injective agreement, replay, `weaksecret` on the password with and without leaked `X`; README explaining results.
+- **Done when:** ProVerif runs; results match expectations (agreement holds; weaksecret fails once `X` leaks — documented as the Mode 1/2 limit).
+
+### S33 — Security docs + PQ roadmap + README
+- **Spec:** §2.3, §18, §19
+- **Read:** docs/*, reviews/*
+- **Do:** `docs/security.md` (protects / doesn't protect, deployment checklist, secret rotation), `docs/pq-roadmap.md`, README leading with what's new (attack lab, migration, ZK blocklist proof, code integrity), NIST compliance table.
+- **Done when:** every statement in SPEC §2.3 appears verbatim or stronger; README quick start works from a clean clone.
+
+### S34 — Passport strategy + React hook
+- **Spec:** §15, §18
+- **Read:** packages/server, packages/client
+- **Do:** `passport-zeropass` strategy; `@zeropass/react` `useZeroPass()` hook; examples.
+- **Done when:** example apps run; tests pass.
+
+### S35 — Release v0.1.0
+- **Spec:** §13.1, §16
+- **Read:** CI, package manifests
+- **Do:** name-clash check on npm/crates.io; signed git tag; npm provenance; `cargo publish --dry-run`; CHANGELOG; SECURITY.md disclosure policy; release notes with bundle hashes + SRI.
+- **Done when:** dry runs pass; release checklist in docs complete.
+
+### R8 — Final full-repo review (new session)
+- **Scope:** whole repository
+- **Checklist:** everything from R0–R7 checklists; docs match code; no TODOs in security paths; dependency audit; fresh-clone setup works.
+- **Output:** docs/reviews/R8.md → R8f → tag `v0.1.0`.

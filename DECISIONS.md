@@ -1,0 +1,121 @@
+# DECISIONS.md — ZeroPass
+
+Format: one entry per decision. Never edit an accepted entry; supersede it with a new one.
+
+```
+## D-NNN — <title>
+Date: YYYY-MM-DD · Session: SNN · Status: accepted | superseded by D-MMM
+Context: <why a decision was needed>
+Decision: <what we chose>
+Alternatives: <what we didn't choose, and why>
+Consequences: <what this forces or rules out>
+```
+
+---
+
+## D-001 — Project scope: universal ZK password auth, not blockchain
+Date: 2026-12-06 · Session: planning · Status: accepted
+Context: Wanted a substantial ZK project that solves an everyday problem.
+Decision: Build a password authentication library where the password never leaves the device, with an attack lab demo.
+Alternatives: Blockchain ZK projects (coprocessor, bridges); other everyday ZK apps (Aadhaar proofs, zkTLS income proofs).
+Consequences: Success is judged by security correctness and honest documentation, not novelty of primitives.
+
+## D-002 — Positioning next to passkeys
+Date: 2026-12-06 · Session: planning · Status: accepted
+Context: Passkeys/WebAuthn beat any password scheme because there is no password to guess.
+Decision: Present ZeroPass as the best password handling where passwords still exist; ship a second-factor hook.
+Consequences: README and docs must not claim to replace passkeys.
+
+## D-003 — Group and transcript: Ristretto255 + merlin
+Date: 2026-12-06 · Session: planning · Status: accepted
+Context: Need a prime-order group without cofactor pitfalls and a Fiat–Shamir transcript with domain separation.
+Decision: `curve25519-dalek` Ristretto255; `merlin` transcripts with the labels in SPEC §8.1; hedged nonces via merlin's witness RNG.
+Alternatives: secp256k1/P-256 (cofactor-free but less ergonomic in Rust/WASM); hand-rolled SHA-512 Fiat–Shamir (easy to get wrong — Frozen Heart).
+Consequences: Same crate family as opaque-ke's Ristretto suite; transcript changes require a protocol version bump.
+
+## D-004 — Strong Fiat–Shamir rule
+Date: 2026-12-06 · Session: planning · Status: accepted
+Context: Trail of Bits' Frozen Heart disclosures: weak Fiat–Shamir (missing public values) allows forged proofs.
+Decision: Every public value of the statement and every prover message goes into the transcript before the challenge. One shared transcript builder for prover and verifier. One tamper test per field.
+Consequences: Adding context later = new version.
+
+## D-005 — KDF: Argon2id client-side, kdf_v1 = 19 MiB / t=2 / p=1, 64-byte output, wide reduction
+Date: 2026-12-06 · Session: planning · Status: accepted (revisit after S12 benchmarks)
+Context: KDF runs in browsers including low-end phones; mobile browsers can abort large WASM allocations.
+Decision: OWASP baseline parameters, stored per record, upgradable via the upgrade flow. 64-byte output reduced with `from_bytes_mod_order_wide`. Runs in a Web Worker.
+Alternatives: Higher memory (better against GPUs, breaks on low-end phones); scrypt/PBKDF2 (weaker).
+Consequences: Mode 1/2 breach resistance ≈ Argon2id at these parameters; Mode 3 needed for real breach resistance.
+
+## D-006 — Password normalization: RFC 8265 OpaqueString
+Date: 2026-12-06 · Session: planning · Status: accepted
+Context: The same password typed on different OSes/keyboards can produce different bytes → different key → unexplained login failures.
+Decision: OpaqueString (non-ASCII spaces → U+0020, NFC, FreeformClass rules); usernames with UsernameCaseMapped. Max 256 bytes.
+Consequences: bcrypt wrap mode must skip normalization (legacy hashes used raw bytes).
+
+## D-007 — One WASM build for browser and Node
+Date: 2026-12-06 · Session: planning · Status: accepted
+Context: Server SDK needs the same verification code as the client.
+Decision: `zeropass-wasm` built with wasm-pack for `web` and `nodejs` targets; no napi-rs native addon in v1.
+Alternatives: napi-rs (faster, but platform-specific binaries and a second build pipeline).
+Consequences: Server verification runs in WASM in Node; fine for a ≤ 1 ms target. Revisit if benchmarks disagree.
+
+## D-008 — OPAQUE via opaque-ke, no custom implementation
+Date: 2026-12-06 · Session: planning · Status: accepted
+Context: OPAQUE is complex; opaque-ke was audited (NCC Group, 2021) and tracks RFC 9807.
+Decision: Wrap opaque-ke 4.x. `ServerSetup` stored as a server secret, never in the user DB. Exact ciphersuite types recorded in S19.
+Alternatives: Writing OPAQUE ourselves (no); @serenity-kit/opaque directly in JS (possible, but we want one Rust API — revisit in S20 if wrapping is painful).
+
+## D-009 — Password policy follows NIST SP 800-63B-4 (final July 2025)
+Date: 2026-12-06 · Session: planning · Status: accepted
+Context: Earlier idea of proving "contains a digit and symbol" conflicts with NIST, which forbids composition rules.
+Decision: Policy = length (15 single-factor / 8 with MFA) + mandatory blocklist + ≥ 64-char maximum; no composition rules, no forced rotation.
+Consequences: ZK policy proofs cover length + blocklist non-membership only.
+
+## D-010 — Blocklist source and hashing
+Date: 2026-12-06 · Session: planning · Status: accepted (license confirmed in S29)
+Context: HIBP distributes only SHA-1/NTLM hashes, so its list cannot be rehashed into a circuit-friendly hash.
+Decision: Circuit blocklist built from a permissively licensed plaintext common-password list, normalized, hashed with Poseidon2, sorted Merkle tree. HIBP range API (k-anonymity + Add-Padding) used separately as a client-side fallback.
+Consequences: Circuit blocklist is smaller than HIBP; HIBP check is not server-verifiable.
+
+## D-011 — Policy proofs are not linked to the login key
+Date: 2026-12-06 · Session: planning · Status: accepted
+Context: Proving Argon2id inside a circuit is impractical.
+Decision: Policy proofs show the client knows *a* compliant password, bound to the registration payload via `reg_binding`; they do not prove it is the password behind `X`. Documented as a limitation and a research item.
+Consequences: Policy proofs give auditability against honest-client bugs, not protection against modified clients.
+
+## D-012 — Enumeration-safe registration via email verification
+Date: 2026-12-06 · Session: planning · Status: accepted
+Context: "Username taken" responses reveal which accounts exist.
+Decision: Registration always returns `202 check_email`; ownership decided by email link. Demo uses Mailpit.
+Alternatives: Plain "taken" errors (simpler, leaks existence).
+Consequences: Apps need an email sender; documented in setup.
+
+## D-013 — Sessions: random token, hashed at rest, HttpOnly cookie
+Date: 2026-12-06 · Session: planning · Status: accepted
+Decision: 32-byte random token, SHA-256 in DB, `HttpOnly; Secure; SameSite=Lax`, 24 h absolute / 2 h idle defaults, revocation APIs.
+Alternatives: JWTs (hard to revoke).
+
+## D-014 — Plain-web limits are documented, not hidden
+Date: 2026-12-06 · Session: planning · Status: accepted
+Context: In plain web deployments the server serves the hashing code, and phishing pages receive typed passwords.
+Decision: Threat model states both plainly; mitigations shipped as reproducible builds + SRI, WEBCAT evaluation, and an MV3 extension mode that binds the browser-provided origin into the transcript (`client-binding`).
+Consequences: `client-binding` is part of the v1 transcript from day one (value `web-unbound` in plain web).
+
+## D-015 — Demo stack: React + Express + MongoDB
+Date: 2026-12-06 · Session: planning · Status: accepted
+Context: Familiar stack, fast to build, matches the Express-first server package.
+Consequences: Mongo adapters are the first storage backend; others via the store traits.
+
+## D-016 — Post-quantum deferred, crypto agility built in
+Date: 2026-12-06 · Session: planning · Status: accepted
+Context: A quantum attacker could recover `x` from stored `X`; no efficient PQ OPRF exists yet; hybrid PQ aPAKE drafts (draft-vos-cfrg-pqpake) are still evolving.
+Decision: No PQ mode in v1. Record versions + upgrade flow make a later hybrid mode possible. `docs/pq-roadmap.md` in S33.
+
+---
+
+## Open questions (resolve in the session named)
+- Q1 (S03): Does `precis-profiles` cover OpaqueString fully and compile to WASM?
+- Q2 (S12): Do kdf_v1 parameters meet ≤ 1.5 s on a mid-range Android? If not: lower, keep, or offer per-deployment config?
+- Q3 (S19/S20): opaque-ke wrapped in our WASM crate vs using @serenity-kit/opaque on the JS side?
+- Q4 (S26): Is WEBCAT tooling usable for a third-party site yet?
+- Q5 (S28): Noir/Barretenberg versions and in-browser proving time for the policy circuit.
