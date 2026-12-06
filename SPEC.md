@@ -137,7 +137,8 @@ salt_in  = b"unsaid/v1/salt"
 kdf_out (64 bytes) = Argon2id(password = pw_bytes, salt = salt_in,
                               m = m_kib, t = t, p = p, output_len = 64)
 x = Scalar::from_bytes_mod_order_wide(kdf_out)
-if x == 0: error (astronomically unlikely; treat as KDF failure)
+if x.ct_eq(&Scalar::ZERO): error   // astronomically unlikely; treat as KDF failure. Compare with subtle;
+                                    // branching on this public, negligible-probability result is fine (M15)
 X = x · G
 ```
 
