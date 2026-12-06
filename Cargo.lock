@@ -3,17 +3,17 @@
 version = 4
 
 [[package]]
-name = "zeropass-core"
+name = "unsaid-core"
 version = "0.0.0"
 
 [[package]]
-name = "zeropass-opaque"
+name = "unsaid-opaque"
 version = "0.0.0"
 
 [[package]]
-name = "zeropass-server"
+name = "unsaid-server"
 version = "0.0.0"
 
 [[package]]
-name = "zeropass-wasm"
+name = "unsaid-wasm"
 version = "0.0.0"

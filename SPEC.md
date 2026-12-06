@@ -1,4 +1,4 @@
-# ZeroPass — Specification
+# Unsaid — Specification
 
 > Working name. Check for name clashes on npm/crates.io before the first publish (PLAN S35).
 > Status: v1 draft (Dec 2026). This file is the source of truth for *what* to build.
@@ -8,7 +8,7 @@
 
 ## 1. Overview
 
-ZeroPass is a password authentication library in which the client proves knowledge of a
+Unsaid is a password authentication library in which the client proves knowledge of a
 password with a zero-knowledge proof instead of sending it. It ships with:
 
 - a Rust crypto core compiled to WebAssembly (one build for browser and Node),
@@ -28,7 +28,7 @@ password with a zero-knowledge proof instead of sending it. It ships with:
 6. Honest documentation of every limit.
 
 ### 1.2 Non-goals
-- Replacing passkeys/WebAuthn. ZeroPass is the best way to handle passwords *where passwords still exist*; it exposes a hook for a second factor.
+- Replacing passkeys/WebAuthn. Unsaid is the best way to handle passwords *where passwords still exist*; it exposes a hook for a second factor.
 - Protecting a user who types their password into a phishing site in plain web mode (§2.3).
 - Inventing new cryptography. Only the Schnorr identification protocol is implemented in-house; OPAQUE comes from an audited library.
 - Post-quantum security in v1 (roadmap §18).
@@ -57,7 +57,7 @@ Password; derived private key `x`; stored records; session tokens; server secret
 | Quantum attacker with a stored DB | ❌ recovers `x` directly from `X` | ❌ (see §18) |
 
 ### 2.3 Explicit statements that must appear in `docs/security.md`
-- "In a plain web deployment, the server delivers the code that does the hashing. ZeroPass then protects against passive leaks and honest-but-breached servers, not against a server that actively serves malicious code."
+- "In a plain web deployment, the server delivers the code that does the hashing. Unsaid then protects against passive leaks and honest-but-breached servers, not against a server that actively serves malicious code."
 - "If you type your password into a fake site, that site has your password. Use a password manager (autofill is domain-bound) and a second factor."
 - "Mode 1/2 breach resistance is comparable to a well-parameterised Argon2id hash. Use Mode 3 for breach resistance."
 
@@ -165,7 +165,7 @@ Loaded from environment / secret file with restricted permissions / KMS. Rotatin
 ### 8.1 Transcript — exact labels
 
 ```
-t = Transcript::new(b"zeropass/v1/schnorr")
+t = Transcript::new(b"unsaid/v1/schnorr")
 t.append_message(b"purpose",        PURPOSE)           // b"login" | b"change-password" | b"upgrade"
 t.append_message(b"group",          b"ristretto255")
 t.append_message(b"generator",      G.compress().as_bytes())
@@ -212,7 +212,7 @@ accept iff s·G == R + c·X   (vartime multiscalar allowed: all inputs public)
 
 Any failure → the same generic error (§10.1).
 
-### 8.4 Messages (HTTP JSON, all under a configurable base path, default `/zp`)
+### 8.4 Messages (HTTP JSON, all under a configurable base path, default `/unsaid`)
 
 | Step | Request | Response |
 |---|---|---|
@@ -273,10 +273,10 @@ Every authentication failure (unknown user, wrong proof, expired/missing challen
 
 ### 10.2 Unknown users
 `login/start` for an unknown username returns a normal-looking response:
-- `salt = HMAC-SHA256(server_secret, "zp/fake-salt/" || username)[0..16]` (stable per username),
+- `salt = HMAC-SHA256(server_secret, "unsaid/fake-salt/" || username)[0..16]` (stable per username),
 - `kdf = current default`, `mode = "schnorr-v1"`,
 - a real stored challenge.
-`login/finish` then verifies against a dummy key `X_dummy = wide_reduce(HMAC-SHA512(server_secret, "zp/fake-key/" || username)) · G` so the work done matches a real verification. Response timing for real and unknown users must be within noise (smoke test in S07).
+`login/finish` then verifies against a dummy key `X_dummy = wide_reduce(HMAC-SHA512(server_secret, "unsaid/fake-key/" || username)) · G` so the work done matches a real verification. Response timing for real and unknown users must be within noise (smoke test in S07).
 
 ### 10.3 Registration
 Identical responses for free and taken usernames (§9.1).
@@ -289,7 +289,7 @@ Identical responses for free and taken usernames (§9.1).
 - Limits apply to unknown usernames too (keyed by normalized username), so they do not reveal existence.
 
 ### 10.5 Sessions
-- 32 random bytes → cookie `zp_session` (`HttpOnly; Secure; SameSite=Lax; Path=/`), stored as SHA-256 in the DB.
+- 32 random bytes → cookie `unsaid_session` (`HttpOnly; Secure; SameSite=Lax; Path=/`), stored as SHA-256 in the DB.
 - Default absolute lifetime 24 h, idle 2 h; configurable.
 - Revocation API: per session, all sessions for a user.
 - Optional second-factor hook: `onPrimaryAuthSuccess(user) => Promise<"done" | "require_second_factor">`.
@@ -369,10 +369,10 @@ Evaluate WEBCAT (signed manifest verified by a browser extension before code run
 
 ## 14. Attack lab (`apps/demo`)
 
-React + Express + MongoDB. Side-by-side "Legacy (bcrypt, password sent)" vs "ZeroPass" login. Panels:
+React + Express + MongoDB. Side-by-side "Legacy (bcrypt, password sent)" vs "Unsaid" login. Panels:
 
 1. **Network inspector** — shows the exact request bodies of both logins.
-2. **Replay** — captures a ZeroPass `login/finish` body and resends it → rejected (challenge consumed).
+2. **Replay** — captures an Unsaid `login/finish` body and resends it → rejected (challenge consumed).
 3. **Breach + dictionary attack** — dumps the demo DB and runs a cracker (Web Worker) with a small wordlist against bcrypt, `schnorr-v1` and `opaque-v1` records. Expected: weak passwords fall for bcrypt and Schnorr at similar rates; OPAQUE records cannot be attacked without `ServerSetup`.
 4. **Nonce reuse** — with Cargo feature `insecure-demo`, the client reuses `r`; the panel recovers `x = (s1 − s2) / (c1 − c2)` and logs in as the victim.
 5. **Phishing** — a fake login page captures the password (plain web), then the same with extension mode showing the binding mismatch.
@@ -384,18 +384,18 @@ React + Express + MongoDB. Side-by-side "Legacy (bcrypt, password sent)" vs "Zer
 ## 15. Repository layout and public APIs
 
 ```
-zeropass/
+unsaid/
 ├── CLAUDE.md  SPEC.md  PLAN.md  DECISIONS.md  README.md  SECURITY.md  LICENSE-MIT  LICENSE-APACHE
 ├── docs/            protocol.md threat-model.md security.md benchmarks.md code-integrity.md pq-roadmap.md reviews/
 ├── crates/
-│   ├── zeropass-core/     # types, encoding, normalization, KDF, transcript, Schnorr prove/verify
-│   ├── zeropass-server/   # server state machine, traits (UserStore, ChallengeStore, RateLimiter, Clock)
-│   ├── zeropass-opaque/   # opaque-ke wrapper
-│   └── zeropass-wasm/     # wasm-bindgen bindings (targets: web, nodejs)
+│   ├── unsaid-core/       # types, encoding, normalization, KDF, transcript, Schnorr prove/verify
+│   ├── unsaid-server/     # server state machine, traits (UserStore, ChallengeStore, RateLimiter, Clock)
+│   ├── unsaid-opaque/     # opaque-ke wrapper
+│   └── unsaid-wasm/       # wasm-bindgen bindings (targets: web, nodejs)
 ├── packages/
-│   ├── client/            # @zeropass/client (TS, Web Worker)
-│   ├── server/            # @zeropass/server (Express router + Mongo adapters)
-│   └── react/             # @zeropass/react (hook) — later
+│   ├── client/            # @unsaid/client (TS, Web Worker)
+│   ├── server/            # @unsaid/server (Express router + Mongo adapters)
+│   └── react/             # @unsaid/react (hook) — later
 ├── circuits/policy/       # Noir
 ├── tools/                 # migrate-bcrypt, blocklist
 ├── extension/             # MV3 extension
@@ -407,19 +407,19 @@ zeropass/
 
 ### 15.1 Client API (TypeScript)
 ```ts
-const zp = createZeroPassClient({ baseUrl: "/zp", realm: "example.com" });
-await zp.register({ username, email, password, policyProof: true });
-await zp.login({ username, password });            // handles upgrade automatically
-await zp.changePassword({ oldPassword, newPassword });
-await zp.completeReset({ token, newPassword });
+const unsaid = createUnsaidClient({ baseUrl: "/unsaid", realm: "example.com" });
+await unsaid.register({ username, email, password, policyProof: true });
+await unsaid.login({ username, password });            // handles upgrade automatically
+await unsaid.changePassword({ oldPassword, newPassword });
+await unsaid.completeReset({ token, newPassword });
 ```
 
 ### 15.2 Server API (Express)
 ```ts
-app.use("/zp", zeroPassRouter({
+app.use("/unsaid", unsaidRouter({
   realm: "example.com",
-  serverSecret: process.env.ZP_SERVER_SECRET,
-  opaqueServerSetup: process.env.ZP_OPAQUE_SETUP,   // mode 3
+  serverSecret: process.env.UNSAID_SERVER_SECRET,
+  opaqueServerSetup: process.env.UNSAID_OPAQUE_SETUP,   // mode 3
   stores: mongoStores(db),
   mail: mailer,
   policy: { minLength: 15, requireProof: false },

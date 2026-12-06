@@ -3,7 +3,7 @@
 **/*.rs.bk
 
 # wasm-pack output
-crates/zeropass-wasm/pkg/
+crates/unsaid-wasm/pkg/
 
 # cargo-fuzz
 fuzz/target/

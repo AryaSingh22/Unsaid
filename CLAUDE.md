@@ -1,4 +1,4 @@
-# CLAUDE.md — ZeroPass
+# CLAUDE.md — Unsaid
 
 ZK password authentication: the client proves knowledge of a password (Schnorr over Ristretto255,
 or OPAQUE via opaque-ke) instead of sending it. Rust core → WASM → TS client + Express server,
@@ -29,8 +29,8 @@ plus an attack-lab demo. Source of truth: **SPEC.md** (what), **PLAN.md** (order
 ```bash
 cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 cargo +nightly fuzz run <target> -- -max_total_time=60
-wasm-pack build crates/zeropass-wasm --target web    # and --target nodejs
-wasm-pack test --node crates/zeropass-wasm
+wasm-pack build crates/unsaid-wasm --target web    # and --target nodejs
+wasm-pack test --node crates/unsaid-wasm
 pnpm -r test
 pnpm --filter demo dev
 pnpm --filter demo exec playwright test

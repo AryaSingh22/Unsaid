@@ -1,4 +1,4 @@
-# DECISIONS.md — ZeroPass
+# DECISIONS.md — Unsaid
 
 Format: one entry per decision. Never edit an accepted entry; supersede it with a new one.
 
@@ -117,6 +117,13 @@ Context: S00 needs reproducible local/CI toolchains and a baseline for the "doc 
 Decision: Rust pinned to `1.99.0` (edition 2024, resolver 3) via `rust-toolchain.toml`, with rustfmt, clippy and the `wasm32-unknown-unknown` target. pnpm pinned to `10.32.0` via `packageManager` (corepack). TypeScript 7 and vitest 5 as per-package dev deps; strict base config adds `noUncheckedIndexedAccess` and `exactOptionalPropertyTypes`. `core`, `server` and `opaque` crates carry `#![forbid(unsafe_code)]`; all crates carry `#![deny(missing_docs)]`. `zeropass-wasm` does not forbid unsafe, because wasm-bindgen's generated code needs it. CI additionally runs `pnpm -r typecheck` and `pnpm audit` (SPEC §16 asks for an npm audit). `Cargo.lock` and `pnpm-lock.yaml` are committed, and CI uses `--locked` / `--frozen-lockfile`.
 Alternatives: Floating `stable` channel (builds would not be reproducible, which S25 needs); npm workspaces (the plan already names pnpm).
 Consequences: Toolchain bumps are explicit commits. No dependency crates were added in S00.
+
+## D-018 — Project renamed ZeroPass → Unsaid
+Date: 2026-12-07 · Session: S00a · Status: accepted
+Context: The `zeropass` crate on crates.io and the `@zeropass` org on npm are already taken, so `@zeropass/client` could never be published. `unsaid` was free on npm (package and scope) and crates.io when checked on 2026-12-07. The name says what the protocol does: the password is proven, never said.
+Decision: The project is now **Unsaid**. Crates are `unsaid-{core,server,opaque,wasm}`; npm packages are `@unsaid/{client,server,react}`. The protocol constants change while staying at **v1**: transcript label `b"unsaid/v1/schnorr"` (SPEC §8.1) and HMAC labels `"unsaid/fake-salt/"` and `"unsaid/fake-key/"` (SPEC §10). No version bump, because v1 has never been implemented: no code computes a transcript, and no records, vectors or deployments exist. The transcript freezes when it is first implemented (S05). From then on, CLAUDE.md rule 1 applies in full. API/config names follow the new name: base path `/unsaid`, cookie `unsaid_session`, env `UNSAID_*`, `createUnsaidClient()`, `unsaidRouter()`, `useUnsaid()`, `passport-unsaid`. Accepted entries D-001…D-017 are not edited; wherever they say "ZeroPass" or `zeropass-*`, read "Unsaid" or `unsaid-*`.
+Alternatives: Tacitkey (also free everywhere, including the GitHub org, but less memorable); bumping to v2 (a "v2" with no v1 would only confuse readers); keeping the old labels (the old name would stay in the protocol forever).
+Consequences: The owner must create the `@unsaid` npm org and the GitHub repo by hand before publishing. A GitHub user `unsaid` exists, so the repo lives under the owner's account, not an `unsaid` org.
 
 ---
 

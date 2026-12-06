@@ -1,8 +1,8 @@
 {
-  "name": "@zeropass/server",
+  "name": "@unsaid/server",
   "version": "0.0.0",
   "private": true,
-  "description": "ZeroPass Express router and Mongo adapters.",
+  "description": "Unsaid Express router and Mongo adapters.",
   "license": "MIT OR Apache-2.0",
   "type": "module",
   "scripts": {

@@ -1,4 +1,4 @@
-# ZeroPass
+# Unsaid
 
 Zero-knowledge password authentication: the client proves it knows the password
 (Schnorr over Ristretto255, or OPAQUE via `opaque-ke`) instead of sending it.

@@ -1,8 +1,8 @@
 {
-  "name": "@zeropass/client",
+  "name": "@unsaid/client",
   "version": "0.0.0",
   "private": true,
-  "description": "ZeroPass browser client (Web Worker).",
+  "description": "Unsaid browser client (Web Worker).",
   "license": "MIT OR Apache-2.0",
   "type": "module",
   "scripts": {

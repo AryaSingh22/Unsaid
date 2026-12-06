@@ -1,4 +1,4 @@
-# ZeroPass — Implementation Plan
+# Unsaid — Implementation Plan
 
 > Session-by-session build plan for Claude Code. One session = one card below.
 > SPEC.md = what to build · DECISIONS.md = why things changed · CLAUDE.md = standing rules.
@@ -67,6 +67,7 @@ Next: <next card id>
 | ID | Title | Phase | Status |
 |---|---|---|---|
 | S00 | Repo scaffold + CI | 0 | ✅ |
+| S00a | Project rename ZeroPass → Unsaid | 0 | ✅ |
 | S01 | Protocol doc + threat model | 0 | ⬜ |
 | R0 | Spec review | 0 | ⬜ |
 | S02 | Core types + strict encoding | 1 | ⬜ |
@@ -78,8 +79,8 @@ Next: <next card id>
 | S07 | Server state machine + traits | 2 | ⬜ |
 | S08 | Rate limiting + lockout | 2 | ⬜ |
 | S09 | WASM bindings | 2 | ⬜ |
-| S10 | @zeropass/client | 2 | ⬜ |
-| S11 | @zeropass/server (Express + Mongo + sessions) | 2 | ⬜ |
+| S10 | @unsaid/client | 2 | ⬜ |
+| S11 | @unsaid/server (Express + Mongo + sessions) | 2 | ⬜ |
 | S12 | Minimal demo + e2e + device benchmark | 2 | ⬜ |
 | R2 | Integration + clarity review | 2 | ⬜ |
 | S13 | Enumeration-safe registration + email | 3 | ⬜ |
@@ -89,7 +90,7 @@ Next: <next card id>
 | S17 | bcrypt lazy migration | 3 | ⬜ |
 | S18 | bcrypt instant wrapping | 3 | ⬜ |
 | R3 | Lifecycle security review | 3 | ⬜ |
-| S19 | zeropass-opaque crate | 4 | ⬜ |
+| S19 | unsaid-opaque crate | 4 | ⬜ |
 | S20 | OPAQUE through WASM + packages | 4 | ⬜ |
 | S21 | Mutual auth check + benchmarks | 4 | ⬜ |
 | R4 | OPAQUE review | 4 | ⬜ |
@@ -120,13 +121,24 @@ Next: <next card id>
 - **Spec:** §15 (layout), §16 (CI checks)
 - **Read:** CLAUDE.md, SPEC.md §15–16 only
 - **Do:**
-  - Cargo workspace with empty crates `zeropass-core`, `zeropass-server`, `zeropass-opaque`, `zeropass-wasm`; `rust-toolchain.toml` (pin stable).
+  - Cargo workspace with empty crates `unsaid-core`, `unsaid-server`, `unsaid-opaque`, `unsaid-wasm`; `rust-toolchain.toml` (pin stable).
   - pnpm workspace with empty `packages/client`, `packages/server`; TypeScript strict config; vitest.
   - Folders from §15 with `.gitkeep`; `.gitignore`; `LICENSE-MIT`, `LICENSE-APACHE`; `SECURITY.md` stub; `README.md` stub.
   - GitHub Actions: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `pnpm -r test`, `cargo audit`.
   - `docs/reviews/` folder.
 - **Done when:** `cargo test` and `pnpm -r test` pass locally on WSL; CI workflow file is valid (`act` optional).
 - **Out of scope:** any crypto code.
+
+### S00a — Project rename ZeroPass → Unsaid
+- **Why:** `zeropass` is taken on crates.io and `@zeropass` on npm (checked 2026-12-07); `unsaid` was free on both. See D-018.
+- **Do:**
+  - Rename crates `zeropass-*` → `unsaid-*` (dirs + package names), npm scope `@zeropass/*` → `@unsaid/*`, root package name.
+  - Rename in CLAUDE.md, SPEC.md, PLAN.md, README.md, SECURITY.md, LICENSE-MIT, `.gitignore`, the DECISIONS.md title.
+  - Protocol constants (still v1): transcript label `b"unsaid/v1/schnorr"`, HMAC labels `"unsaid/fake-salt/"` and `"unsaid/fake-key/"`.
+  - API/config names: base path `/unsaid`, cookie `unsaid_session`, env `UNSAID_*`, `createUnsaidClient()`, `unsaidRouter()`, `useUnsaid()`, `passport-unsaid`.
+  - Leave accepted DECISIONS entries unchanged (D-018 maps the old name).
+- **Done when:** S00 checks still pass; `grep -ri zeropass` hits only DECISIONS entries D-001…D-018 and this card.
+- **Out of scope:** reserving the npm org / GitHub repo (owner does this by hand); renaming the local folder.
 
 ### S01 — Protocol doc + threat model
 - **Spec:** §2, §7, §8, §9, §10
@@ -150,11 +162,11 @@ Next: <next card id>
 
 ---
 
-## Phase 1 — Crypto core (`crates/zeropass-core`)
+## Phase 1 — Crypto core (`crates/unsaid-core`)
 
 ### S02 — Core types + strict encoding
 - **Spec:** §4, §7 (encoding), §8.3 (decode rules)
-- **Read:** crates/zeropass-core/
+- **Read:** crates/unsaid-core/
 - **Do:**
   - Newtypes `PublicKey`, `SecretKey` (zeroize-on-drop, no `Debug` that prints bytes), `Commitment`, `Response`, `Salt`, `ChallengeId`, `Nonce`.
   - Strict decoding: canonical Ristretto only, reject identity; `Scalar::from_canonical_bytes` only.
@@ -165,7 +177,7 @@ Next: <next card id>
 
 ### S03 — Password normalization (RFC 8265 OpaqueString)
 - **Spec:** §5, §7.1
-- **Read:** crates/zeropass-core/src/lib.rs, error module
+- **Read:** crates/unsaid-core/src/lib.rs, error module
 - **Do:**
   - `normalize_password()` per §5 (try `precis-profiles`; fall back to `unicode-normalization` subset and record D-entry).
   - `normalize_username()` (UsernameCaseMapped).
@@ -199,7 +211,7 @@ Next: <next card id>
 
 ### S06 — Test vectors, property tests, fuzzing
 - **Spec:** §16
-- **Read:** crates/zeropass-core/src/
+- **Read:** crates/unsaid-core/src/
 - **Do:**
   - Test-only feature `deterministic-rng`; generator writes `test-vectors/v1.json` (≥ 5 vectors incl. Unicode passwords); a test reads it back and checks every step.
   - `proptest` round-trips; random bytes → decoders never panic.
@@ -208,7 +220,7 @@ Next: <next card id>
 - **Done when:** vectors committed and verified by tests; `cargo +nightly fuzz run <target> -- -max_total_time=60` clean for each target.
 
 ### R1 — Crypto core review (new session)
-- **Scope:** `git diff review-R0..HEAD` (crates/zeropass-core, fuzz, test-vectors)
+- **Scope:** `git diff review-R0..HEAD` (crates/unsaid-core, fuzz, test-vectors)
 - **Checklist:**
   - Transcript labels match SPEC §8.1 exactly and in order; prover and verifier share one builder.
   - Hedged nonce implemented as specified; no way to pass a caller-chosen `r` outside `insecure-demo`.
@@ -222,9 +234,9 @@ Next: <next card id>
 
 ## Phase 2 — Server, bindings, packages
 
-### S07 — Server state machine + traits (`crates/zeropass-server`)
+### S07 — Server state machine + traits (`crates/unsaid-server`)
 - **Spec:** §8.3, §8.4, §10.1–10.3, §10.7
-- **Read:** zeropass-core public API (lib.rs + docs), SPEC sections
+- **Read:** unsaid-core public API (lib.rs + docs), SPEC sections
 - **Do:**
   - Traits: `UserStore`, `ChallengeStore` (atomic `consume`), `Clock`, `RateLimiter` (stub until S08).
   - In-memory implementations.
@@ -234,26 +246,26 @@ Next: <next card id>
 
 ### S08 — Rate limiting + lockout
 - **Spec:** §10.4
-- **Read:** zeropass-server traits + login functions
+- **Read:** unsaid-server traits + login functions
 - **Do:** account backoff (5 fails → 1 s doubling, cap 15 min), lock at 50, per-IP token bucket, reset on success, applies to unknown usernames.
 - **Done when:** tests with a fake clock cover every threshold; locked account rejects even a correct proof.
 
-### S09 — WASM bindings (`crates/zeropass-wasm`)
+### S09 — WASM bindings (`crates/unsaid-wasm`)
 - **Spec:** §15.3, D-entries on single WASM build
 - **Read:** core + server public APIs
 - **Do:** wasm-bindgen exports for client functions (normalize, derive, prove) and server functions (verify helpers); build for `web` and `nodejs` targets; `getrandom` js feature.
 - **Done when:** `wasm-pack test --node` passes; a Node script verifies a proof created by the web build (same bytes as test vectors).
 
-### S10 — `@zeropass/client`
+### S10 — `@unsaid/client`
 - **Spec:** §6 (Web Worker), §15.1
 - **Read:** packages/client, wasm bindings `.d.ts`
-- **Do:** `createZeroPassClient()`, `register()`, `login()`; Argon2 + proof run inside a Web Worker; typed errors; password string dropped from memory as soon as possible.
+- **Do:** `createUnsaidClient()`, `register()`, `login()`; Argon2 + proof run inside a Web Worker; typed errors; password string dropped from memory as soon as possible.
 - **Done when:** vitest tests (node build of wasm, mocked fetch) pass for register + login; bundle size reported.
 
-### S11 — `@zeropass/server` (Express + Mongo + sessions)
+### S11 — `@unsaid/server` (Express + Mongo + sessions)
 - **Spec:** §8.4, §10.5–10.7, §15.2
-- **Read:** packages/server, wasm bindings, zeropass-server API
-- **Do:** `zeroPassRouter()`, Mongo adapters (TTL index + `findOneAndDelete` for challenges), session cookie + hashed token store, `requireSession()`, logging per §10.6; CI grep check for forbidden log fields.
+- **Read:** packages/server, wasm bindings, unsaid-server API
+- **Do:** `unsaidRouter()`, Mongo adapters (TTL index + `findOneAndDelete` for challenges), session cookie + hashed token store, `requireSession()`, logging per §10.6; CI grep check for forbidden log fields.
 - **Done when:** supertest integration tests for register/login/replay/unknown user against a test Mongo (docker or `mongodb-memory-server`); log check passes.
 
 ### S12 — Minimal demo + e2e + device benchmark
@@ -299,7 +311,7 @@ Next: <next card id>
 - **Spec:** §9.6 (lazy)
 - **Read:** upgrade flow code
 - **Do:** legacy login endpoint (bcrypt verify), upgrade-to-Schnorr on success, delete bcrypt hash.
-- **Done when:** test: legacy user logs in once via legacy path, then only via ZeroPass; no bcrypt hash remains.
+- **Done when:** test: legacy user logs in once via legacy path, then only via Unsaid; no bcrypt hash remains.
 
 ### S18 — bcrypt instant wrapping
 - **Spec:** §9.6 (instant), §5 exception
@@ -316,7 +328,7 @@ Next: <next card id>
 
 ## Phase 4 — OPAQUE mode
 
-### S19 — `zeropass-opaque` crate
+### S19 — `unsaid-opaque` crate
 - **Spec:** §11
 - **Read:** opaque-ke 4.x docs (docs.rs) — record exact ciphersuite types in DECISIONS
 - **Do:** ciphersuite definition; `ServerSetup` generation + load from secret; registration + login state machines; dummy-record handling for unknown users.
@@ -324,7 +336,7 @@ Next: <next card id>
 
 ### S20 — OPAQUE through WASM + packages
 - **Spec:** §11 (messages), §3 (mixed modes)
-- **Read:** zeropass-opaque API, wasm crate, both packages
+- **Read:** unsaid-opaque API, wasm crate, both packages
 - **Do:** WASM exports; `/opaque/*` routes; client chooses flow from `mode`; Mongo storage; change/reset re-run OPAQUE registration.
 - **Done when:** Playwright e2e for an OPAQUE user (register, login, change); a Schnorr user and an OPAQUE user coexist.
 
@@ -346,8 +358,8 @@ Next: <next card id>
 ### S22 — Lab shell + network inspector
 - **Spec:** §14 (panel 1)
 - **Read:** apps/demo
-- **Do:** side-by-side Legacy (bcrypt, password sent) vs ZeroPass UI; inspector panel showing exact request bodies of both.
-- **Done when:** Playwright snapshot shows the plaintext password in the legacy body and only `commitment`/`response` in ZeroPass.
+- **Do:** side-by-side Legacy (bcrypt, password sent) vs Unsaid UI; inspector panel showing exact request bodies of both.
+- **Done when:** Playwright snapshot shows the plaintext password in the legacy body and only `commitment`/`response` in Unsaid.
 
 ### S23 — Replay + breach/dictionary demos
 - **Spec:** §14 (panels 2–3)
@@ -445,7 +457,7 @@ Next: <next card id>
 ### S34 — Passport strategy + React hook
 - **Spec:** §15, §18
 - **Read:** packages/server, packages/client
-- **Do:** `passport-zeropass` strategy; `@zeropass/react` `useZeroPass()` hook; examples.
+- **Do:** `passport-unsaid` strategy; `@unsaid/react` `useUnsaid()` hook; examples.
 - **Done when:** example apps run; tests pass.
 
 ### S35 — Release v0.1.0

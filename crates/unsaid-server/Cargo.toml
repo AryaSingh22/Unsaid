@@ -1,6 +1,6 @@
 [package]
-name = "zeropass-server"
-description = "ZeroPass server state machine and storage/rate-limit/clock traits."
+name = "unsaid-server"
+description = "Unsaid server state machine and storage/rate-limit/clock traits."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

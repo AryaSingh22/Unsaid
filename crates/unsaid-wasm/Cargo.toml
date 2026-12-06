@@ -1,6 +1,6 @@
 [package]
-name = "zeropass-wasm"
-description = "ZeroPass wasm-bindgen bindings (targets: web, nodejs)."
+name = "unsaid-wasm"
+description = "Unsaid wasm-bindgen bindings (targets: web, nodejs)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

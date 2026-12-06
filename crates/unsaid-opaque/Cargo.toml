@@ -1,6 +1,6 @@
 [package]
-name = "zeropass-opaque"
-description = "ZeroPass OPAQUE mode: a thin wrapper around opaque-ke."
+name = "unsaid-opaque"
+description = "Unsaid OPAQUE mode: a thin wrapper around opaque-ke."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
