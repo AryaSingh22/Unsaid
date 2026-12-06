@@ -31,6 +31,10 @@ pub enum Error {
     /// KDF parameters fall outside the accepted window (SPEC §6, D-022).
     #[error("KDF parameters outside the accepted window")]
     KdfParamsOutOfWindow,
+    /// Argon2id failed (for example, the working memory could not be allocated), or its output
+    /// reduced to the zero scalar (SPEC §6).
+    #[error("key derivation failed")]
+    KdfFailed,
     /// A configured KDF window is invalid (ceiling below the floor).
     #[error("invalid KDF window")]
     InvalidKdfWindow,

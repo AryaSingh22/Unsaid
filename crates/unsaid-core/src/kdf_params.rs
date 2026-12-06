@@ -98,6 +98,21 @@ impl<'de> Deserialize<'de> for KdfParams {
     }
 }
 
+/// `kdf_v1`, the default parameters for new records: [`KdfParams::V1`] (SPEC §6).
+///
+/// New defaults are added as new functions (`kdf_v2`, …) and reach existing records only through
+/// the upgrade flow (SPEC §9.5); the parameters of every record are stored with it.
+pub const fn kdf_v1() -> KdfParams {
+    KdfParams::V1
+}
+
+impl Default for KdfParams {
+    /// [`kdf_v1`].
+    fn default() -> Self {
+        kdf_v1()
+    }
+}
+
 /// The accepted KDF parameter window (SPEC §6, D-022).
 ///
 /// The client checks every `kdf` it receives (login/start, change/start, upgrade offers) and the
@@ -215,6 +230,15 @@ mod tests {
         ] {
             assert_eq!(KdfWindow::with_ceiling(bad), Err(Error::InvalidKdfWindow));
         }
+    }
+
+    #[test]
+    fn kdf_v1_is_the_default_and_the_floor() {
+        assert_eq!(kdf_v1(), KdfParams::V1);
+        assert_eq!(KdfParams::default(), kdf_v1());
+        assert_eq!(kdf_v1(), params(19_456, 2, 1));
+        assert_eq!(KdfWindow::FLOOR, kdf_v1());
+        assert_eq!(KdfWindow::DEFAULT.check(&kdf_v1()), Ok(()));
     }
 
     #[test]
