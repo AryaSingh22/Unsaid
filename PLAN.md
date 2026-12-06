@@ -76,7 +76,8 @@ Next: <next card id>
 | S04 | Argon2id KDF + key derivation | 1 | ✅ |
 | S05 | Transcript + Schnorr prove/verify | 1 | ✅ |
 | S06 | Test vectors, property tests, fuzzing | 1 | ✅ |
-| R1 | Crypto core review | 1 | ⬜ |
+| R1 | Crypto core review | 1 | ✅ (findings in docs/reviews/R1.md) |
+| R1f | Crypto core review fixes (I1, I2 + trivial minors) | 1 | ⬜ |
 | S07 | Server state machine + traits | 2 | ⬜ |
 | S08 | Rate limiting + lockout | 2 | ⬜ |
 | S09 | WASM bindings | 2 | ⬜ |
