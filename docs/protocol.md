@@ -462,7 +462,8 @@ user's. An optional `client_binding` follows the same accept-set rule as E4 (SPE
 
 **Server behaviour.** Verifier steps 1–6 against the **current** record. Then a single atomic update,
 compare-and-swap on `record_rev` (an integer incremented by every swap), replaces `salt`, `kdf` and `public_key` (and `mode`/`record_version`,
-set to `schnorr-v1` and current, SPEC §9.3). Finally it revokes **all other** sessions of the user; the current session survives.
+set to `schnorr-v1` and current, SPEC §9.3). Finally it revokes **all other** sessions of the user; the current session survives under a **new** token (fresh
+`Set-Cookie`, SPEC §9.3).
 
 **Response:** `200 {"status":"ok"}`. `new` is validated **before** the challenge is consumed (SPEC §8.5).
 

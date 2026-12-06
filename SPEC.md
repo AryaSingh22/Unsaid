@@ -322,7 +322,7 @@ Authenticated session required. One request:
 - `client_binding` follows §13.3, as for login (OQ-19).
 - Server verifies the proof against the current record and swaps the record in a single atomic update (compare-and-swap on `record_rev`, read when the proof was verified). A lost compare-and-swap is `409 conflict` (§8.5, OQ-20).
 - The swap sets `salt`, `kdf`, `public_key`, `mode = "schnorr-v1"` and `record_version` = current (a wrap record becomes `schnorr-v1`).
-- All other sessions are revoked.
+- All other sessions are revoked, and the current session gets a **new token** (new cookie, old token hash deleted) (M8).
 
 ### 9.4 Password reset
 1. `POST /password/reset/request {email}` → always `202`.
