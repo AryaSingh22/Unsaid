@@ -146,6 +146,13 @@ Decision: The verifier accepts `client_binding` only if it equals `origin:` ‖ 
 Alternatives: Always require origin binding (breaks plain web); compare origins after verification (same result, but leaves a code path that trusts the request).
 Consequences: S05/S07 test that a valid proof bound to another origin is rejected. S27 must obtain the origin from the browser in exactly this serialization.
 
+## D-022 — KDF parameter window and realm/username-bound salt input
+Date: 2026-12-07 · Session: R0f · Status: accepted
+Context: R0 C3. SPEC §6 had no client-side floor or ceiling, and `login/start` lets the server pick the salt. A malicious or briefly compromised server could serve weak `kdf` (cheap offline oracle), one salt for every user (one dictionary pass cracks everyone who logs in), or huge parameters (client DoS). SPEC §2.2 row 5's ✅ did not hold.
+Decision: (1) Argon2id salt input `salt_in = "unsaid/v1/salt" ‖ u32_le(len REALM) ‖ REALM ‖ u32_le(len USERNAME_NORM) ‖ USERNAME_NORM ‖ salt16`. (2) Client and server enforce `kdf_floor` (`m_kib ≥ 19456, t ≥ 2, p ≥ 1`, i.e. kdf_v1) and `kdf_ceiling` (`m_kib ≤ 262144, t ≤ 10, p ≤ 4`), `alg = argon2id`; wrap mode also bounds `bcrypt.cost` to 4…16. The floor stays at the oldest still-accepted parameters when the default rises. Supersedes nothing; refines D-005.
+Alternatives: Floor only (leaves the shared-salt amortization); bind only the username (SRP-style; leaves cross-site salt reuse for the same username); hash the salt input with SHA-512 first (unnecessary: Argon2 accepts long salts).
+Consequences: `REALM` becomes a permanent deployment identifier; changing it, or renaming a user, invalidates Schnorr records (v1 has no rename flow). S04's `derive_keypair` takes realm and username. `tools/migrate-bcrypt` needs the realm and each username. Test vectors (S06) include `salt_in`.
+
 ---
 
 ## Open questions (resolve in the session named)

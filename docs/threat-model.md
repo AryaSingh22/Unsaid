@@ -182,10 +182,11 @@ The table is copied verbatim from SPEC §2.2. The reasoning for each row follows
   nonce (SPEC §8.2) means that even a server that also controls the client's RNG cannot force `r` reuse,
   which would leak `x`.
 - **Residual risk:** A5 already holds the user's record, so it can always guess offline as in row 3. A
-  malicious server can also return **weaker `kdf` parameters or a salt of its choosing** in `login/start`.
-  The honest client then sends a proof bound to a cheaply derived key, which A5 can crack faster than the
-  stored record. The client must refuse `kdf` parameters below a floor, or this row is weaker than stated.
-  (Raised for R0, §8; whether SPEC §6 sets a client-side floor is outside this session's reading.)
+  malicious server could also return **weaker `kdf` parameters or one salt for everyone** in `login/start`, to get a
+  proof that is cheap to crack, or to crack every user with one dictionary pass. SPEC §6 (D-022) closes both: the client
+  refuses `kdf` outside `[kdf_floor, kdf_ceiling]` (the ceiling also stops a memory-exhaustion DoS), and Argon2id's
+  salt input includes the realm and the username, so a shared salt still gives a different key per user. What remains
+  is offline guessing at full `kdf_floor` cost, the same as row 3.
 - **Mode 3:** the client's password goes only into the OPRF (blinded) and the envelope. A malicious server
   learns nothing beyond what it could test online.
 
@@ -292,7 +293,7 @@ SPEC changes.
    oracle at Argon2id cost, the same as a DB record. "✅ password never sent" is true, but the table should
    probably add a ⚠️ for offline guessing from transcripts, which OPAQUE does not have.
 2. **Row 5 depends on a client-side KDF floor.** Without one, a malicious server can serve weak `kdf`
-   parameters and get a proof that is cheap to crack.
+   parameters and get a proof that is cheap to crack. *Resolved in R0f: SPEC §6 window + salt binding (D-022).*
 3. **Wrap mode leaks that an account exists** through `mode` in `login/start` (protocol.md OQ-25), and the
    `login/start` response has no field for the bcrypt parameters wrap mode needs (OQ-15).
 4. **`server_secret` breach enables enumeration** (row 4). This is worth stating in `docs/security.md`.

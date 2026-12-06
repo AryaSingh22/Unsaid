@@ -65,6 +65,10 @@
 | Default client binding (plain web) | `web-unbound` | 11 |
 | Fake-salt HMAC label | `unsaid/fake-salt/` | 17 |
 | Fake-key HMAC label | `unsaid/fake-key/` | 16 |
+| KDF salt-input label (SPEC §6) | `unsaid/v1/salt` | 14 |
+| `kdf_floor` | `m_kib ≥ 19456, t ≥ 2, p ≥ 1` | — |
+| `kdf_ceiling` | `m_kib ≤ 262144, t ≤ 10, p ≤ 4` | — |
+| bcrypt cost window (wrap mode) | `4 ≤ cost ≤ 16` | — |
 | Challenge TTL | 60 s | — |
 | Reset token TTL | 15 min | — |
 | Session lifetime | 24 h absolute, 2 h idle (configurable) | — |
@@ -124,6 +128,11 @@ absorbed before `c` is drawn. Adding, removing or reordering a field means a new
 
 A change or upgrade proof therefore authorizes exactly one replacement record. Substituting `new` makes the proof fail.
 
+**KDF salt input (SPEC §6, D-022).** Argon2id's salt is not the raw 16-byte `salt` but
+`salt_in = "unsaid/v1/salt" ‖ u32_le(len REALM) ‖ REALM ‖ u32_le(len USERNAME_NORM) ‖ USERNAME_NORM ‖ salt`.
+The client checks every received `kdf` against `[kdf_floor, kdf_ceiling]` before deriving, and the server checks every
+`new.kdf` the same way.
+
 **Not in the transcript:** the *current* record's `salt`, `kdf`, `expires_at`, `record_version`. None of them is part of the Schnorr
 statement "I know `x` with `X = x·G`". They only steer how the client derives `x`. If the server
 sends the wrong ones, the client derives the wrong key and the proof fails. Downgrade risk from a
@@ -132,7 +141,8 @@ malicious server is discussed in `threat-model.md` (row 5).
 ### 2.3 Proof (SPEC §8.2–§8.3)
 Prover:
 ```
-x, X  = derive(pw, salt, kdf)                       // SPEC §6; wrap mode: input is h (§8)
+check kdf ∈ [kdf_floor, kdf_ceiling]                // SPEC §6; abort otherwise
+x, X  = derive(pw, realm, username, salt, kdf)       // SPEC §6 (salt_in binds realm + username); wrap: input is h (§8)
 t     = transcript fields 0–11 (11 = action)
 rng   = t.clone().build_rng()
            .rekey_with_witness_bytes(b"x", x_bytes)
@@ -563,7 +573,7 @@ X_dummy    = from_bytes_mod_order_wide(
 Created offline by `tools/migrate-bcrypt` from a legacy bcrypt hash `h`:
 ```
 salt = 16 random bytes
-x    = wide_reduce(Argon2id(h_bytes, salt, kdf_v1));  X = x·G
+x    = wide_reduce(Argon2id(h_bytes, salt_in(realm, username, salt), kdf_v1));  X = x·G   // SPEC §6
 record: mode = schnorr-bcrypt-wrap-v1, bcrypt {cost, salt}, salt, kdf, public_key
 DELETE h      // h is login-equivalent from now on
 ```
@@ -632,7 +642,7 @@ sequenceDiagram
     C->>S: POST /login/start {username}
     S->>CS: put {challenge_id, nonce, username, purpose=login, expires_at}
     S-->>C: 200 {challenge_id, nonce, salt, kdf, mode, expires_at}
-    Note over C: x,X = derive(pw, salt, kdf)<br/>r hedged, R = r·G<br/>c = transcript(...R), s = r + c·x
+    Note over C: check kdf window<br/>x,X = derive(pw, realm, username, salt, kdf)<br/>r hedged, R = r·G<br/>c = transcript(...R), s = r + c·x
     C->>S: POST /login/finish {challenge_id, username, commitment=R, response=s}
     S->>CS: consume(challenge_id)
     CS-->>S: challenge (or none)

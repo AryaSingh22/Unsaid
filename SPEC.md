@@ -114,7 +114,11 @@ Exception: `schnorr-bcrypt-wrap-v1` skips normalization because legacy bcrypt ha
 ## 6. Key derivation
 
 ```
-kdf_out (64 bytes) = Argon2id(password = pw_bytes, salt = salt (16 bytes),
+salt_in  = b"unsaid/v1/salt"
+         || u32_le(len(REALM))         || REALM            // same REALM as the transcript (§8.1)
+         || u32_le(len(USERNAME_NORM)) || USERNAME_NORM    // §7.1
+         || salt                                            // 16 random bytes from the record
+kdf_out (64 bytes) = Argon2id(password = pw_bytes, salt = salt_in,
                               m = m_kib, t = t, p = p, output_len = 64)
 x = Scalar::from_bytes_mod_order_wide(kdf_out)
 if x == 0: error (astronomically unlikely; treat as KDF failure)
@@ -123,6 +127,18 @@ X = x · G
 
 - Default parameters (`kdf_v1`): `m_kib = 19456` (19 MiB), `t = 2`, `p = 1` — the OWASP baseline. Must run on low-end mobile browsers; benchmark in S12. Raise only via the upgrade flow (§9.5).
 - Parameters are stored per record so they can change over time.
+- **Salt binding (D-022):** `salt_in` ties every key to this realm and username. A server (malicious, or briefly
+  compromised) that serves one salt to every user cannot amortize a single dictionary pass across users or sites.
+  Consequence: `REALM` is a **permanent** deployment identifier (not necessarily the hostname). Changing it invalidates
+  every Schnorr record, as would renaming a user; v1 has no rename flow.
+- **Accepted parameter window (D-022)**, enforced by the client on every `kdf` it receives (login/start, change/start,
+  upgrade offers) **and** by the server on every `new` payload (register, change, reset, upgrade):
+  - floor `kdf_floor` = `m_kib ≥ 19456, t ≥ 2, p ≥ 1` (built into the client; it stays at the *oldest still-accepted*
+    parameters when the default is raised, so old records can still log in and upgrade);
+  - ceiling `kdf_ceiling` = `m_kib ≤ 262144` (256 MiB), `t ≤ 10`, `p ≤ 4` (build-time config);
+  - `alg` must be `"argon2id"`.
+  Outside the window the client aborts without deriving or sending anything; the server answers `400 invalid_request`.
+  Wrap mode (§9.6): the client also requires `4 ≤ bcrypt.cost ≤ 16`.
 - The client always runs the KDF in a **Web Worker** so the UI does not freeze.
 - Wide (64-byte) reduction avoids the modular bias of reducing 32 bytes.
 
@@ -193,7 +209,8 @@ Rule (Frozen Heart): **every public value of the statement and every value the p
 ### 8.2 Prover (client)
 
 ```
-x, X           = derive(pw, salt, kdf)                 // §6
+check kdf in the accepted window (§6); abort otherwise
+x, X           = derive(pw, realm, username, salt, kdf)  // §6
 r              = hedged nonce:
                    rng = t_clone.build_rng()
                          .rekey_with_witness_bytes(b"x", x.as_bytes())
@@ -269,7 +286,7 @@ If a record's `record_version`, `mode` or `kdf` is older than the server's curre
 **Instant wrapping (`tools/migrate-bcrypt`):** for every legacy record with bcrypt hash `h`:
 ```
 salt = random 16 bytes
-x = wide_reduce(Argon2id(h_bytes, salt, kdf_v1)) ; X = x·G
+x = wide_reduce(Argon2id(h_bytes, salt_in(realm, username, salt), kdf_v1)) ; X = x·G    // §6
 store mode = schnorr-bcrypt-wrap-v1, bcrypt {cost, salt}, salt, kdf, public_key
 DELETE h  (h is now login-equivalent — must not survive)
 ```
@@ -449,7 +466,7 @@ app.get("/me", requireSession(), handler);
 ### 15.3 Rust API (core)
 ```rust
 pub fn normalize_password(s: &str) -> Result<Zeroizing<Vec<u8>>, Error>;
-pub fn derive_keypair(pw: &[u8], salt: &[u8; 16], kdf: &KdfParams) -> Result<(SecretKey, PublicKey), Error>;
+pub fn derive_keypair(pw: &[u8], realm: &[u8], username_norm: &[u8], salt: &[u8; 16], kdf: &KdfParams) -> Result<(SecretKey, PublicKey), Error>;
 pub fn prove(ctx: &ProofContext, sk: &SecretKey, pk: &PublicKey) -> Proof;              // ctx = purpose, realm, username, mode, binding, challenge, action
 pub fn verify(ctx: &ProofContext, pk: &PublicKey, proof: &Proof) -> Result<(), Error>;
 ```
