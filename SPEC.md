@@ -178,6 +178,7 @@ Bytes are encoded as **base64url without padding** everywhere in JSON and in Mon
   "opaque_record": "<bytes>",             // opaque mode only (opaque-ke ServerRegistration)
   "email": "<required: verification, reset, unlock (D-025)>",   // normalized: trimmed, lowercased
   "status": "active" | "pending_verification" | "locked",
+  "record_rev": 0,                        // integer, +1 on every swap; compare-and-swap key (M5)
   "created_at": "...", "updated_at": "..."
 }
 ```
@@ -319,21 +320,21 @@ Authenticated session required. One request:
 `POST /password/change {challenge_id, commitment, response, client_binding?, new: {salt, kdf, public_key, policy_proof?}}`
 - Proof uses `purpose = change-password` with a fresh challenge from `POST /password/change/start`. That request has an empty body `{}` (session required); its response has the login-start shape `{challenge_id, nonce, salt, kdf, mode, expires_at, bcrypt?}` for the session's user (OQ-8).
 - `client_binding` follows §13.3, as for login (OQ-19).
-- Server verifies the proof against the current record and swaps the record in a single atomic update (compare-and-swap on `updated_at`). A lost compare-and-swap is `409 conflict` (§8.5, OQ-20).
+- Server verifies the proof against the current record and swaps the record in a single atomic update (compare-and-swap on `record_rev`, read when the proof was verified). A lost compare-and-swap is `409 conflict` (§8.5, OQ-20).
 - The swap sets `salt`, `kdf`, `public_key`, `mode = "schnorr-v1"` and `record_version` = current (a wrap record becomes `schnorr-v1`).
 - All other sessions are revoked.
 
 ### 9.4 Password reset
 1. `POST /password/reset/request {email}` → always `202`.
 2. Server creates a 32-byte random token, stores **SHA-256(token)**, TTL 15 min, single use, emails the link. The token goes in the URL fragment and is posted by the landing page, as for verification (§9.1).
-3. `POST /password/reset/complete {token, new: {...registration payload}}` → validates `new` (invalid → `400`, token **not** consumed), then atomically consumes the token, replaces the record, revokes all sessions.
+3. `POST /password/reset/complete {token, new: {...registration payload}}` → validates `new` (invalid → `400`, token **not** consumed), then atomically consumes the token, replaces the record (compare-and-swap on `record_rev`; lost → `409`), revokes all sessions.
    - Token malformed, unknown, used or expired → `401 invalid_credentials` (OQ-21).
    - Reset is the "email flow" that unlocks accounts (§10.4): it sets `status = active` (clearing `locked` and `pending_verification`, §9.1), resets the failure counter, sets `mode = "schnorr-v1"`, deletes any `legacy_hash`/`bcrypt` fields, and does **not** log the user in (OQ-22).
    - For a `pending_verification` or `locked` account a reset request sends a token as for an active one (OQ-16).
 
 ### 9.5 Upgrade (crypto agility)
 If a record's `record_version`, `mode` or `kdf` is older than the server's current default, the `login/finish` success response includes `{"upgrade": {"kdf": ..., "mode": "schnorr-v1", "challenge_id": ..., "nonce": ..., "expires_at": ...}}` (OQ-17). The client, still holding the password in memory, derives the new key and posts
-`POST /upgrade {challenge_id, commitment, response, client_binding?, new: {...}}` with `purpose = upgrade`, proving the *old* key (`client_binding` per §13.3, OQ-19). The server swaps the record atomically (compare-and-swap; lost → `409`). The swap sets `salt`, `kdf`, `public_key`, `mode = "schnorr-v1"` and `record_version` = current (OQ-17). The client then wipes the password.
+`POST /upgrade {challenge_id, commitment, response, client_binding?, new: {...}}` with `purpose = upgrade`, proving the *old* key (`client_binding` per §13.3, OQ-19). The server swaps the record atomically (compare-and-swap on `record_rev`; lost → `409`). The swap sets `salt`, `kdf`, `public_key`, `mode = "schnorr-v1"` and `record_version` = current (OQ-17). The client then wipes the password.
 - `/upgrade` **requires the session** created by the login that offered it, in addition to the proof or token (OQ-10).
 - If the upgrade fails or times out, the record stays as it is and the offer comes again at the next login.
 
