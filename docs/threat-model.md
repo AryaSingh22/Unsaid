@@ -155,7 +155,9 @@ The table is copied verbatim from SPEC §2.2. The reasoning for each row follows
 ### Row 3: DB breach only, no server secrets (A3)
 - **Why ⚠️ (Schnorr):** a record holds `salt`, `kdf` and `X = x·G` with `x = KDF(pw, salt)`. A3 guesses
   `pw'`, recomputes `X'`, and compares. That is exactly the work of cracking an Argon2id hash: a per-user salt
-  defeats precomputation and rainbow tables, and each guess costs the full memory-hard KDF. Strong passwords
+  defeats *cross-user* precomputation and rainbow tables, and each guess costs the full memory-hard KDF. The salt
+  is public through `login/start`, so a targeted attacker can precompute guesses for **one** user before a breach;
+  that saves no total work, but it can be done in advance. Strong passwords
   survive; weak ones fall.
 - **Why it is still better than a hash in one way:** `X` is **not login-equivalent**. Logging in needs a
   proof of knowledge of `x`, and `X` alone cannot produce one (discrete log). A stolen DB does not let A3 log
