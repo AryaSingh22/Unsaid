@@ -1,0 +1,54 @@
+# cargo-fuzz targets for the unsaid-core decoders (SPEC §16, card S06, D-037).
+# Own workspace (not a member of the root one), built only by `cargo +nightly fuzz`.
+#
+#   cargo +nightly fuzz run <target> -- -max_total_time=60
+[package]
+name = "unsaid-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+unsaid-core = { path = "../crates/unsaid-core" }
+# Already in unsaid-core's tree; used here only as oracles (canonical scalar check, JSON records).
+curve25519-dalek = "4.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "point"
+path = "fuzz_targets/point.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "scalar"
+path = "fuzz_targets/scalar.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "proof"
+path = "fuzz_targets/proof.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "record"
+path = "fuzz_targets/record.rs"
+test = false
+doc = false
+bench = false

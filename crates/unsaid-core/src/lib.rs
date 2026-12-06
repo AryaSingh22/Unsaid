@@ -13,6 +13,10 @@
 //! S05 adds the frozen v1 transcript (SPEC §8.1) and Schnorr proofs (SPEC §8.2, §8.3):
 //! [`ProofContext`] holds the public statement, [`prove`] uses a hedged nonce, and [`verify`]
 //! checks `s·G == R + c·X`.
+//!
+//! S06 adds the test-only `deterministic-rng` feature ([`deterministic`]) that the SPEC §16 test
+//! vectors (`test-vectors/v1.json`) are generated and checked with. It cannot be compiled into a
+//! build without debug assertions.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 // Rule 5 (CLAUDE.md): no panics on untrusted input. Tests may unwrap.
@@ -26,6 +30,14 @@
     )
 )]
 
+// CLAUDE.md rule 7: the test-vector feature must never reach a release build (D-037).
+#[cfg(all(feature = "deterministic-rng", not(debug_assertions)))]
+compile_error!(
+    "the `deterministic-rng` feature is test-only and cannot be built without debug assertions"
+);
+
+#[cfg(feature = "deterministic-rng")]
+pub mod deterministic;
 pub mod encoding;
 mod error;
 mod fixed;
