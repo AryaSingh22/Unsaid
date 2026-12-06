@@ -162,8 +162,10 @@ The table is copied verbatim from SPEC §2.2. The reasoning for each row follows
   in as anyone without first cracking a password.
 - **Wrap-mode caveat:** in `schnorr-bcrypt-wrap-v1`, `x` comes from `h = bcrypt(pw)`. The record holds the
   bcrypt salt/cost, so guesses cost bcrypt **plus** Argon2id. The legacy hash `h` itself must be deleted:
-  it is now login-equivalent (SPEC §9.6). A leftover `h` in a backup or old table *is* a login-equivalent
-  credential.
+  it is now login-equivalent (SPEC §9.6). A leftover `h` in a backup, a replica or an **earlier breach** *is* a
+  login-equivalent credential, which is worse than before wrapping, when it had to be cracked. SPEC §9.6 therefore
+  gates the wrap tool behind an explicit "no old copies" flag, prefers the lazy path otherwise, and expires wrap
+  records that are not upgraded within 180 days (default).
 - **Why ✅ (Mode 3):** the OPAQUE record is useless for guessing without the OPRF key in `ServerSetup`, which
   lives outside the DB (SPEC §7.2). Testing a guess needs an OPRF evaluation that only the server can do,
   so A3 is back to online guessing, which is rate-limited.

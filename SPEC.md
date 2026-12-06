@@ -345,6 +345,10 @@ DELETE h  (h is now login-equivalent — must not survive)
 `h_bytes` is the **raw 23-byte bcrypt digest** (the last 31 characters of the modular-crypt string, decoded from bcrypt's base64 alphabet), not the 60-character string, so `$2a$`/`$2b$`/`$2y$` prefixes cannot cause mismatches. The tool records the prefix as `bcrypt.variant` and the 16 raw salt bytes as `bcrypt.salt` (OQ-24).
 At login the client computes `h = bcrypt(raw_password_bytes, cost, bcrypt_salt)` in WASM, then continues as §8.2 with `h` as the KDF input. Notes: no OpaqueString normalization (legacy bytes); bcrypt's 72-byte truncation is inherited; records move to `schnorr-v1` via the upgrade flow on the next login.
 
+**Wrap-mode caveat (I8, listed in §2.4):** after wrapping, `h` is the login secret, so **every copy of the old bcrypt hash that still exists anywhere** (backups, replicas, analytics exports, an earlier breach) logs in directly, with no cracking. Before wrapping, such a copy had to be cracked. "DELETE h" cannot reach copies that already exist. Therefore:
+- `tools/migrate-bcrypt` refuses to run without `--i-have-no-old-hash-copies`, and its docs recommend the lazy path whenever old copies or a past breach cannot be ruled out;
+- wrap records not upgraded within a configurable period (default 180 days) are switched to "reset required": `login/finish` fails for them, and the owner must reset (§9.4).
+
 ---
 
 ## 10. Server behaviour (hardening = Mode 2)
