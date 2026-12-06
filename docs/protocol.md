@@ -1,0 +1,729 @@
+# Unsaid protocol v1 — Schnorr modes
+
+> **Scope.** The wire protocol for the Schnorr modes `schnorr-v1` and `schnorr-bcrypt-wrap-v1`
+> (SPEC §7–§10): every HTTP message, the transcript, the error model and the lifecycle flows.
+> OPAQUE (`opaque-v1`, SPEC §11) has its own message flow and is documented when S19–S20 build it.
+>
+> **Authority.** SPEC.md is normative. This document spells SPEC out byte by byte. If the two disagree,
+> SPEC wins and the disagreement is a bug to report. Where SPEC is silent, this document does
+> **not** invent behaviour: the gap is marked **OQ-n** and listed in [§11 Open questions](#11-open-questions).
+> R0 settles them.
+>
+> **Example values** are random bytes of the right length. They are *not* valid points, scalars or
+> test vectors. Real vectors live in `test-vectors/` (S06).
+
+---
+
+## 1. Conventions
+
+### 1.1 Encoding
+- **Bytes in JSON** are **base64url without padding** (RFC 4648 §5), everywhere (SPEC §7).
+- Decoders are **strict** (CLAUDE.md rule 5): they reject `=` padding, characters outside the base64url
+  alphabet, non-zero trailing bits (non-canonical encodings), and any decoded length other than the
+  field's fixed length. A decode failure is handled like any other failure on that endpoint (see each endpoint's error table).
+- **Strings** (`username`, `mode`, `purpose`, `status`, `error`) are JSON strings, UTF-8.
+- **Content type:** `application/json` for request and response bodies.
+- **Paths** are relative to a configurable base path, default **`/unsaid`** (SPEC §8.4). So
+  `POST /login/start` means `POST /unsaid/login/start` by default.
+
+### 1.2 Field catalogue
+
+| Field | Decoded bytes | base64url chars | Value |
+|---|---|---|---|
+| `salt` | 16 | 22 | random, chosen by the client at registration/change/reset/upgrade |
+| `user_id` | 16 | 22 | random, chosen by the server; never sent on the wire in v1 |
+| `challenge_id` | 16 | 22 | random, chosen by the server (SPEC §8.4) |
+| `nonce` | 32 | 43 | random, chosen by the server (SPEC §8.4) |
+| `public_key` (`X`) | 32 | 43 | canonical compressed Ristretto255 encoding (RFC 9496 §4.3.2); identity rejected |
+| `commitment` (`R`) | 32 | 43 | canonical compressed Ristretto255 encoding; identity rejected (SPEC §8.3) |
+| `response` (`s`) | 32 | 43 | scalar, 32-byte little-endian, canonical (`s < ℓ`), decoded with `Scalar::from_canonical_bytes` (SPEC §8.3) |
+| `client_binding` | variable | variable | binding bytes defined in SPEC §13.3 (S27); optional |
+| `policy_proof` | variable | variable | ZK policy proof defined in SPEC §12 (S28–S30); optional |
+| reset `token` | 32 | 43 | random; server stores only `SHA-256(token)` (SPEC §9.4) |
+| session token | 32 | — | random; sent as cookie `unsaid_session`; server stores only `SHA-256(token)` (SPEC §10.5). Cookie value encoding: **OQ-1** |
+| `username` | — | — | JSON string; the server normalizes it with RFC 8265 UsernameCaseMapped (SPEC §7.1) |
+| `email` | — | — | JSON string; optional |
+| `kdf` | — | — | object `{"alg":"argon2id","m_kib":<int>,"t":<int>,"p":<int>}`; v1 default `m_kib=19456, t=2, p=1` (SPEC §7) |
+| `mode` | — | — | `"schnorr-v1"` \| `"schnorr-bcrypt-wrap-v1"` (\| `"opaque-v1"`, SPEC §11) |
+| `expires_at` | — | — | challenge expiry. Format (RFC 3339 string vs. Unix seconds) not specified: **OQ-2** |
+
+`ℓ = 2^252 + 27742317777372353535851937790883648493` (order of the Ristretto255 group).
+`G` is the Ristretto255 base point.
+
+### 1.3 Constants
+
+| Name | Bytes (ASCII unless noted) | Length |
+|---|---|---|
+| Transcript protocol label | `unsaid/v1/schnorr` | 17 |
+| Purpose: login | `login` | 5 |
+| Purpose: password change | `change-password` | 15 |
+| Purpose: upgrade | `upgrade` | 7 |
+| Group name | `ristretto255` | 12 |
+| Generator `G.compress()` | hex `e2f2ae0a6abc4e71a884a961c500515f58e30b6aa582dd8db6a65945e08d2d76` | 32 |
+| Mode | `schnorr-v1` | 10 |
+| Mode | `schnorr-bcrypt-wrap-v1` | 22 |
+| Default client binding (plain web) | `web-unbound` | 11 |
+| Fake-salt HMAC label | `unsaid/fake-salt/` | 17 |
+| Fake-key HMAC label | `unsaid/fake-key/` | 16 |
+| Challenge TTL | 60 s | — |
+| Reset token TTL | 15 min | — |
+| Session lifetime | 24 h absolute, 2 h idle (configurable) | — |
+
+Labels are exactly these bytes, with no terminator and no length prefix of their own. Merlin frames
+them (see §2.1).
+
+---
+
+## 2. Transcript (SPEC §8.1)
+
+### 2.1 Framing
+The transcript is a Merlin transcript (STROBE-128). Byte-level framing comes from Merlin, not from us:
+
+- `Transcript::new(L)` initialises STROBE with the protocol label `"Merlin v1.0"`, then performs
+  `append_message(b"dom-sep", L)`.
+- `append_message(label, msg)` = `meta-AD(label)` ‖ `meta-AD(u32_le(len(msg)))` ‖ `AD(msg)`.
+  Every value therefore carries its label and its 4-byte little-endian length. Two different
+  field sequences can never produce the same input stream.
+- `challenge_scalar(label)`: SPEC uses this name; Merlin's core API has `challenge_bytes`. The
+  conventional definition is `challenge_bytes(label, 64 bytes)` → `Scalar::from_bytes_mod_order_wide`.
+  S05 must pin the exact definition: **OQ-3**.
+
+### 2.2 Field order (exact)
+
+| # | Label (bytes) | Value | Len | Prover's source | Verifier's source |
+|---|---|---|---|---|---|
+| 0 | `dom-sep` (by `new`) | `unsaid/v1/schnorr` | 17 | constant | constant |
+| 1 | `purpose` | `login` \| `change-password` \| `upgrade` | 5 / 15 / 7 | the flow it is running | the **stored challenge's** purpose (must equal the endpoint's purpose, see §3) |
+| 2 | `group` | `ristretto255` | 12 | constant | constant |
+| 3 | `generator` | `G.compress()` | 32 | constant | constant |
+| 4 | `realm` | `REALM` | var | client configuration (**OQ-4**) | server configuration |
+| 5 | `username` | UTF-8 of normalized username | var | client normalizes the typed username | normalized username of the stored challenge (equal to the request's, checked) |
+| 6 | `mode` | `schnorr-v1` \| `schnorr-bcrypt-wrap-v1` | 10 / 22 | `mode` from `login/start` (or the start response of the flow) | stored record's mode; `schnorr-v1` for unknown users (§7) |
+| 7 | `public-key` | `X` compressed | 32 | `X = x·G` it just derived | stored record's `X`, or `X_dummy` (§7) |
+| 8 | `client-binding` | `BINDING` | var | SPEC §13.3; `web-unbound` in plain web | decoded `client_binding` from the request, or `web-unbound` if absent |
+| 9 | `challenge-id` | `challenge_id` | 16 | from the start response | from the request (the challenge consumed under it) |
+| 10 | `nonce` | `nonce` | 32 | from the start response | from the **stored challenge** (never from the request) |
+| 11 | `commitment` | `R` compressed | 32 | `R = r·G` | decoded `commitment` from the request |
+| — | `challenge` (draw) | `c` | — | `challenge_scalar(b"challenge")` | same |
+
+**Frozen Heart rule (SPEC §8.1):** every public value of the statement and every prover message is
+absorbed before `c` is drawn. Adding, removing or reordering a field means a new protocol version
+(CLAUDE.md rule 1).
+
+**Not in the transcript:** `salt`, `kdf`, `expires_at`, `record_version`. None of them is part of the Schnorr
+statement "I know `x` with `X = x·G`". They only steer how the client derives `x`. If the server
+sends the wrong ones, the client derives the wrong key and the proof fails. Downgrade risk from a
+malicious server is discussed in `threat-model.md` (row 5).
+
+### 2.3 Proof (SPEC §8.2–§8.3)
+Prover:
+```
+x, X  = derive(pw, salt, kdf)                       // SPEC §6; wrap mode: input is h (§8)
+t     = transcript fields 0–10
+rng   = t.clone().build_rng()
+           .rekey_with_witness_bytes(b"x", x_bytes)
+           .finalize(OsRng)                         // hedged nonce
+r     = Scalar::random(rng);  R = r·G
+t.append_message(b"commitment", R)
+c     = challenge_scalar(b"challenge")
+s     = r + c·x  (mod ℓ)
+send commitment = R (32 B), response = s (32 B LE); zeroize x, r
+```
+The SPEC does not say exactly where `t_clone` is taken. Taking it after field 10 is the only reading
+that works, because `R` depends on `r`. The verifier never recomputes `r`, so this only matters for
+deterministic test vectors: **OQ-5**.
+
+Verifier (check order is normative; every failure gives the same 401, §10):
+1. Decode `challenge_id` (16 B). **Atomically consume** the challenge (delete-on-read, SPEC §10.7). Fail if it is missing or expired.
+   The challenge is gone from here on, whatever happens next.
+2. Check `challenge.username == normalize(request.username)` (where the request carries a username) and
+   `challenge.purpose == endpoint purpose` (**OQ-6**: SPEC stores the purpose but lists only the username check).
+3. Decode `R` strictly (canonical Ristretto); reject the identity.
+4. Decode `s` with `Scalar::from_canonical_bytes`; reject non-canonical.
+5. Recompute `c` with the record's `X`, or `X_dummy` for an unknown user.
+6. Accept iff `s·G == R + c·X` (vartime multiscalar multiplication is allowed: every input is public).
+
+---
+
+## 3. Challenges
+
+Stored object (SPEC §8.4, §10.7):
+
+| Field | Value |
+|---|---|
+| `challenge_id` | 16 random bytes (lookup key) |
+| `nonce` | 32 random bytes |
+| `username` | normalized username |
+| `purpose` | `login` \| `change-password` \| `upgrade` |
+| `expires_at` | issue time + 60 s |
+
+Store interface: `put(challenge)`, `consume(challenge_id) -> Option<Challenge>`, which is an atomic
+delete-on-read. The MongoDB implementation uses a TTL index on `expires_at` plus `findOneAndDelete`.
+The TTL index reaps lazily, so `consume` **must** also compare `expires_at` with the current time.
+Each challenge allows **one** verification attempt.
+
+Challenges are issued by: `login/start` (purpose `login`), `password/change/start` (`change-password`),
+and a `login/finish` success that offers an upgrade (`upgrade`).
+
+---
+
+## 4. Endpoint index
+
+Every endpoint in SPEC §8.4 and §9:
+
+| # | Method + path | SPEC | Auth needed | Success |
+|---|---|---|---|---|
+| E1 | `POST /register` | §8.4, §9.1 | none | `202 {"status":"check_email"}` always |
+| E2 | email verification link | §9.1 step 4 | link token | path/format unspecified: **OQ-7** |
+| E3 | `POST /login/start` | §8.4, §9.2 | none | `200 {challenge_id, nonce, salt, kdf, mode, expires_at}` |
+| E4 | `POST /login/finish` | §8.4, §9.2, §9.5 | proof | `200` + `Set-Cookie: unsaid_session=…` (+ optional `upgrade`) |
+| E5 | `POST /password/change/start` | §9.3 | session | fresh `change-password` challenge (shape: **OQ-8**) |
+| E6 | `POST /password/change` | §9.3 | session + proof | record swapped, other sessions revoked (body: **OQ-9**) |
+| E7 | `POST /password/reset/request` | §9.4 | none | `202` always |
+| E8 | `POST /password/reset/complete` | §9.4 | reset token | record replaced, all sessions revoked (body: **OQ-9**) |
+| E9 | `POST /upgrade` | §9.5 | proof (+ session? **OQ-10**) | record swapped (body: **OQ-9**) |
+| E10 | legacy bcrypt login | §9.6 lazy path | bcrypt password | path/format unspecified: **OQ-11** (S17) |
+
+The **registration payload** (`new`) used by E1, E6, E8 and E9 is
+`{salt, kdf, public_key, policy_proof?}`. E1 also carries `username` and `email?`.
+
+**Uniform failure** (SPEC §10.1): every authentication failure returns
+
+```http
+HTTP/1.1 401 Unauthorized
+Content-Type: application/json
+
+{"error":"invalid_credentials"}
+```
+
+with byte-identical headers. The real reason is logged internally (SPEC §10.6).
+
+---
+
+## 5. Endpoints
+
+### E1 — `POST /register`
+**Request**
+
+| Field | Req. | Type / bytes |
+|---|---|---|
+| `username` | yes | string |
+| `email` | no | string |
+| `salt` | yes | 16 B |
+| `kdf` | yes | kdf object |
+| `public_key` | yes | 32 B, canonical Ristretto, not identity |
+| `policy_proof` | no (yes if policy requires it) | §12 bytes |
+
+```json
+{
+  "username": "Alice",
+  "email": "alice@example.com",
+  "salt": "UMm7xxqDxl-yWnOjATm_kA",
+  "kdf": { "alg": "argon2id", "m_kib": 19456, "t": 2, "p": 1 },
+  "public_key": "fpLCp5HejEoiN8cNXZ1dZ9ztOBFNezPbm7aBf-o4jtM"
+}
+```
+
+**Response** (always the same, SPEC §9.1 step 3, §10.3):
+```http
+HTTP/1.1 202 Accepted
+Content-Type: application/json
+
+{"status":"check_email"}
+```
+
+**Server behaviour.** Normalize the username, validate `X` (decodes, not identity), and validate the proof
+if the policy requires one. Then:
+- username/email free → create a `pending_verification` record (fresh `user_id`, `record_version: 1`,
+  `mode: "schnorr-v1"`) and email a verification link (E2);
+- taken → email the existing owner "someone tried to register with your address"; create nothing.
+
+**Error cases**
+
+| Condition | Response | Notes |
+|---|---|---|
+| username free | `202 check_email` | |
+| username or email taken | `202 check_email` | identical body, headers and timing class |
+| `public_key` fails to decode, is non-canonical, or is the identity | **OQ-12** | depends only on the request, so a distinct error leaks nothing about other accounts |
+| `policy_proof` missing (when required) or invalid | **OQ-12** | same reasoning |
+| `salt`/`kdf` malformed, `kdf` below the server's floor | **OQ-12** | |
+| username fails UsernameCaseMapped (e.g. disallowed code points) | **OQ-12** | |
+| unparseable JSON / wrong content type / oversized body | **OQ-13** | |
+| per-IP token bucket exhausted (default 30/min, SPEC §10.4) | **OQ-14** | |
+
+### E2 — email verification link
+SPEC §9.1 step 4: "Verification link activates the record." It names no path, method, token format,
+TTL or storage. **OQ-7** (S13 should fix it, presumably mirroring the reset token: 32 B random, store SHA-256,
+single use). Effect: `status: pending_verification → active`.
+
+### E3 — `POST /login/start`
+**Request**
+```json
+{ "username": "Alice" }
+```
+
+**Response 200**
+
+| Field | Bytes | Value |
+|---|---|---|
+| `challenge_id` | 16 | new challenge (purpose `login`, normalized username, TTL 60 s) |
+| `nonce` | 32 | the challenge's nonce |
+| `salt` | 16 | record's salt, or the fake salt (§7) |
+| `kdf` | — | record's kdf, or the current default |
+| `mode` | — | record's mode, or `schnorr-v1` |
+| `expires_at` | — | challenge expiry (**OQ-2**) |
+
+```json
+{
+  "challenge_id": "YlAl5cWl-dO6AtBroDOZTg",
+  "nonce": "jtjlZQc5WkL2Go1cLqy_NLrSRW6bcRGrECHaIwDwvHk",
+  "salt": "UMm7xxqDxl-yWnOjATm_kA",
+  "kdf": { "alg": "argon2id", "m_kib": 19456, "t": 2, "p": 1 },
+  "mode": "schnorr-v1",
+  "expires_at": "2026-12-07T12:01:00Z"
+}
+```
+(`expires_at` is shown only as an illustration of the field; its format is OQ-2.)
+
+For a `schnorr-bcrypt-wrap-v1` record the client also needs `bcrypt.cost` and `bcrypt.salt` (SPEC §9.6),
+but the §8.4 response has no field for them: **OQ-15**.
+
+**Error cases**
+
+| Condition | Response | Notes |
+|---|---|---|
+| known user, `active` | `200` real values | |
+| unknown user | `200` fake salt, default kdf, `schnorr-v1`, **real stored challenge** | SPEC §10.2 |
+| known user, `pending_verification` or `locked` | **OQ-16** | must look like the other cases or it reveals existence |
+| per-account backoff active (≥ 5 consecutive failures) | **OQ-14** | SPEC §10.4 does not say whether backoff is enforced at start, finish or both |
+| per-IP token bucket exhausted | **OQ-14** | |
+| username fails normalization | **OQ-12** | depends only on the request |
+| unparseable JSON etc. | **OQ-13** | |
+
+### E4 — `POST /login/finish`
+**Request**
+
+| Field | Req. | Bytes |
+|---|---|---|
+| `challenge_id` | yes | 16 |
+| `username` | yes | string |
+| `commitment` | yes | 32 (`R`) |
+| `response` | yes | 32 (`s`) |
+| `client_binding` | no | §13.3; absent means `web-unbound` |
+
+```json
+{
+  "challenge_id": "YlAl5cWl-dO6AtBroDOZTg",
+  "username": "Alice",
+  "commitment": "xYff1sjWwBOzJ5NSs4iWhf90vVLltCH2TKbJ-H__TUs",
+  "response": "tUHzaHX_aYiAgQJnDl1IXl2Jj0HrGyCIw_YYQ0LLjJs"
+}
+```
+
+**Server behaviour.** Verifier steps 1–6 (§2.3) with purpose `login`. On success: reset the account's
+failure counter (SPEC §10.4), call the optional `onPrimaryAuthSuccess(user)` hook (SPEC §10.5), create
+a session, and set the cookie.
+
+**Response 200**
+```http
+HTTP/1.1 200 OK
+Set-Cookie: unsaid_session=ckhRmQu8Jzk3mt6fM3Pvg1CVI3iXMywB2_z54eKWmEY; HttpOnly; Secure; SameSite=Lax; Path=/
+Content-Type: application/json
+```
+SPEC does not specify the body when no upgrade is due (**OQ-9**). When the record's `record_version`,
+`mode` or `kdf` is older than the server's current default, the body contains (SPEC §9.5):
+```json
+{
+  "upgrade": {
+    "kdf": { "alg": "argon2id", "m_kib": 19456, "t": 2, "p": 1 },
+    "challenge_id": "jfOsd-zmzFPRRUHwe-5mtA",
+    "nonce": "1wxSJCrQ0S6dxWkTG7ZRZ6jpjf0Q_bH_DL33F7s8XTs"
+  }
+}
+```
+This issues a new stored challenge with purpose `upgrade` and the same username. The offer carries
+no `expires_at` and no target `mode`: **OQ-17**.
+
+If the second-factor hook returns `"require_second_factor"`, the response is unspecified: **OQ-18**.
+
+**Error cases** (every row gives `401 {"error":"invalid_credentials"}` unless marked OQ)
+
+| Condition | Response |
+|---|---|
+| `challenge_id` not 22 valid base64url chars / not 16 B | 401 |
+| challenge never issued, already consumed, or expired | 401 |
+| challenge purpose ≠ `login` (e.g. a change challenge replayed here) | 401 (OQ-6) |
+| `normalize(username) ≠ challenge.username` | 401 |
+| `username` fails normalization | 401 |
+| `commitment` malformed / non-canonical / identity | 401 |
+| `response` malformed / `≥ ℓ` | 401 |
+| `client_binding` malformed or not acceptable under §13.3 | 401 |
+| unknown user (verified against `X_dummy`, always fails) | 401 |
+| record `pending_verification` or `locked` | **OQ-16** |
+| per-account backoff active | **OQ-14** |
+| proof equation fails | 401 |
+| unparseable JSON / missing fields / wrong types | **OQ-13** |
+
+Every failure on a known *or unknown* username increments the per-username failure counter (SPEC §10.4).
+
+### E5 — `POST /password/change/start`
+**Auth:** valid `unsaid_session` cookie. Request body: none specified (**OQ-8**). The username comes
+from the session.
+
+**Response 200:** a fresh challenge with purpose `change-password`, bound to the session's normalized username.
+SPEC does not give the shape (**OQ-8**). The client needs at least `challenge_id`, `nonce`, `salt`, `kdf`
+and `mode` to re-derive the current `x`. Illustration, assuming the shape matches E3:
+```json
+{
+  "challenge_id": "uRIBFxdhZevOuWDRy5_Kpg",
+  "nonce": "pNm_GJBOuhIkPVz2Xm5IcbMW9SVdiChByYl39U5Iv14",
+  "salt": "UMm7xxqDxl-yWnOjATm_kA",
+  "kdf": { "alg": "argon2id", "m_kib": 19456, "t": 2, "p": 1 },
+  "mode": "schnorr-v1",
+  "expires_at": "2026-12-07T12:01:00Z"
+}
+```
+
+**Error cases**
+
+| Condition | Response |
+|---|---|
+| no cookie / unknown, expired, idle-timed-out or revoked session | 401 |
+| unparseable body | **OQ-13** |
+
+### E6 — `POST /password/change`
+**Auth:** valid session **and** a proof of the current key with purpose `change-password`.
+
+**Request**
+```json
+{
+  "challenge_id": "uRIBFxdhZevOuWDRy5_Kpg",
+  "commitment": "xEizLNGgbBHhKQzl9P6XyTkazGyWKPKoPTHSpCVRJ-k",
+  "response": "gpMp14jRFXQYRZN6KCyi1lkI7UC7M6u2aW3RhnOSatc",
+  "new": {
+    "salt": "jDv3uYAqyrVGAMimh996-A",
+    "kdf": { "alg": "argon2id", "m_kib": 19456, "t": 2, "p": 1 },
+    "public_key": "j_o7Hx2vtlsJuHVp_4YFI1bBcXanfLM8NfOdj0-qMig"
+  }
+}
+```
+There is no `username` field. The transcript username is the challenge's, and it must equal the session
+user's. There is no `client_binding` field either (**OQ-19**), so the transcript uses `web-unbound`.
+
+**Server behaviour.** Verifier steps 1–6 against the **current** record. Then a single atomic update,
+compare-and-swap on `updated_at`, replaces `salt`, `kdf` and `public_key` (and `mode`/`record_version`,
+**OQ-17**). Finally it revokes **all other** sessions of the user; the current session survives.
+
+**Response:** success status/body unspecified (**OQ-9**).
+
+**Error cases**
+
+| Condition | Response |
+|---|---|
+| no / invalid session | 401 |
+| challenge missing, consumed, expired, wrong purpose, or other user's | 401 |
+| `commitment` / `response` malformed or non-canonical | 401 |
+| proof equation fails | 401 |
+| `new` payload invalid (bad `X`, identity, bad salt/kdf, missing/invalid required policy proof) | **OQ-12** |
+| compare-and-swap lost (record changed concurrently) | **OQ-20** |
+| wrong-proof attempts count toward the per-account lockout? | **OQ-14** |
+
+### E7 — `POST /password/reset/request`
+```json
+{ "email": "alice@example.com" }
+```
+**Response** (always):
+```http
+HTTP/1.1 202 Accepted
+```
+SPEC gives no body for this 202 (E1's 202 has `{"status":"check_email"}`): **OQ-9**.
+
+**Server behaviour.** If the email belongs to an account: create a 32-byte random token, store
+`SHA-256(token)` with TTL 15 min and single use, and email a link containing the token. Otherwise do nothing
+visible.
+
+| Condition | Response |
+|---|---|
+| email known | 202 |
+| email unknown | 202 (identical) |
+| email belongs to a `pending_verification` or `locked` account | 202; whether a token is sent: **OQ-16** |
+| request flooding / email bombing | no limit in SPEC §10.4 for this endpoint: **OQ-14** |
+
+### E8 — `POST /password/reset/complete`
+```json
+{
+  "token": "UQ5oTdl42TcgG_8krAIkNdEI1NWhq1KlTPR63hIGLpA",
+  "new": {
+    "salt": "INCnQBxNBMQbaqYoyEX7BQ",
+    "kdf": { "alg": "argon2id", "m_kib": 19456, "t": 2, "p": 1 },
+    "public_key": "j_o7Hx2vtlsJuHVp_4YFI1bBcXanfLM8NfOdj0-qMig"
+  }
+}
+```
+**Server behaviour.** Hash the token with SHA-256 and **atomically consume** the stored hash (lookup by
+hash, delete-on-read, check expiry). Replace the record's key material and revoke **all** sessions.
+
+| Condition | Response |
+|---|---|
+| token malformed (not 43 chars / 32 B) | **OQ-21** (401 `invalid_credentials` would satisfy §10.1) |
+| token unknown, used, or expired | **OQ-21** |
+| `new` payload invalid | **OQ-12**; is the token consumed anyway? **OQ-21** |
+| success response body; does it log the user in; does it clear `locked` (SPEC §10.4 "unlock only through the email flow")? | **OQ-9**, **OQ-22** |
+
+### E9 — `POST /upgrade`
+Offered by E4 (§9.5). The client still holds the password in memory. It derives the **new** key with a
+fresh 16-byte salt and the offered `kdf`, and re-derives the **old** `x`, because §8.2 zeroized it after the
+login proof. It then proves the old key with purpose `upgrade`. Both derivations must finish inside the
+60 s TTL, which starts when E4 responds.
+
+```json
+{
+  "challenge_id": "jfOsd-zmzFPRRUHwe-5mtA",
+  "commitment": "fH0h3b4r6NtEY2D5uWGgXsNvjY7GBRO42kNKvsOMOrc",
+  "response": "AZDwrO_wD2R4OCnY48VjNKBSbFpQ0ROWmT6o-rzxqio",
+  "new": {
+    "salt": "jDv3uYAqyrVGAMimh996-A",
+    "kdf": { "alg": "argon2id", "m_kib": 19456, "t": 2, "p": 1 },
+    "public_key": "j_o7Hx2vtlsJuHVp_4YFI1bBcXanfLM8NfOdj0-qMig"
+  }
+}
+```
+The transcript uses the **current** record's `mode` and `X`. For a wrap-mode record that means
+`schnorr-bcrypt-wrap-v1` and the `h`-derived `X`. The server swaps the record atomically. The client then
+wipes the password.
+
+| Condition | Response |
+|---|---|
+| challenge missing, consumed, expired, or wrong purpose | 401 |
+| session required? missing? | **OQ-10** |
+| `commitment` / `response` malformed | 401 |
+| proof fails | 401; record unchanged; the login session stays valid (implied, not stated) |
+| `new` invalid | **OQ-12** |
+| compare-and-swap lost | **OQ-20** |
+| success body | **OQ-9** |
+
+### E10 — legacy bcrypt login (lazy migration)
+SPEC §9.6: "a legacy endpoint verifies the bcrypt hash one last time (the password travels once over TLS),
+then the response asks the client to upgrade (§9.5 flow with a registration payload). On success the
+bcrypt hash is deleted." Path, request and response are unspecified (**OQ-11**, S17). This is the **only**
+v1 message that carries a password, and it does so at most once per migrated account.
+
+---
+
+## 6. Rate limiting and lockout (SPEC §10.4)
+
+| Rule | Key | Applies to |
+|---|---|---|
+| backoff after 5 consecutive failures: 1 s, doubling, cap 15 min | normalized username (known or unknown) | login (where it is enforced: **OQ-14**) |
+| `locked` at 50 consecutive failures; unlock only via email | normalized username | login |
+| token bucket, default 30/min | client IP | `login/start`, `register` |
+| success resets the counter | — | `login/finish` |
+
+The response when a limit trips is unspecified (**OQ-14**). Any choice must be identical for known and
+unknown usernames.
+
+---
+
+## 7. Unknown users (SPEC §10.2), byte-level
+
+```
+U          = UTF-8(normalized username)                  // OQ-23: SPEC says "username"
+fake_salt  = HMAC-SHA256(key = server_secret (32 B),
+                         msg = "unsaid/fake-salt/" ‖ U)[0..16]
+X_dummy    = from_bytes_mod_order_wide(
+               HMAC-SHA512(key = server_secret,
+                           msg = "unsaid/fake-key/" ‖ U)) · G
+```
+- `‖` is plain concatenation. The fixed-length label prefix makes it unambiguous.
+- `login/start` returns `fake_salt`, the current default `kdf` and `mode = "schnorr-v1"`, and stores a real challenge.
+- `login/finish` runs the full verification against `X_dummy`, so the work matches a real verification. The proof
+  fails, except with negligible probability, because nobody knows `log_G(X_dummy)`.
+- **OQ-23:** the input must be the *normalized* username. A real user's salt is the same for `Alice` and `alice`,
+  so a fake salt must be too, or case variants reveal which usernames exist.
+
+---
+
+## 8. Wrap mode (`schnorr-bcrypt-wrap-v1`, SPEC §9.6)
+
+Created offline by `tools/migrate-bcrypt` from a legacy bcrypt hash `h`:
+```
+salt = 16 random bytes
+x    = wide_reduce(Argon2id(h_bytes, salt, kdf_v1));  X = x·G
+record: mode = schnorr-bcrypt-wrap-v1, bcrypt {cost, salt}, salt, kdf, public_key
+DELETE h      // h is login-equivalent from now on
+```
+Login: the client computes `h = bcrypt(raw_password_bytes, cost, bcrypt_salt)` in WASM. **No OpaqueString
+normalization** is applied, and bcrypt's 72-byte truncation still applies. It then proves as in §2.3 with
+`h` as the KDF input and `mode = schnorr-bcrypt-wrap-v1` in the transcript. The record moves to
+`schnorr-v1` through E9 on the next login.
+
+- **OQ-15:** E3 has no field for `bcrypt.cost`/`bcrypt.salt`.
+- **OQ-24:** what exactly is `h_bytes`: the full 60-character modular-crypt string (`$2b$12$…`), or the raw 23-byte digest?
+- **OQ-25:** unknown users always get `mode = "schnorr-v1"`, so a `schnorr-bcrypt-wrap-v1` reply proves the account exists.
+
+---
+
+## 9. State diagrams
+
+### 9.1 Account status
+```mermaid
+stateDiagram-v2
+    [*] --> pending_verification: E1 register (name free)
+    pending_verification --> active: E2 verification link
+    active --> locked: 50 consecutive failures
+    locked --> active: email unlock flow (OQ-22)
+    active --> active: E6 change / E8 reset / E9 upgrade (record swapped)
+```
+
+### 9.2 Challenge lifecycle (all purposes)
+```mermaid
+stateDiagram-v2
+    [*] --> Stored: put (E3, E5, or E4 with upgrade offer)
+    Stored --> Expired: 60 s elapse
+    Stored --> Consumed: consume(challenge_id), atomic delete-on-read
+    Expired --> [*]: consume returns None
+    Consumed --> [*]: exactly one verification attempt
+```
+
+### 9.3 Login (E3 → E4)
+```mermaid
+stateDiagram-v2
+    [*] --> Start
+    Start --> Challenged: E3 login/start (real or fake salt)
+    Challenged --> Deriving: client runs KDF, builds proof
+    Deriving --> Finishing: E4 login/finish
+    Challenged --> TimedOut: TTL 60 s
+    TimedOut --> [*]: E4 would return 401
+    state verify <<choice>>
+    Finishing --> verify: consume challenge, verifier steps 1-6
+    verify --> Failed: any check fails
+    verify --> PrimaryOK: s·G == R + c·X
+    Failed --> [*]: 401 invalid_credentials, counter +1
+    state hook <<choice>>
+    PrimaryOK --> hook: counter reset, onPrimaryAuthSuccess
+    hook --> SecondFactor: require_second_factor (OQ-18)
+    hook --> SessionIssued: done or no hook
+    SessionIssued --> UpgradeOffered: record older than default
+    SessionIssued --> [*]: 200 + cookie
+    UpgradeOffered --> [*]: 200 + cookie + upgrade (see 9.6)
+```
+
+Sequence view:
+```mermaid
+sequenceDiagram
+    participant C as Client (WASM)
+    participant S as Server
+    participant CS as Challenge store
+    C->>S: POST /login/start {username}
+    S->>CS: put {challenge_id, nonce, username, purpose=login, expires_at}
+    S-->>C: 200 {challenge_id, nonce, salt, kdf, mode, expires_at}
+    Note over C: x,X = derive(pw, salt, kdf)<br/>r hedged, R = r·G<br/>c = transcript(...R), s = r + c·x
+    C->>S: POST /login/finish {challenge_id, username, commitment=R, response=s}
+    S->>CS: consume(challenge_id)
+    CS-->>S: challenge (or none)
+    Note over S: checks 2-6 against record X (or X_dummy)
+    S-->>C: 200 + Set-Cookie, or 401 invalid_credentials
+```
+
+### 9.4 Password change (E5 → E6)
+```mermaid
+stateDiagram-v2
+    [*] --> Authenticated: valid session
+    Authenticated --> Challenged: E5 change/start
+    Challenged --> Deriving: client derives current x and new X
+    Deriving --> Submitting: E6 password/change
+    Challenged --> TimedOut: TTL 60 s
+    state verify <<choice>>
+    Submitting --> verify: consume, verify with purpose change-password
+    verify --> Rejected: proof or session invalid
+    verify --> Swapping: proof valid
+    Rejected --> Authenticated: 401, record unchanged
+    state cas <<choice>>
+    Swapping --> cas: compare-and-swap on updated_at
+    cas --> Conflict: record changed concurrently (OQ-20)
+    cas --> Changed: swap applied
+    Changed --> [*]: other sessions revoked, current session kept
+```
+
+### 9.5 Password reset (E7 → E8)
+```mermaid
+stateDiagram-v2
+    [*] --> Requested: E7 reset/request (always 202)
+    Requested --> NoOp: email unknown
+    NoOp --> [*]
+    Requested --> TokenIssued: store SHA-256(token), TTL 15 min, email link
+    TokenIssued --> TokenExpired: 15 min elapse
+    TokenExpired --> [*]
+    state consume <<choice>>
+    TokenIssued --> consume: E8 reset/complete, atomic consume by hash
+    consume --> Rejected: unknown, used, or expired (OQ-21)
+    consume --> Replaced: record replaced atomically
+    Rejected --> [*]
+    Replaced --> [*]: all sessions revoked
+```
+
+### 9.6 Upgrade (E4 offer → E9)
+```mermaid
+stateDiagram-v2
+    [*] --> Offered: E4 success with upgrade {kdf, challenge_id, nonce}
+    Offered --> Deriving: client re-derives old x, derives new X (fresh salt)
+    Offered --> TimedOut: TTL 60 s, record stays old, offered again next login
+    Deriving --> Submitting: E9 upgrade (purpose upgrade, proves OLD key)
+    state verify <<choice>>
+    Submitting --> verify: consume, verify against current record
+    verify --> Failed: 401, record unchanged
+    verify --> Swapped: atomic swap to current default
+    Swapped --> [*]: client wipes password
+    Failed --> [*]: client wipes password
+```
+
+---
+
+## 10. Error model summary
+
+- **One external failure:** `401 {"error":"invalid_credentials"}`, same headers, for every authentication failure
+  (SPEC §10.1). Specifically: unknown user, wrong proof, expired/missing/consumed challenge, malformed point,
+  non-canonical scalar, username/challenge mismatch, invalid session.
+- **Enumeration-safe 202s:** E1 and E7 always answer 202, whatever the account state.
+- **Internal reasons** are logged with event type, `user_id` (or HMAC of the username for unknown users), result,
+  coarse IP (/24 or /48) and timestamp. **Never** password, `pw_bytes`, `x`, `r`, `s`, KDF output, session/reset
+  tokens or `server_secret` (SPEC §10.6).
+- **Timing:** real and unknown users must be indistinguishable within noise (SPEC §10.2; smoke test in S07).
+- Non-authentication errors (malformed registration payloads, unparseable JSON, rate limits) are not covered by
+  SPEC: OQ-12, OQ-13, OQ-14.
+
+---
+
+## 11. Open questions
+
+SPEC is silent or ambiguous on the points below. This document records them and does not resolve them.
+R0 decides each one. A resolution that touches the transcript or a wire format needs a DECISIONS entry
+(CLAUDE.md rule 1).
+
+| ID | Question | Where |
+|---|---|---|
+| OQ-1 | Encoding of the session token in the cookie value (base64url like JSON bytes?) | §10.5 |
+| OQ-2 | Format of `expires_at` (RFC 3339 string or Unix seconds), and of `created_at`/`updated_at` | §7, §8.4 |
+| OQ-3 | Exact definition of `challenge_scalar` (64 bytes from `challenge_bytes` + `from_bytes_mod_order_wide`?) | §8.1 |
+| OQ-4 | How the client learns `REALM` (client config, or sent by the server? A server-sent realm adds nothing against a malicious server) | §8.1 |
+| OQ-5 | Point at which the hedged-nonce `t_clone` is taken (after `nonce`, before `commitment`) | §8.2 |
+| OQ-6 | Should the verifier explicitly check `challenge.purpose`? (The transcript already makes a cross-purpose proof fail, but an explicit check gives a clearer internal log reason) | §8.3 |
+| OQ-7 | Email verification link: path, method, token format, TTL, storage | §9.1 |
+| OQ-8 | `POST /password/change/start` request body and response shape | §9.3 |
+| OQ-9 | Success bodies of E4 (no upgrade), E6, E7, E8 and E9 | §8.4, §9 |
+| OQ-10 | Does `POST /upgrade` require the session created by E4? | §9.5 |
+| OQ-11 | Legacy bcrypt endpoint: path, request and response | §9.6 |
+| OQ-12 | Response for invalid registration payloads (bad `X`, identity, bad kdf, below the kdf floor, bad policy proof, username fails normalization): 400 with a reason, or something uniform? | §9.1, §10.3 |
+| OQ-13 | Response for unparseable JSON, wrong content type or oversized bodies on each endpoint | §10.1 |
+| OQ-14 | Rate limiting: status code when a limit trips; whether backoff is enforced at start, finish or both; whether failed change/upgrade proofs count; limits for `reset/request` (email bombing) | §10.4 |
+| OQ-15 | `login/start` for wrap-mode records must deliver `bcrypt.cost` and `bcrypt.salt`; the §8.4 response has no field for them | §8.4, §9.6 |
+| OQ-16 | Behaviour for `pending_verification` and `locked` accounts at `login/start`, `login/finish` and `reset/request`, without revealing existence | §7, §10.4 |
+| OQ-17 | Upgrade offer: no `expires_at`, no target `mode`/`record_version`; which fields does a swap set? | §9.5 |
+| OQ-18 | Response shape when `onPrimaryAuthSuccess` returns `require_second_factor` | §10.5 |
+| OQ-19 | Do change and upgrade proofs carry `client_binding`? (Their requests have no such field) | §9.3, §9.5, §13.3 |
+| OQ-20 | Response when the compare-and-swap on `updated_at` loses | §9.3 |
+| OQ-21 | Reset-complete failures: status code; is the token consumed when the `new` payload is invalid? | §9.4 |
+| OQ-22 | What exactly is the "email flow" that unlocks a `locked` account (reset, or a separate link)? Does reset clear `locked`? Does it log the user in? | §9.4, §10.4 |
+| OQ-23 | Fake salt / dummy key input: confirm it is the *normalized* username | §10.2 |
+| OQ-24 | Wrap mode: is `h_bytes` the 60-character bcrypt string or the raw 23-byte digest? | §9.6 |
+| OQ-25 | Wrap mode reveals that an account exists, because unknown users always get `mode = "schnorr-v1"` | §9.6, §10.2 |

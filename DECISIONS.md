@@ -125,6 +125,13 @@ Decision: The project is now **Unsaid**. Crates are `unsaid-{core,server,opaque,
 Alternatives: Tacitkey (also free everywhere, including the GitHub org, but less memorable); bumping to v2 (a "v2" with no v1 would only confuse readers); keeping the old labels (the old name would stay in the protocol forever).
 Consequences: The owner must create the `@unsaid` npm org and the GitHub repo by hand before publishing. A GitHub user `unsaid` exists, so the repo lives under the owner's account, not an `unsaid` org.
 
+## D-019 — Protocol doc records SPEC gaps as open questions instead of filling them
+Date: 2026-12-07 · Session: S01 · Status: accepted
+Context: Writing `docs/protocol.md` byte by byte showed that SPEC §7–§10 leaves several wire details unstated. Examples: success bodies for change/reset/upgrade, the `expires_at` format, the shape of `password/change/start`, the email-verification and legacy-bcrypt endpoints, rate-limit responses, and the bcrypt parameters that wrap-mode `login/start` must return. CLAUDE.md says "don't guess", and R0 exists to review the spec.
+Decision: `docs/protocol.md` describes only what SPEC states and marks every gap as **OQ-1…OQ-25** (table in protocol.md §11). Example JSON for unspecified shapes is labelled illustrative. The few readings that SPEC forces, not chooses, are written out and also listed as OQs to confirm: the hedged-nonce clone point, the conventional `challenge_scalar`, and normalized-username input to the fake salt. `docs/threat-model.md` §8 lists four threat-model findings for R0: transcripts give an offline-guessing oracle in Mode 1/2 (row 1), row 5 needs a client-side KDF floor, wrap mode reveals that an account exists, and a `server_secret` breach enables enumeration. SPEC.md is unchanged.
+Alternatives: Resolve the gaps in S01 (would set wire formats without review; CLAUDE.md rule 1); stop S01 until SPEC is complete (R0 is the planned place to resolve them).
+Consequences: R0 must rule on each OQ. Any resolution touching the transcript or wire formats gets its own DECISIONS entry. Implementation cards that depend on an OQ (S05: OQ-3/5; S07: OQ-6/14/16/23; S13: OQ-7; S14–S16: OQ-8/9/17/20–22; S17–S18: OQ-11/15/24/25) must not start until R0 resolves it.
+
 ---
 
 ## Open questions (resolve in the session named)
@@ -133,3 +140,4 @@ Consequences: The owner must create the `@unsaid` npm org and the GitHub repo by
 - Q3 (S19/S20): opaque-ke wrapped in our WASM crate vs using @serenity-kit/opaque on the JS side?
 - Q4 (S26): Is WEBCAT tooling usable for a third-party site yet?
 - Q5 (S28): Noir/Barretenberg versions and in-browser proving time for the policy circuit.
+- Q6 (R0): Resolve protocol.md OQ-1…OQ-25 and threat-model.md §8 findings (D-019).

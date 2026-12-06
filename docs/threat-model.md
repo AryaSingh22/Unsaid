@@ -1,0 +1,296 @@
+# Unsaid threat model (v1)
+
+> Full version of SPEC §2. Covers the Schnorr modes (Modes 1 and 2, where Mode 2 adds the server
+> hardening of SPEC §10; records `schnorr-v1` and `schnorr-bcrypt-wrap-v1`) and compares them with OPAQUE
+> (Mode 3, `opaque-v1`). Wire details: [`protocol.md`](protocol.md). SPEC.md is normative; where this
+> document and SPEC disagree, SPEC wins and the gap is a bug to report.
+
+---
+
+## 1. System and trust boundaries
+
+```mermaid
+flowchart LR
+    U([User])
+
+    subgraph TB1["Trust boundary 1: user's device"]
+        direction TB
+        UI["Page / app UI<br/>(password typed here)"]
+        WASM["Client code: TS + WASM<br/>normalize, Argon2id, Schnorr prover"]
+        EXT["Optional: MV3 extension /<br/>native client (§13.3)"]
+    end
+
+    subgraph NET["Untrusted network"]
+        TLS["TLS<br/>(may be terminated by a CDN / proxy)"]
+    end
+
+    subgraph TB2["Trust boundary 2: server application"]
+        direction TB
+        API["Unsaid server<br/>(verifier, rate limiter, sessions)"]
+        CODE["Static asset delivery<br/>(serves the client code)"]
+        LOGS[("Logs")]
+    end
+
+    subgraph TB3["Trust boundary 3: data stores"]
+        DB[("User DB<br/>records, sessions, reset-token hashes")]
+        CH[("Challenge store")]
+    end
+
+    subgraph TB4["Trust boundary 4: secret storage"]
+        SEC[("server_secret,<br/>OPAQUE ServerSetup<br/>(env / secret file / KMS)")]
+    end
+
+    MAIL["Email provider and<br/>user's mailbox"]
+    PHISH["Phishing site"]
+
+    U --> UI --> WASM
+    WASM <--> TLS <--> API
+    CODE -- "code the browser will run" --> WASM
+    EXT -. "binds browser origin into transcript" .-> WASM
+    API --> LOGS
+    API <--> DB
+    API <--> CH
+    API --> SEC
+    API -- "verification / reset links" --> MAIL
+    U -. "may type password into" .-> PHISH
+```
+
+**Boundary notes**
+- **Device ↔ server.** Only proofs, public keys, salts and parameters cross it. No password crosses
+  it, with one exception: the one-time legacy bcrypt login (SPEC §9.6).
+- **Code delivery crosses boundary 2 → 1.** In plain web, the server you authenticate to also supplies
+  the code that handles your password. This is the main structural weakness (rows 6–7 below).
+- **Server ↔ secret storage.** Server secrets live outside the user DB (SPEC §7.2), so a DB-only breach and a
+  DB-plus-secrets breach are different events (rows 3–4).
+- **Server ↔ email.** Password reset trusts the mailbox. Whoever controls the mailbox controls the account (§6).
+
+---
+
+## 2. Assets (SPEC §2.1)
+
+| Asset | Where it lives | Lifetime | If an attacker obtains it |
+|---|---|---|---|
+| **Password** | user's head; client memory during login, change and upgrade | seconds in memory, wiped after use | full account takeover, plus every other site where it is reused |
+| **Derived private key `x`** | client memory only, zeroized after each proof (SPEC §8.2) | milliseconds to seconds | login-equivalent for this site until the password changes; does not reveal the password directly |
+| **Stored records** (`salt`, `kdf`, `public_key`, `bcrypt{}`, `opaque_record`, `email`, `status`) | user DB | account lifetime | offline guessing in the Schnorr modes (row 3); enumeration of users and emails |
+| **Session tokens** | browser cookie `unsaid_session` (HttpOnly); DB holds SHA-256 only | 24 h absolute / 2 h idle | session hijack until expiry or revocation |
+| **Server secrets** (`server_secret`, OPAQUE `ServerSetup`) | env / secret file / KMS, never the user DB (SPEC §7.2) | until rotated (S33) | `ServerSetup` + DB: OPAQUE offline guessing (row 4). `server_secret`: an attacker can compute fake salts and dummy keys, so it can tell real users from fake ones (§6) |
+
+Supporting assets, not in SPEC §2.1 but protected by the same rules (CLAUDE.md rule 3; SPEC §9.4, §10.7):
+**reset tokens** (DB holds SHA-256; 15 min; single use; login-equivalent while valid), **email verification
+tokens** (format open, protocol.md OQ-7), and **challenges** (public values, but single use is what stops replay).
+
+---
+
+## 3. Attackers
+
+| ID | Attacker | Capabilities |
+|---|---|---|
+| A1 | Passive network / TLS-terminating proxy / server log reader | reads every request and response in plaintext, including stored logs; cannot modify them |
+| A2 | Replayer | A1, plus re-sends captured requests |
+| A3 | DB thief | a full copy of the user DB, without server secrets |
+| A4 | DB + secrets thief | the user DB plus `server_secret` and `ServerSetup` |
+| A5 | Malicious server at login time | runs arbitrary server logic, but the client code is honest (pinned, verified, or not served by this server) |
+| A6 | Malicious server that controls client code | A5, plus it serves the JS/WASM that the browser runs |
+| A7 | Phisher | runs a look-alike site; the user types the password into it |
+| A8 | Online guesser | sends login attempts for chosen usernames from many IPs |
+| A9 | Quantum attacker | holds a stored DB and a cryptographically relevant quantum computer |
+
+Assumptions for all rows: TLS is correctly configured unless the row says otherwise. Discrete log in
+Ristretto255 is hard (classically). Argon2id with the v1 parameters is memory-hard. The client's OS RNG works,
+although the hedged nonce tolerates a broken RNG (SPEC §8.2). The user's mailbox is secure.
+
+---
+
+## 4. What each mode protects (SPEC §2.2)
+
+The table is copied verbatim from SPEC §2.2. The reasoning for each row follows it.
+
+| Attacker | Mode 1/2 (Schnorr) | Mode 3 (OPAQUE) |
+|---|---|---|
+| Passive network / TLS-terminating proxy / server logs | ✅ password never sent | ✅ |
+| Replay of a captured login | ✅ single-use challenge | ✅ |
+| DB breach only (no server secrets) | ⚠️ offline guessing possible (like a strong hash) | ✅ offline guessing impossible without `ServerSetup` |
+| DB **and** server secrets breached | ⚠️ offline guessing | ⚠️ offline guessing (no precomputation) |
+| Malicious server *at login time*, honest client code | ✅ learns nothing about password | ✅ |
+| Malicious server that can **change the client code** (plain web) | ❌ can ship code that steals the password | ❌ |
+| Same, with WEBCAT / extension / native client | ✅ (code tampering detectable/blocked) | ✅ |
+| Phishing page where the user types the password (plain web) | ❌ | ❌ |
+| Same, with extension mode (origin bound by the browser) | ✅ proof unusable at the real site; password still exposed to the phishing page | same |
+| Online guessing | ✅ rate limiting §10.4 | ✅ |
+| Quantum attacker with a stored DB | ❌ recovers `x` directly from `X` | ❌ (see §18) |
+
+### Row 1: passive network / TLS-terminating proxy / server logs (A1)
+- **What A1 sees (Schnorr):** `username`, `salt`, `kdf`, `mode`, `challenge_id`, `nonce`, `R`, `s`, and the
+  session cookie that comes back.
+- **Why ✅:** the password and `x` never cross the wire. A log line or a proxy capture holds nothing that
+  can be replayed as a password at this site or at any other site where the user reused it. This is the main
+  improvement over sending passwords over TLS, where every proxy and log sees the plaintext.
+- **Residual risk (Schnorr), stated plainly:** a captured transcript is enough to **test password guesses
+  offline**. For a candidate password, A1 derives `x'` with the captured `salt`/`kdf`, computes `X' = x'·G`,
+  and checks `s·G == R + c'·X'`. Each guess costs one Argon2id evaluation. So one captured login of a user
+  is worth as much to A1 as that user's DB record (row 3). The ✅ means "password not disclosed", not
+  "nothing to attack". (Raised for R0, §8.)
+- **Mode 3:** OPAQUE messages are blinded OPRF exchanges plus an AKE. Without the server's OPRF key, a
+  transcript cannot test guesses, so A1 gets neither the password nor an offline oracle.
+- **Also:** the session cookie *is* visible to A1 and is a bearer token (§6). Unsaid protects the password,
+  not the session.
+
+### Row 2: replay of a captured login (A2)
+- **Why ✅ (Schnorr):** every proof is bound to a 16-byte `challenge_id` and a 32-byte `nonce`, both in the
+  transcript. The server consumes the challenge with an atomic delete-on-read before verifying, and the
+  challenge expires after 60 s (SPEC §8.3, §8.4, §10.7). A replayed `login/finish` finds no challenge and gets
+  the uniform 401. A proof cannot move to another purpose (`purpose` in the transcript), user (`username`),
+  site (`realm`), or origin in extension mode (`client-binding`).
+- **Mode 3:** the OPAQUE AKE uses fresh ephemeral keys and nonces on both sides, so a replayed message
+  produces no valid session key.
+- **Depends on:** a truly atomic `consume` (e.g. `findOneAndDelete`). A read-then-delete store would let two
+  concurrent replays both succeed. S07 tests this.
+
+### Row 3: DB breach only, no server secrets (A3)
+- **Why ⚠️ (Schnorr):** a record holds `salt`, `kdf` and `X = x·G` with `x = KDF(pw, salt)`. A3 guesses
+  `pw'`, recomputes `X'`, and compares. That is exactly the work of cracking an Argon2id hash: a per-user salt
+  defeats precomputation and rainbow tables, and each guess costs the full memory-hard KDF. Strong passwords
+  survive; weak ones fall.
+- **Why it is still better than a hash in one way:** `X` is **not login-equivalent**. Logging in needs a
+  proof of knowledge of `x`, and `X` alone cannot produce one (discrete log). A stolen DB does not let A3 log
+  in as anyone without first cracking a password.
+- **Wrap-mode caveat:** in `schnorr-bcrypt-wrap-v1`, `x` comes from `h = bcrypt(pw)`. The record holds the
+  bcrypt salt/cost, so guesses cost bcrypt **plus** Argon2id. The legacy hash `h` itself must be deleted:
+  it is now login-equivalent (SPEC §9.6). A leftover `h` in a backup or old table *is* a login-equivalent
+  credential.
+- **Why ✅ (Mode 3):** the OPAQUE record is useless for guessing without the OPRF key in `ServerSetup`, which
+  lives outside the DB (SPEC §7.2). Testing a guess needs an OPRF evaluation that only the server can do,
+  so A3 is back to online guessing, which is rate-limited.
+
+### Row 4: DB and server secrets breached (A4)
+- **Why ⚠️ (Schnorr):** the same offline guessing as row 3. The extra secret (`server_secret`) only derives
+  fake salts and dummy keys for unknown users. It does not weaken real records. It does let A4 compute any
+  username's fake salt and compare it with a live `login/start` response, so **user enumeration** becomes possible (§6).
+- **Why ⚠️ (Mode 3):** with `ServerSetup`, A4 can evaluate the OPRF itself and test guesses against each
+  record. OPAQUE still forces the work to start **after** the breach and to be done per user, because the
+  OPRF output depends on a server key that A4 did not have before the breach. "No precomputation" means no
+  pre-built dictionary tables.
+- **Mitigation:** keep secrets in a KMS or a restricted secret file (SPEC §7.2) and rotate them by the
+  documented procedure (S33).
+
+### Row 5: malicious server at login time, honest client code (A5)
+- **Why ✅ (Schnorr):** the client sends only `(R, s)`. A Fiat–Shamir Schnorr proof is zero-knowledge in
+  the random-oracle model: it shows the client knows `x` and reveals nothing else. The server picks
+  `nonce`, but `c` comes from hashing the whole transcript, so it cannot pick `c` to extract `x`. The hedged
+  nonce (SPEC §8.2) means that even a server that also controls the client's RNG cannot force `r` reuse,
+  which would leak `x`.
+- **Residual risk:** A5 already holds the user's record, so it can always guess offline as in row 3. A
+  malicious server can also return **weaker `kdf` parameters or a salt of its choosing** in `login/start`.
+  The honest client then sends a proof bound to a cheaply derived key, which A5 can crack faster than the
+  stored record. The client must refuse `kdf` parameters below a floor, or this row is weaker than stated.
+  (Raised for R0, §8; whether SPEC §6 sets a client-side floor is outside this session's reading.)
+- **Mode 3:** the client's password goes only into the OPRF (blinded) and the envelope. A malicious server
+  learns nothing beyond what it could test online.
+
+### Row 6: malicious server that can change the client code, plain web (A6)
+- **Why ❌ (both modes):** in plain web the page and its WASM come from the same server. A6 can serve
+  code that reads the password field and sends it anywhere. No protocol can defend against this, because the
+  attacker *is* the code handling the password. SPEC §2.3 requires this to be stated plainly.
+- **What still holds:** a server that is merely breached in its DB or logs (rows 1, 3) does not get the
+  password. Unsaid protects against passive leaks and honest-but-breached servers, not against an actively
+  malicious code supplier.
+
+### Row 7: same, with WEBCAT / extension / native client
+- **Why ✅:** the client code no longer comes from the authenticating server alone. With WEBCAT, the browser
+  checks served code against a published, transparent manifest, so tampering is detectable. With an extension
+  or native client, the code is installed and updated through a separate channel and cannot be swapped
+  per request (SPEC §13). Reproducible builds and SRI (S25) let third parties check that the published code
+  matches the source.
+- **Limits:** WEBCAT shows tampering; it does not prevent the first malicious load if the user ignores the
+  warning or the deployment is not enrolled (Q4, S26). A malicious *signed* update to the extension or app is
+  outside this model.
+
+### Row 8: phishing page, plain web (A7)
+- **Why ❌ (both modes):** the user types the password into the phisher's page. Whatever the protocol, the
+  phisher now has the password and can log in at the real site, running the honest client itself. The password
+  is the root secret, and it was handed over. SPEC §2.3 requires this to be stated plainly, together with the
+  advice to use a password manager (autofill is domain-bound) and a second factor (SPEC §10.5 hook).
+
+### Row 9: phishing page, extension mode
+- **Why ✅ for the proof:** in extension mode the browser, not the page, supplies the origin that goes into
+  the transcript's `client-binding` (SPEC §13.3). A proof made on `examp1e.com` carries that origin. The real
+  server expects its own origin and rejects the proof. A phisher who relays proofs in real time gains nothing.
+- **Why the password is still exposed:** if the user types the password into the phishing page itself (not into
+  the extension), the phisher has the password and can run an honest client against the real site (row 8).
+  Extension mode stops relaying proofs; it does not stop the user from handing over the password.
+- **Mode 3:** "same". OPAQUE with the same channel binding gives the same property.
+
+### Row 10: online guessing (A8)
+- **Why ✅ (both modes):** each guess needs a full `login/start` + `login/finish` round trip. SPEC §10.4 adds
+  per-account exponential backoff after 5 failures (1 s, doubling, up to 15 min), a lock at 50 consecutive
+  failures (below NIST's cap of 100), and a per-IP token bucket. Limits are keyed by normalized username
+  for unknown users too, so throttling does not reveal which accounts exist.
+- **Residual risk:** a guesser spread across many IPs still gets at most the per-account allowance per account.
+  The policy (SPEC §12) and blocklist checks reduce how many accounts have guessable passwords. The lock
+  threshold also lets attackers **lock out** victims on purpose (§6).
+
+### Row 11: quantum attacker with a stored DB (A9)
+- **Why ❌ (Schnorr):** `X = x·G` in Ristretto255. Shor's algorithm solves discrete log, so A9 recovers `x`
+  directly from `X`, with no password guessing at all. `x` is login-equivalent until the password changes.
+  The password itself stays as hard to recover as Argon2id makes it, but A9 does not need it to log in.
+- **Why ❌ (Mode 3):** OPAQUE in v1 is built on the same group. The record stores the client's AKE public
+  key, so A9 recovers the matching private key and can complete the AKE as that user without the password.
+  The server's static AKE key falls the same way, so A9 can also impersonate the server.
+- **Plan:** no post-quantum mode in v1. Record versions and the upgrade flow allow a hybrid mode later
+  (SPEC §18, D-016, `docs/pq-roadmap.md` in S33).
+
+---
+
+## 5. Explicit statements (SPEC §2.3)
+
+These three statements are part of the threat model. SPEC §2.3 also requires them verbatim in
+`docs/security.md` (S33):
+
+> "In a plain web deployment, the server delivers the code that does the hashing. Unsaid then protects against passive leaks and honest-but-breached servers, not against a server that actively serves malicious code."
+
+> "If you type your password into a fake site, that site has your password. Use a password manager (autofill is domain-bound) and a second factor."
+
+> "Mode 1/2 breach resistance is comparable to a well-parameterised Argon2id hash. Use Mode 3 for breach resistance."
+
+---
+
+## 6. Threats outside the §2.2 table
+
+| Threat | Exposure | Mitigation in SPEC |
+|---|---|---|
+| **User enumeration** via login, register, reset or timing | Fake salts, dummy-key verification, constant 202s, keyed rate limits | §9.1, §10.2–§10.4. Gaps: wrap-mode `mode` value (protocol.md OQ-25); pending/locked behaviour (OQ-16); `server_secret` breach (row 4) |
+| **Account lockout DoS** | Anyone who knows a username can make 50 failures and lock it | Unlock by email only (§10.4). This trades availability for guessing resistance, and is a deliberate trade-off to document for users |
+| **Mailbox compromise** | Reset (and probably unlock) goes through email, so mailbox control is account control | Out of scope for the protocol; second-factor hook (§10.5) |
+| **Reset token leak** (logs, referrer, mail scanners) | Login-equivalent for up to 15 min | Stored only as SHA-256, single use, 15 min TTL (§9.4); never logged (§10.6) |
+| **Session theft** (XSS reading pages, malware, cookie leak) | Bearer token valid until expiry | HttpOnly, Secure, SameSite=Lax; DB stores SHA-256; 24 h / 2 h lifetimes; revocation API; other sessions revoked on change, all on reset (§9.3, §9.4, §10.5) |
+| **CSRF** on state-changing endpoints | `SameSite=Lax` blocks cross-site POSTs carrying the cookie in current browsers | §10.5; change also needs a fresh proof, so a forged request cannot succeed without the password |
+| **Downgrade of records** | An attacker cannot force an old record version, because upgrades only move forward and need a proof of the old key | §9.5 |
+| **Timing side channels** | Known vs. unknown users; secret-dependent client code | Dummy-key verification, timing smoke test in S07 (§10.2); constant-time secret operations (CLAUDE.md rule 4) |
+| **Nonce reuse / bad RNG** in the client | A repeated `r` with two different challenges reveals `x` | Hedged nonce mixes transcript, witness and OS randomness (§8.2) |
+
+---
+
+## 7. Out of scope
+
+Compromised user devices (keyloggers, malicious browser extensions other than ours). Malicious signed
+updates of our own extension or native client. TLS PKI failures beyond row 1. Denial of service other
+than lockout. Side channels on the server's hardware. The legacy bcrypt endpoint's single plaintext
+password transmission (SPEC §9.6 accepts it, once per migrated account).
+
+---
+
+## 8. Notes for R0
+
+Points this document found while explaining the table. They are not resolved here: R0 decides whether
+SPEC changes.
+
+1. **Row 1 overstates Mode 1/2.** A captured `login/start` + `login/finish` pair is an offline guessing
+   oracle at Argon2id cost, the same as a DB record. "✅ password never sent" is true, but the table should
+   probably add a ⚠️ for offline guessing from transcripts, which OPAQUE does not have.
+2. **Row 5 depends on a client-side KDF floor.** Without one, a malicious server can serve weak `kdf`
+   parameters and get a proof that is cheap to crack.
+3. **Wrap mode leaks that an account exists** through `mode` in `login/start` (protocol.md OQ-25), and the
+   `login/start` response has no field for the bcrypt parameters wrap mode needs (OQ-15).
+4. **`server_secret` breach enables enumeration** (row 4). This is worth stating in `docs/security.md`.
+5. The full list of protocol-level gaps is in [protocol.md §11](protocol.md#11-open-questions).

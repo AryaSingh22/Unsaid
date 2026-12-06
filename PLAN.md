@@ -68,7 +68,7 @@ Next: <next card id>
 |---|---|---|---|
 | S00 | Repo scaffold + CI | 0 | ✅ |
 | S00a | Project rename ZeroPass → Unsaid | 0 | ✅ |
-| S01 | Protocol doc + threat model | 0 | ⬜ |
+| S01 | Protocol doc + threat model | 0 | ✅ |
 | R0 | Spec review | 0 | ⬜ |
 | S02 | Core types + strict encoding | 1 | ⬜ |
 | S03 | Password normalization (RFC 8265) | 1 | ⬜ |
