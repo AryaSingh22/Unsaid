@@ -73,7 +73,7 @@ flowchart LR
 | **Password** | user's head; client memory during login, change and upgrade | seconds in memory, wiped after use | full account takeover, plus every other site where it is reused |
 | **Derived private key `x`** | client memory only, zeroized after each proof (SPEC §8.2) | milliseconds to seconds | login-equivalent for this site until the password changes; does not reveal the password directly |
 | **Stored records** (`salt`, `kdf`, `public_key`, `bcrypt{}`, `opaque_record`, `email`, `status`) | user DB | account lifetime | offline guessing in the Schnorr modes (row 3); enumeration of users and emails |
-| **Session tokens** | browser cookie `unsaid_session` (HttpOnly); DB holds SHA-256 only | 24 h absolute / 2 h idle | session hijack until expiry or revocation |
+| **Session tokens** | browser cookie `__Host-unsaid_session` (HttpOnly); DB holds SHA-256 only | 24 h absolute / 2 h idle | session hijack until expiry or revocation |
 | **Server secrets** (`server_secret`, OPAQUE `ServerSetup`) | env / secret file / KMS, never the user DB (SPEC §7.2) | until rotated (S33) | `ServerSetup` + DB: OPAQUE offline guessing (row 4). `server_secret`: an attacker can compute fake salts and dummy keys, so it can tell real users from fake ones (§6) |
 
 Supporting assets, not in SPEC §2.1 but protected by the same rules (CLAUDE.md rule 3; SPEC §9.4, §10.7):
@@ -268,7 +268,7 @@ These three statements are part of the threat model. SPEC §2.3 also requires th
 | **Mailbox compromise** | Reset (and probably unlock) goes through email, so mailbox control is account control | Out of scope for the protocol; second-factor hook (§10.5) |
 | **Reset token leak** (logs, referrer, mail scanners) | Login-equivalent for up to 15 min | Stored only as SHA-256, single use, 15 min TTL (§9.4); never logged (§10.6) |
 | **Session theft** (XSS reading pages, malware, cookie leak) | Bearer token valid until expiry | HttpOnly, Secure, SameSite=Lax; DB stores SHA-256; 24 h / 2 h lifetimes; revocation API; other sessions revoked on change, all on reset (§9.3, §9.4, §10.5) |
-| **CSRF** on state-changing endpoints | `SameSite=Lax` blocks cross-site POSTs carrying the cookie in current browsers | §10.5; change also needs a fresh proof, so a forged request cannot succeed without the password |
+| **CSRF** on state-changing endpoints, including **login CSRF** (victim's browser logged into the attacker's account) | `SameSite=Lax` alone is not enough: it is per *site*, so a sibling subdomain counts as same-site, and it does not stop a cross-site login post that *sets* a cookie | §10.5 (D-027): strict `Content-Type: application/json` (no HTML-form posts, preflight for cross-origin fetch), `Origin` allow-list on every POST, `__Host-` cookie prefix against subdomain cookie tossing. Change also needs a fresh proof |
 | **Downgrade of records** | An attacker cannot force an old record version, because upgrades only move forward and need a proof of the old key | §9.5 |
 | **Timing side channels** | Known vs. unknown users; secret-dependent client code | Dummy-key verification, timing smoke test in S07 (§10.2); constant-time secret operations (CLAUDE.md rule 4) |
 | **Nonce reuse / bad RNG** in the client | A repeated `r` with two different challenges reveals `x` | Hedged nonce mixes transcript, witness and OS randomness (§8.2) |

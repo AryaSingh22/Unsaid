@@ -181,6 +181,13 @@ Decision: Every proof verification (login, change, upgrade, legacy login) counts
 Alternatives: Refuse challenges at start during backoff (a second observable signal, and racing still possible at finish); count only login failures (leaves the session-thief gap).
 Consequences: S08 implements atomic increment-then-verify and the tests for parallel finishes. Mail caps need a per-recipient counter store (S13/S15).
 
+## D-027 — CSRF: strict JSON content type, Origin allow-list, `__Host-` session cookie
+Date: 2026-12-07 · Session: R0f · Status: accepted
+Context: R0 I10. The threat model relied on `SameSite=Lax` alone. SameSite is per site (a sibling subdomain is same-site) and does not stop login CSRF, where a cross-site post *sets* the attacker's session in the victim's browser. Subdomains could also toss/fixate `unsaid_session`.
+Decision: Every POST requires `Content-Type: application/json` (else `400 invalid_request`) and an `Origin` header in `allowed_origins` (default `expected_origin`; else `403 {"error":"forbidden_origin"}`). The session cookie is renamed `__Host-unsaid_session` (Secure, Path=/, no Domain). Refines D-013 and the cookie name in D-018.
+Alternatives: Synchronizer CSRF tokens (more state and client plumbing for the same protection on a JSON API); `SameSite=Strict` (breaks top-level navigations from links into the app, and still per-site).
+Consequences: Server config gains `allowedOrigins`. Non-browser clients must send an allowed `Origin`. S11 tests form posts, foreign origins and missing origins.
+
 ---
 
 ## Open questions (resolve in the session named)

@@ -243,7 +243,7 @@ accept iff s·G == R + c·X   (vartime multiscalar allowed: all inputs public)
 
 Any failure → the same generic error (§10.1).
 
-### 8.4 Messages (HTTP JSON, all under a configurable base path, default `/unsaid`)
+### 8.4 Messages (HTTP JSON, all under a configurable base path, default `/unsaid`; `Content-Type: application/json` and `Origin` checks per §10.5)
 
 | Step | Request | Response |
 |---|---|---|
@@ -335,7 +335,10 @@ Identical responses for free and taken usernames (§9.1).
 - Limits apply to unknown usernames too (keyed by normalized username), so they do not reveal existence.
 
 ### 10.5 Sessions
-- 32 random bytes → cookie `unsaid_session` (`HttpOnly; Secure; SameSite=Lax; Path=/`), stored as SHA-256 in the DB.
+- 32 random bytes → cookie `__Host-unsaid_session` (`HttpOnly; Secure; SameSite=Lax; Path=/`, no `Domain`), stored as SHA-256 in the DB. The `__Host-` prefix stops sibling subdomains from setting or overwriting it (cookie tossing / session fixation). Browsers treat `http://localhost` as secure, so local dev still works (D-027).
+- **CSRF (D-027):** `SameSite` is per *site*, not per origin, and does not stop login CSRF. So every `POST` endpoint:
+  - requires exactly `Content-Type: application/json` (HTML forms cannot send it; cross-origin `fetch` with it needs a CORS preflight, which the router does not grant) → otherwise `400 invalid_request`;
+  - checks the `Origin` header against `allowed_origins` (default: `expected_origin`); a missing or foreign `Origin` → `403 {"error":"forbidden_origin"}`. Login CSRF (planting the attacker's session in the victim's browser) is blocked by the same check.
 - Default absolute lifetime 24 h, idle 2 h; configurable.
 - Revocation API: per session, all sessions for a user.
 - Optional second-factor hook: `onPrimaryAuthSuccess(user) => Promise<"done" | "require_second_factor">`.
@@ -476,6 +479,7 @@ app.use("/unsaid", unsaidRouter({
   policy: { minLength: 15, requireProof: false },
   rateLimit: { /* §10.4 defaults */ },
   requireOriginBinding: false,
+  allowedOrigins: ["https://example.com"],   // §10.5 CSRF Origin check
   onPrimaryAuthSuccess: async (user) => "done",
 }));
 app.get("/me", requireSession(), handler);

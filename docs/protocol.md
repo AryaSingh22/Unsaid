@@ -22,7 +22,11 @@
   alphabet, non-zero trailing bits (non-canonical encodings), and any decoded length other than the
   field's fixed length. A decode failure is handled like any other failure on that endpoint (see each endpoint's error table).
 - **Strings** (`username`, `mode`, `purpose`, `status`, `error`) are JSON strings, UTF-8.
-- **Content type:** `application/json` for request and response bodies.
+- **Content type:** `application/json` for request and response bodies. Requests with any other `Content-Type`
+  are rejected with `400 invalid_request` (SPEC §10.5, D-027: HTML forms cannot send this type).
+- **Origin check:** every `POST` must carry an `Origin` header in `allowed_origins` (default `expected_origin`);
+  otherwise `403 {"error":"forbidden_origin"}`. This blocks CSRF and login CSRF.
+- **Session cookie:** `__Host-unsaid_session` (`HttpOnly; Secure; SameSite=Lax; Path=/`, no `Domain`).
 - **Paths** are relative to a configurable base path, default **`/unsaid`** (SPEC §8.4). So
   `POST /login/start` means `POST /unsaid/login/start` by default.
 
@@ -40,7 +44,7 @@
 | `client_binding` | variable | variable | binding bytes defined in SPEC §13.3 (S27); optional |
 | `policy_proof` | variable | variable | ZK policy proof defined in SPEC §12 (S28–S30); optional |
 | reset `token` | 32 | 43 | random; server stores only `SHA-256(token)` (SPEC §9.4) |
-| session token | 32 | — | random; sent as cookie `unsaid_session`; server stores only `SHA-256(token)` (SPEC §10.5). Cookie value encoding: **OQ-1** |
+| session token | 32 | — | random; sent as cookie `__Host-unsaid_session`; server stores only `SHA-256(token)` (SPEC §10.5). Cookie value encoding: **OQ-1** |
 | `username` | — | — | JSON string; the server normalizes it with RFC 8265 UsernameCaseMapped (SPEC §7.1) |
 | `email` | — | — | JSON string; **required** at registration (SPEC §7, D-025); normalized by trimming and lowercasing |
 | `kdf` | — | — | object `{"alg":"argon2id","m_kib":<int>,"t":<int>,"p":<int>}`; v1 default `m_kib=19456, t=2, p=1` (SPEC §7) |
@@ -202,7 +206,7 @@ Every endpoint in SPEC §8.4 and §9:
 | E1 | `POST /register` | §8.4, §9.1 | none | `202 {"status":"check_email"}` always |
 | E2 | email verification link | §9.1 step 4 | link token | path/format unspecified: **OQ-7** |
 | E3 | `POST /login/start` | §8.4, §9.2 | none | `200 {challenge_id, nonce, salt, kdf, mode, expires_at}` |
-| E4 | `POST /login/finish` | §8.4, §9.2, §9.5 | proof | `200` + `Set-Cookie: unsaid_session=…` (+ optional `upgrade`) |
+| E4 | `POST /login/finish` | §8.4, §9.2, §9.5 | proof | `200` + `Set-Cookie: __Host-unsaid_session=…` (+ optional `upgrade`) |
 | E5 | `POST /password/change/start` | §9.3 | session | fresh `change-password` challenge (shape: **OQ-8**) |
 | E6 | `POST /password/change` | §9.3 | session + proof | record swapped, other sessions revoked (body: **OQ-9**) |
 | E7 | `POST /password/reset/request` | §9.4 | none | `202` always |
@@ -353,7 +357,7 @@ a session, and set the cookie.
 **Response 200**
 ```http
 HTTP/1.1 200 OK
-Set-Cookie: unsaid_session=ckhRmQu8Jzk3mt6fM3Pvg1CVI3iXMywB2_z54eKWmEY; HttpOnly; Secure; SameSite=Lax; Path=/
+Set-Cookie: __Host-unsaid_session=ckhRmQu8Jzk3mt6fM3Pvg1CVI3iXMywB2_z54eKWmEY; HttpOnly; Secure; SameSite=Lax; Path=/
 Content-Type: application/json
 ```
 SPEC does not specify the body when no upgrade is due (**OQ-9**). When the record's `record_version`,
@@ -393,7 +397,7 @@ If the second-factor hook returns `"require_second_factor"`, the response is uns
 Every failure on a known *or unknown* username increments the per-username failure counter (SPEC §10.4).
 
 ### E5 — `POST /password/change/start`
-**Auth:** valid `unsaid_session` cookie. Request body: none specified (**OQ-8**). The username comes
+**Auth:** valid `__Host-unsaid_session` cookie. Request body: none specified (**OQ-8**). The username comes
 from the session.
 
 **Response 200:** a fresh challenge with purpose `change-password`, bound to the session's normalized username.
