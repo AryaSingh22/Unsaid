@@ -97,7 +97,8 @@ A server can hold records of different modes at the same time; the record decide
 | Group | Ristretto255 (`curve25519-dalek` 4.x), base point `G = RISTRETTO_BASEPOINT_POINT` |
 | Transcript / Fiat–Shamir | `merlin` (STROBE-128) with labels from §8 |
 | Password KDF | Argon2id (`argon2` crate), RFC 9106 |
-| Hashes | SHA-512 (wide scalar derivation where not via merlin), SHA-256 (token hashing), HMAC-SHA256 (fake salts) |
+| Hashes | SHA-512 (wide scalar derivation where not via merlin), SHA-256 (token hashing), HMAC-SHA256 (fake salts, log references), HMAC-SHA512 (dummy keys, §10.2) |
+| Hash-to-group | Ristretto255 one-way map `RistrettoPoint::from_uniform_bytes` (RFC 9496 §4.3.4) for dummy keys (D-023) |
 | Randomness | `OsRng` / `getrandom` (browser: `crypto.getRandomValues` via `getrandom` `js` feature) |
 | Constant-time helpers | `subtle` |
 | Secret cleanup | `zeroize` on `x`, `r`, password buffers, KDF output |
