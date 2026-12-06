@@ -32,6 +32,7 @@ password with a zero-knowledge proof instead of sending it. It ships with:
 - Protecting a user who types their password into a phishing site in plain web mode (§2.3).
 - Inventing new cryptography. Only the Schnorr identification protocol is implemented in-house; OPAQUE comes from an audited library.
 - Post-quantum security in v1 (roadmap §18).
+- Email change and account deletion flows in v1 (M12). Operators change emails out of band; a v1.x email-change flow must require a fresh proof (`purpose` added in a new protocol version) and confirmation to both the old and the new address.
 
 ---
 
