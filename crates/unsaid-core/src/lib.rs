@@ -3,6 +3,9 @@
 //! S02 provides the wire and storage types and their strict decoders (SPEC §4, §6 parameter
 //! window, §7, §8.3, §8.5). Everything that comes from the network or the database goes through
 //! a decoder here; there is no other way to build a point, scalar or fixed-size value from bytes.
+//!
+//! S03 adds RFC 8265 password and username normalization (SPEC §5, §7.1): see
+//! [`normalize_password`] and [`normalize_username`].
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 // Rule 5 (CLAUDE.md): no panics on untrusted input. Tests may unwrap.
@@ -21,6 +24,7 @@ mod error;
 mod fixed;
 mod group;
 mod kdf_params;
+mod normalize;
 mod session;
 mod time;
 
@@ -28,5 +32,8 @@ pub use error::Error;
 pub use fixed::{ChallengeId, Nonce, Salt};
 pub use group::{Commitment, PublicKey, Response, SecretKey};
 pub use kdf_params::{KdfAlgorithm, KdfParams, KdfWindow};
+pub use normalize::{
+    MAX_INPUT_LEN, MAX_NORMALIZED_LEN, NormalizedPassword, normalize_password, normalize_username,
+};
 pub use session::SessionToken;
 pub use time::Timestamp;
