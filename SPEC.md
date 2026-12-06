@@ -459,7 +459,7 @@ Interface with `put(challenge)`, `consume(challenge_id) -> Option<Challenge>` (a
   2. `h = Poseidon2(pack(pw, len))` (31-byte chunks → field elements; same packing as the blocklist builder).
   3. `low < h < high`, `low` and `high` are adjacent leaves (index `i` and `i+1`) under `blocklist_root`.
   4. `reg_binding` is constrained (e.g. `assert(reg_binding != 0)`) so it cannot be optimized out.
-- `reg_binding = Field(SHA-256(canonical JSON of the registration payload without the proof)[0..31])` — ties the proof to this registration so it cannot be replayed.
+- `reg_binding = Field(SHA-256(JCS(registration payload without the proof))[0..31])`, where JCS is the JSON Canonicalization Scheme, RFC 8785 (M6) — ties the proof to this registration so it cannot be replayed.
 - Blocklist: built by `tools/blocklist` from a public common-password list with a permissive license (verify license in S29), normalized with OpaqueString, hashed with the same Poseidon2 packing, sorted, with sentinels `0` and `p−1`, Merkle tree of fixed depth (default 17).
 - Verification on the server with NoirJS / bb.js.
 
