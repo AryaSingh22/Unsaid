@@ -9,8 +9,8 @@
 > **not** invent behaviour. S01 marked each gap as **OQ-n**. R0 ruled on all of them and R0f wrote the rulings into
 > SPEC (D-030). [§11](#11-resolved-questions) maps each OQ to its resolution.
 >
-> **Example values** are random bytes of the right length. They are *not* valid points, scalars or
-> test vectors. Real vectors live in `test-vectors/` (S06).
+> **Example values** are random bytes of the right length. Example `response` scalars are canonical (`< ℓ`), but
+> points are not valid and no example is a test vector. Real vectors live in `test-vectors/` (S06).
 
 ---
 
@@ -363,7 +363,7 @@ This reveals that the account exists and is unmigrated, an accepted leak (SPEC �
   "challenge_id": "YlAl5cWl-dO6AtBroDOZTg",
   "username": "Alice",
   "commitment": "xYff1sjWwBOzJ5NSs4iWhf90vVLltCH2TKbJ-H__TUs",
-  "response": "tUHzaHX_aYiAgQJnDl1IXl2Jj0HrGyCIw_YYQ0LLjJs"
+  "response": "m0lcIbJ8FZjWqFerLDOfn8jwEeQ_UzWhLmGHPP9IpwQ"
 }
 ```
 
@@ -449,7 +449,7 @@ Same shape as E3 (SPEC §9.3), including `bcrypt` for wrap records:
 {
   "challenge_id": "uRIBFxdhZevOuWDRy5_Kpg",
   "commitment": "xEizLNGgbBHhKQzl9P6XyTkazGyWKPKoPTHSpCVRJ-k",
-  "response": "gpMp14jRFXQYRZN6KCyi1lkI7UC7M6u2aW3RhnOSatc",
+  "response": "xaSbvemWn-tyZA-aFoLVhQAqkus5H4IFhYcy1fPqFAw",
   "new": {
     "salt": "jDv3uYAqyrVGAMimh996-A",
     "kdf": { "alg": "argon2id", "m_kib": 19456, "t": 2, "p": 1 },
@@ -533,7 +533,7 @@ login proof. It then proves the old key with purpose `upgrade`. Both derivations
 {
   "challenge_id": "jfOsd-zmzFPRRUHwe-5mtA",
   "commitment": "fH0h3b4r6NtEY2D5uWGgXsNvjY7GBRO42kNKvsOMOrc",
-  "response": "AZDwrO_wD2R4OCnY48VjNKBSbFpQ0ROWmT6o-rzxqio",
+  "response": "mPIVw7ehXpwsFYJ89ud5B6fojqZeKsTWNiyu1sodnAI",
   "new": {
     "salt": "jDv3uYAqyrVGAMimh996-A",
     "kdf": { "alg": "argon2id", "m_kib": 19456, "t": 2, "p": 1 },
