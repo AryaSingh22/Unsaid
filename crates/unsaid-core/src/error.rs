@@ -56,4 +56,8 @@ pub enum Error {
     /// normalization).
     #[error("string too long")]
     TooLong,
+    /// A Schnorr proof does not verify: `s·G ≠ R + c·X` for the given context and key
+    /// (SPEC §8.3).
+    #[error("proof verification failed")]
+    InvalidProof,
 }
