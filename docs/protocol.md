@@ -253,7 +253,9 @@ with byte-identical headers. The real reason is logged internally (SPEC §10.6).
 }
 ```
 
-**Response** (always the same, SPEC §9.1 step 3, §10.3):
+**Response** (always the same, SPEC §9.1 step 3, §10.3). Note: the response hides whether the *email* is taken. Whether
+the *username* is taken leaks through the registrant's own mailbox (a link arrives only if it was free) unless the
+deployment uses emails as usernames (SPEC §10.3).
 ```http
 HTTP/1.1 202 Accepted
 Content-Type: application/json
@@ -273,7 +275,7 @@ if the policy requires one. Then:
 | Condition | Response | Notes |
 |---|---|---|
 | username free | `202 check_email` | |
-| username or email taken | `202 check_email` | identical body, headers and timing class |
+| username or email taken | `202 check_email` | identical body and headers; equal work and asynchronous mail, so timing matches (SPEC §10.3) |
 | `public_key` fails to decode, is non-canonical, or is the identity | `400 invalid_request` | depends only on the request, so a distinct error leaks nothing about other accounts |
 | `policy_proof` missing (when required) or invalid | `400 invalid_request` | same reasoning |
 | `salt`/`kdf` malformed, `kdf` outside `[kdf_floor, kdf_ceiling]` | `400 invalid_request` | |
@@ -495,7 +497,7 @@ visible.
 | Condition | Response |
 |---|---|
 | email known | 202 |
-| email unknown | 202 (identical) |
+| email unknown | 202 (identical body, headers and timing: mail is queued, equal store work, SPEC §10.3) |
 | email belongs to a `pending_verification` or `locked` account | 202; a token is sent as for an active account (SPEC §9.4) |
 | per-IP bucket exhausted | `429 rate_limited` |
 | more than 3 reset mails/hour to this address | `202`, no mail sent (SPEC §10.4) |

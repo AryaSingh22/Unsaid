@@ -284,7 +284,7 @@ Challenge: `challenge_id` 16 random bytes, `nonce` 32 random bytes, TTL **60 s**
 
 ## 9. Lifecycle flows
 
-### 9.1 Registration (enumeration-safe)
+### 9.1 Registration (enumeration-safe for emails; see §10.3 for usernames)
 1. Client normalizes, picks a fresh 16-byte salt, derives `X`, optionally builds a policy proof (§12), posts.
 2. Server validates `X` (decodes, not identity), validates the proof if policy requires it.
    `email` is **required** (D-025): it is the only channel for verification, reset and unlock.
@@ -369,8 +369,10 @@ Mitigations: upgrade at login (§9.5); an operator command (S16) that forces res
 
 **Pending and locked accounts (OQ-16):** `login/start` answers exactly as for an active account (real salt, kdf, mode, a stored challenge). `login/finish` always fails with the uniform 401 and counts the failure. If the proof for a `locked` account is *correct*, the server additionally emails an unlock (reset) link to the account's address (capped like other mail, §10.4); nothing on the wire differs.
 
-### 10.3 Registration
-Identical responses for free and taken usernames (§9.1).
+### 10.3 Registration and reset requests
+- Identical responses for free and taken usernames (§9.1), and for known and unknown reset emails (§9.4).
+- **Equal work on every path (I4):** mail is put on a queue and sent asynchronously, never inside the request; each path performs the same number and kind of store operations (e.g. an upsert-style write or a dummy write on the "taken"/"unknown" path). Response timing must be within noise across paths; the S07 timing smoke test also covers `register` and `password/reset/request`.
+- **Limit of enumeration safety:** with separate usernames, registration cannot hide whether a **username** is taken: a registrant who uses their own email receives a verification link only if the name was free. Registration is enumeration-safe for usernames only when the username *is* the email address. Otherwise usernames are public handles (listed in §2.4).
 
 ### 10.4 Rate limiting and lockout (NIST SP 800-63B-4 aligned)
 - Per account: after 5 consecutive failures, exponential backoff starting at 1 s, doubling, capped at 15 min.
