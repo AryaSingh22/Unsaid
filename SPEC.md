@@ -71,6 +71,7 @@ Password; derived private key `x`; stored records; session tokens; server secret
 | 2 Hardened Schnorr | `schnorr-v1` (same wire format) | Mode 1 + everything in §10 (fake salts, dummy verification, rate limits, enumeration-safe registration, hedged nonces, zeroization). Mode 2 is what ships; Mode 1 is the same code with the hardening explained step by step in docs. |
 | 3 OPAQUE | `opaque-v1` | RFC 9807 via `opaque-ke`. Mutual authentication, breach resistance. |
 | Migration | `schnorr-bcrypt-wrap-v1` | Schnorr where the KDF input is a client-computed bcrypt hash (§9.6). |
+| Legacy (lazy) | `legacy-bcrypt` | Not yet migrated: the record still holds the legacy bcrypt hash; the next login goes through the legacy endpoint once and upgrades (§9.6). |
 
 A server can hold records of different modes at the same time; the record decides the flow.
 
@@ -152,13 +153,14 @@ Bytes are encoded as **base64url without padding** everywhere in JSON and in Mon
 // UserRecord
 {
   "record_version": 1,
-  "mode": "schnorr-v1" | "opaque-v1" | "schnorr-bcrypt-wrap-v1",
+  "mode": "schnorr-v1" | "opaque-v1" | "schnorr-bcrypt-wrap-v1" | "legacy-bcrypt",
   "username": "<normalized username>",   // see §7.1
   "user_id": "<random 16 bytes>",         // stable internal id
   "salt": "<16 bytes>",                   // schnorr modes only
   "kdf": { "alg": "argon2id", "m_kib": 19456, "t": 2, "p": 1 },   // schnorr modes only
   "public_key": "<32 bytes compressed Ristretto>",               // schnorr modes only
   "bcrypt": { "cost": 12, "salt": "<bcrypt salt string>" },      // wrap mode only
+  "legacy_hash": "<bcrypt modular-crypt string>",                // legacy-bcrypt only; deleted on upgrade
   "opaque_record": "<bytes>",             // opaque mode only (opaque-ke ServerRegistration)
   "email": "<optional, for reset>",
   "status": "active" | "pending_verification" | "locked",
@@ -281,8 +283,16 @@ Authenticated session required. One request:
 If a record's `record_version`, `mode` or `kdf` is older than the server's current default, the `login/finish` success response includes `{"upgrade": {"kdf": ..., "challenge_id": ..., "nonce": ...}}`. The client, still holding the password in memory, derives the new key and posts
 `POST /upgrade {challenge_id, commitment, response, new: {...}}` with `purpose = upgrade`, proving the *old* key. The server swaps the record atomically. The client then wipes the password.
 
+A `legacy-bcrypt` record has no Schnorr key to prove, so its upgrade is authorized by an **upgrade token** instead (§9.6, D-024):
+`POST /upgrade {upgrade_token, new: {...}}`. The server accepts **either** a proof (challenge fields) **or** an `upgrade_token`, never both, never neither.
+
 ### 9.6 bcrypt migration
-**Lazy path (default):** a legacy endpoint verifies the bcrypt hash one last time (the password travels once over TLS), then the response asks the client to upgrade (§9.5 flow with a registration payload). On success the bcrypt hash is deleted.
+**Lazy path (default):** imported legacy accounts get `mode = legacy-bcrypt` with the hash in `legacy_hash` (D-024).
+1. `login/start` returns `mode = "legacy-bcrypt"` (and a real challenge, unused) for such records. This reveals that the account exists and is not yet migrated — an accepted, documented leak (§2.4).
+2. The client then calls `POST /legacy/login {username, password}`: the password travels **once** over TLS. The server checks it with bcrypt. Unknown usernames and non-legacy records run a bcrypt comparison against a dummy hash (same cost) and get the uniform 401.
+3. On success: a session is created as for `login/finish`, and the body carries `{"upgrade": {"kdf": ..., "upgrade_token": ..., "expires_at": ..., "mode": "schnorr-v1"}}`. The `upgrade_token` is 32 random bytes, stored as SHA-256, bound to `user_id`, single use, TTL 5 min.
+4. The client posts `POST /upgrade {upgrade_token, new}` (§9.5). The server consumes the token atomically, swaps the record to `schnorr-v1`, and deletes `legacy_hash` in the same update.
+Rate limits and failure counters (§10.4) apply to `/legacy/login` exactly as to `login/finish`.
 
 **Instant wrapping (`tools/migrate-bcrypt`):** for every legacy record with bcrypt hash `h`:
 ```

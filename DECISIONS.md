@@ -160,6 +160,13 @@ Decision: `X_dummy = RistrettoPoint::from_uniform_bytes(HMAC-SHA512(server_secre
 Alternatives: Keep the scalar derivation and rely only on the forced failure (one safeguard instead of two); skip verification for unknown users (timing leak).
 Consequences: S07 tests that a forged proof against `X_dummy` (computed with knowledge of `server_secret` in the old scheme) and a correct-equation unknown-user request both return 401. HMAC-SHA512 is listed in SPEC §4 (R0 M1).
 
+## D-024 — Lazy bcrypt path: `legacy-bcrypt` mode, `/legacy/login`, upgrade token
+Date: 2026-12-07 · Session: R0f · Status: accepted
+Context: R0 I5. SPEC §9.6's lazy path said "§9.5 flow", but §9.5 authorizes the swap with a proof of the old Schnorr key, which a legacy record does not have. §3/§7 also had no way to represent a not-yet-migrated record.
+Decision: New record mode `legacy-bcrypt` with field `legacy_hash`. `login/start` returns `mode = "legacy-bcrypt"` for such records (accepted enumeration leak, documented). `POST /legacy/login {username, password}` checks bcrypt (dummy comparison for unknown/non-legacy users), creates a session, and returns an `upgrade` offer with a 32-byte `upgrade_token` (SHA-256 stored, bound to `user_id`, single use, 5 min). `POST /upgrade` accepts either a proof or an `upgrade_token` (exactly one); the token path swaps to `schnorr-v1` and deletes `legacy_hash` atomically.
+Alternatives: Let the legacy endpoint accept `new` directly in the same request (couples password check and record swap; no client-side retry); hide the legacy mode by always trying `/legacy/login` first (sends passwords of migrated users over the wire, defeating Goal 1).
+Consequences: S17 implements this. Token-authorized upgrades are not covered by the transcript `action` field (D-020); the token's binding to `user_id` and the session protects them instead. Mixed legacy/Schnorr populations reveal which accounts are unmigrated until migration finishes.
+
 ---
 
 ## Open questions (resolve in the session named)

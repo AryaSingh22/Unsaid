@@ -208,7 +208,7 @@ Every endpoint in SPEC §8.4 and §9:
 | E7 | `POST /password/reset/request` | §9.4 | none | `202` always |
 | E8 | `POST /password/reset/complete` | §9.4 | reset token | record replaced, all sessions revoked (body: **OQ-9**) |
 | E9 | `POST /upgrade` | §9.5 | proof (+ session? **OQ-10**) | record swapped (body: **OQ-9**) |
-| E10 | legacy bcrypt login | §9.6 lazy path | bcrypt password | path/format unspecified: **OQ-11** (S17) |
+| E10 | `POST /legacy/login` | §9.6 lazy path | bcrypt password (once) | `200` + session cookie + `upgrade {kdf, upgrade_token, expires_at, mode}` |
 
 The **registration payload** (`new`) used by E1, E6, E8 and E9 is
 `{salt, kdf, public_key, policy_proof?}`. E1 also carries `username` and `email?`.
@@ -518,6 +518,22 @@ The transcript uses the **current** record's `mode` and `X`. For a wrap-mode rec
 `schnorr-bcrypt-wrap-v1` and the `h`-derived `X`. The server swaps the record atomically. The client then
 wipes the password.
 
+**Token variant (lazy bcrypt path, SPEC §9.5–§9.6, D-024).** After E10 the record is `legacy-bcrypt` and has no
+Schnorr key, so the upgrade is authorized by the `upgrade_token` from E10's response instead of a proof:
+```json
+{
+  "upgrade_token": "Wm3C5pXz4oX7k5S1bW8l0qzG0q9wFqL2gV2l2dQkHCI",
+  "new": {
+    "salt": "jDv3uYAqyrVGAMimh996-A",
+    "kdf": { "alg": "argon2id", "m_kib": 19456, "t": 2, "p": 1 },
+    "public_key": "j_o7Hx2vtlsJuHVp_4YFI1bBcXanfLM8NfOdj0-qMig"
+  }
+}
+```
+The server hashes the token with SHA-256, atomically consumes it, checks it is bound to the session's `user_id` and that
+the record is still `legacy-bcrypt`, then swaps to `schnorr-v1` and deletes `legacy_hash` in the same update. A request
+with both a token and challenge fields, or with neither, is `400 invalid_request`. An unknown, used or expired token is 401.
+
 | Condition | Response |
 |---|---|
 | challenge missing, consumed, expired, or wrong purpose | 401 |
@@ -528,11 +544,46 @@ wipes the password.
 | compare-and-swap lost | **OQ-20** |
 | success body | **OQ-9** |
 
-### E10 — legacy bcrypt login (lazy migration)
-SPEC §9.6: "a legacy endpoint verifies the bcrypt hash one last time (the password travels once over TLS),
-then the response asks the client to upgrade (§9.5 flow with a registration payload). On success the
-bcrypt hash is deleted." Path, request and response are unspecified (**OQ-11**, S17). This is the **only**
-v1 message that carries a password, and it does so at most once per migrated account.
+### E10 — `POST /legacy/login` (lazy migration, SPEC §9.6, D-024)
+Used only when E3 returned `mode = "legacy-bcrypt"`. This is the **only** v1 message that carries a password, and it
+does so at most once per migrated account.
+
+**Request**
+```json
+{ "username": "Alice", "password": "correct horse battery staple" }
+```
+`password` is the raw string the legacy system hashed (no OpaqueString normalization; bcrypt's 72-byte truncation applies).
+
+**Server behaviour.** Normalize the username, load the record. If it is `legacy-bcrypt` and active, compare with bcrypt
+against `legacy_hash`. Otherwise (unknown user, other mode) run a bcrypt comparison against a dummy hash of the same cost,
+so timing matches, and fail. Counters and limits are those of E4 (SPEC §10.4). The password is never logged.
+
+**Response 200**
+```http
+HTTP/1.1 200 OK
+Set-Cookie: __Host-unsaid_session=…; HttpOnly; Secure; SameSite=Lax; Path=/
+Content-Type: application/json
+```
+```json
+{
+  "status": "ok",
+  "upgrade": {
+    "kdf": { "alg": "argon2id", "m_kib": 19456, "t": 2, "p": 1 },
+    "mode": "schnorr-v1",
+    "upgrade_token": "Wm3C5pXz4oX7k5S1bW8l0qzG0q9wFqL2gV2l2dQkHCI",
+    "expires_at": "2026-12-07T12:05:00Z"
+  }
+}
+```
+`upgrade_token`: 32 random bytes, stored as SHA-256, bound to `user_id`, single use, TTL 5 min. The client derives the
+new key from the *normalized* password and posts E9's token variant.
+
+| Condition | Response |
+|---|---|
+| unknown user, non-legacy record, wrong password | 401 (after the dummy or real bcrypt comparison) |
+| `pending_verification` / `locked` | 401, counted as for E4 |
+| backoff / rate limit | as E4 |
+| malformed body | `400 invalid_request` |
 
 ---
 
