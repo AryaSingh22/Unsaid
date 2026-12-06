@@ -32,11 +32,24 @@ precis-core = "=0.2.0"
 # the getrandom 0.2 that rand_core 0.6 already pulls in.
 getrandom = { version = "0.2", features = ["js"] }
 
+[features]
+# TEST ONLY (SPEC §16, D-037): deterministic proofs for test-vectors/v1.json. lib.rs refuses to
+# compile it without debug assertions, so it can never reach a release build (CLAUDE.md rule 7).
+deterministic-rng = []
+
 [dev-dependencies]
 serde_json = "1"
 # Benchmarks only (D-035).
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
+# Property tests (SPEC §16, D-037). No `fork`/`timeout`: no subprocess machinery needed.
+proptest = { version = "1", default-features = false, features = ["std"] }
 
 [[bench]]
 name = "kdf"
 harness = false
+
+# Writes test-vectors/v1.json (SPEC §16). Run:
+# cargo run -p unsaid-core --example gen_vectors --features deterministic-rng
+[[example]]
+name = "gen_vectors"
+required-features = ["deterministic-rng"]

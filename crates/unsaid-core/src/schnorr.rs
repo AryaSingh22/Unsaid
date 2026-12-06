@@ -59,7 +59,8 @@ pub fn prove(ctx: &ProofContext<'_>, sk: &SecretKey, pk: &PublicKey) -> Proof {
 }
 
 /// [`prove`] with an explicit outer RNG. Crate-internal: tests use it to show that a broken RNG
-/// alone cannot repeat a nonce.
+/// alone cannot repeat a nonce, and the test-only `deterministic-rng` feature uses it for the
+/// SPEC §16 vectors (`crate::deterministic`, D-037).
 pub(crate) fn prove_with_rng<R: RngCore + CryptoRng>(
     ctx: &ProofContext<'_>,
     sk: &SecretKey,

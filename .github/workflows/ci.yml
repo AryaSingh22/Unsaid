@@ -31,6 +31,43 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: cargo test
         run: cargo test --workspace --locked
+      # SPEC §16 vectors byte for byte (x, R, s) need the test-only feature (D-037).
+      - name: cargo clippy + test (deterministic-rng)
+        run: |
+          cargo clippy -p unsaid-core --all-targets --features deterministic-rng --locked -- -D warnings
+          cargo test -p unsaid-core --features deterministic-rng --locked
+      # CLAUDE.md rule 7: the test-only feature must not compile into a release build.
+      - name: deterministic-rng is refused in release builds
+        run: |
+          if cargo build -p unsaid-core --release --features deterministic-rng --locked; then
+            echo "::error::deterministic-rng compiled in a release build"
+            exit 1
+          fi
+      - name: cargo fmt (fuzz)
+        run: cargo fmt --manifest-path fuzz/Cargo.toml --check
+
+  fuzz:
+    name: Fuzz (nightly, 60 s per target)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install nightly toolchain
+        run: rustup toolchain install nightly --profile minimal
+      - name: Install cargo-fuzz
+        run: cargo +nightly install cargo-fuzz --locked
+      - name: Run each target for 60 s
+        run: |
+          for target in $(cargo +nightly fuzz list); do
+            mkdir -p "fuzz/corpus/$target"
+            cp fuzz/seeds/"$target"/* "fuzz/corpus/$target/"
+            cargo +nightly fuzz run "$target" -- -max_total_time=60
+          done
+      - name: Upload crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts/
 
   node:
     name: TypeScript (test)
