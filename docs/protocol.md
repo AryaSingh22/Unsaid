@@ -804,8 +804,8 @@ stateDiagram-v2
 - **Enumeration-safe 202s:** E1 and E7 always answer 202, whatever the account state.
 - **Internal reasons** are logged with event type, user reference (`HMAC-SHA256(server_secret, "unsaid/log-user/" ‖ username_norm)`
   for every pre-auth event, known or unknown user; `user_id` only after success, SPEC §10.6), result,
-  coarse IP (/24 or /48) and timestamp. **Never** password, `pw_bytes`, `x`, `r`, `s`, KDF output, session/reset
-  tokens or `server_secret` (SPEC §10.6).
+  coarse IP (/24 or /48) and timestamp. **Never** password, `pw_bytes`, `x`, `r`, `s`, KDF output, session/reset/verification/upgrade
+  tokens, `server_secret` or OPAQUE `ServerSetup` (SPEC §10.6).
 - **Timing:** real and unknown users must be indistinguishable within noise (SPEC §10.2; smoke test in S07).
 - **Other responses (SPEC §8.5):** `400 invalid_request` (malformed request or invalid `new` payload; reason logged,
   never echoed), `403 forbidden_origin` (CSRF check), `409 conflict` (lost compare-and-swap), `429 rate_limited`

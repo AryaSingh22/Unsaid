@@ -413,7 +413,7 @@ Mitigations: upgrade at login (§9.5); an operator command (S16) that forces res
 - Optional second-factor hook: `onPrimaryAuthSuccess(user) => Promise<"done" | "require_second_factor">`.
 
 ### 10.6 Logging rules
-Never log: password, `pw_bytes`, `x`, `r`, `s`, KDF output, session tokens, reset tokens, `server_secret`.
+Never log: password, `pw_bytes`, `x`, `r`, `s`, KDF output, session tokens, reset tokens, email-verification tokens, upgrade tokens, `server_secret`, OPAQUE `ServerSetup` (same list as CLAUDE.md rule 3).
 Log: event type, user reference, result, coarse IP (/24 or /48), timestamp. The user reference for every **pre-auth** event (login/start, failed finish, register, reset request, legacy login) is `HMAC-SHA256(server_secret, "unsaid/log-user/" || username_norm)` (email for reset requests), whether or not the user exists; `user_id` is logged only after successful authentication. Otherwise a log reader learns which usernames exist (D-029). A CI grep check (S11) fails the build on obvious violations.
 
 ### 10.7 Challenge store
