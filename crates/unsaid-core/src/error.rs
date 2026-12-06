@@ -37,4 +37,19 @@ pub enum Error {
     /// Not a strict RFC 3339 UTC timestamp of the form `YYYY-MM-DDTHH:MM:SSZ` (SPEC §8.5).
     #[error("invalid timestamp")]
     InvalidTimestamp,
+    /// A password or username is empty (SPEC §5).
+    #[error("empty string")]
+    EmptyString,
+    /// A password or username contains a code point its PRECIS string class disallows
+    /// (control characters, unassigned code points; for usernames also spaces and symbols).
+    #[error("disallowed code point")]
+    DisallowedCodePoint,
+    /// A password or username breaks a PRECIS profile rule other than the code-point rules
+    /// (for usernames, the bidi rule of RFC 8265 §3.3.3).
+    #[error("string rejected by the PRECIS profile")]
+    InvalidString,
+    /// A password or username is longer than allowed (SPEC §5: 256 UTF-8 bytes after
+    /// normalization).
+    #[error("string too long")]
+    TooLong,
 }

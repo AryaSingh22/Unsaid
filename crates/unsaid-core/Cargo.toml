@@ -16,6 +16,9 @@ zeroize = "1.8"
 base64 = "0.22"
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
+# RFC 8265 profiles (D-034). Exact pins: client and server must share Unicode tables.
+precis-profiles = "=0.2.0"
+precis-core = "=0.2.0"
 
 [dev-dependencies]
 serde_json = "1"
