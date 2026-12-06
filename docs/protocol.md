@@ -69,6 +69,7 @@
 | Default client binding (plain web) | `web-unbound` | 11 |
 | Fake-salt HMAC label | `unsaid/fake-salt/` | 17 |
 | Fake-key HMAC label | `unsaid/fake-key/` | 16 |
+| Log-reference HMAC label | `unsaid/log-user/` | 16 |
 | KDF salt-input label (SPEC §6) | `unsaid/v1/salt` | 14 |
 | `kdf_floor` | `m_kib ≥ 19456, t ≥ 2, p ≥ 1` | — |
 | `kdf_ceiling` | `m_kib ≤ 262144, t ≤ 10, p ≤ 4` | — |
@@ -790,7 +791,8 @@ stateDiagram-v2
   (SPEC §10.1). Specifically: unknown user, wrong proof, expired/missing/consumed challenge, malformed point,
   non-canonical scalar, username/challenge mismatch, invalid session.
 - **Enumeration-safe 202s:** E1 and E7 always answer 202, whatever the account state.
-- **Internal reasons** are logged with event type, `user_id` (or HMAC of the username for unknown users), result,
+- **Internal reasons** are logged with event type, user reference (`HMAC-SHA256(server_secret, "unsaid/log-user/" ‖ username_norm)`
+  for every pre-auth event, known or unknown user; `user_id` only after success, SPEC §10.6), result,
   coarse IP (/24 or /48) and timestamp. **Never** password, `pw_bytes`, `x`, `r`, `s`, KDF output, session/reset
   tokens or `server_secret` (SPEC §10.6).
 - **Timing:** real and unknown users must be indistinguishable within noise (SPEC §10.2; smoke test in S07).

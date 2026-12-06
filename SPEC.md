@@ -351,7 +351,7 @@ Identical responses for free and taken usernames (§9.1).
 
 ### 10.6 Logging rules
 Never log: password, `pw_bytes`, `x`, `r`, `s`, KDF output, session tokens, reset tokens, `server_secret`.
-Log: event type, `user_id` (or HMAC of username for unknown users), result, coarse IP (/24 or /48), timestamp. A CI grep check (S11) fails the build on obvious violations.
+Log: event type, user reference, result, coarse IP (/24 or /48), timestamp. The user reference for every **pre-auth** event (login/start, failed finish, register, reset request, legacy login) is `HMAC-SHA256(server_secret, "unsaid/log-user/" || username_norm)` (email for reset requests), whether or not the user exists; `user_id` is logged only after successful authentication. Otherwise a log reader learns which usernames exist (D-029). A CI grep check (S11) fails the build on obvious violations.
 
 ### 10.7 Challenge store
 Interface with `put(challenge)`, `consume(challenge_id) -> Option<Challenge>` (atomic delete-on-read). MongoDB implementation: TTL index on `expires_at` + `findOneAndDelete`.

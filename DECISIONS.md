@@ -195,6 +195,13 @@ Decision: Verification token = 32 random bytes, SHA-256 stored, 24 h, single use
 Alternatives: GET link that activates directly (scanner pre-fetch activates attacker registrations); first pending registration wins (squatting).
 Consequences: S13 implements `/verify`, the TTL and the replace rule; S15 implements reset-activates-pending. The demo app needs `/verify` and `/reset` landing pages.
 
+## D-029 — One pre-auth log identifier for known and unknown users
+Date: 2026-12-07 · Session: R0f · Status: accepted
+Context: R0 I12. SPEC §10.6 logged `user_id` for known users and an HMAC for unknown ones, so a log reader (attacker A1) could tell which usernames exist.
+Decision: Every pre-auth event logs `HMAC-SHA256(server_secret, "unsaid/log-user/" ‖ username_norm)` (or of the email for reset requests), regardless of existence. `user_id` appears only after successful authentication.
+Alternatives: Log `user_id` and a dummy random id for unknown users (distinguishable over time, since real ids repeat); log plaintext usernames (enumeration and PII in logs).
+Consequences: Operators correlating pre-auth events with accounts compute the HMAC themselves. The label is fixed for v1.
+
 ---
 
 ## Open questions (resolve in the session named)
