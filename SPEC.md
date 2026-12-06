@@ -408,6 +408,7 @@ Mitigations: upgrade at login (§9.5); an operator command (S16) that forces res
 - When a limit trips the response is `429 {"error":"rate_limited"}` with `Retry-After`, identical for known and unknown usernames. A failed proof while not limited is the uniform 401.
 - A successful login resets the account counter.
 - Limits apply to unknown usernames too (keyed by normalized username), so they do not reveal existence.
+- When a username is registered (record created), its failure counter is reset, so nobody can pre-lock a name before its owner signs up (M14).
 
 ### 10.5 Sessions
 - 32 random bytes → cookie `__Host-unsaid_session` (`HttpOnly; Secure; SameSite=Lax; Path=/`, no `Domain`), stored as SHA-256 in the DB. The `__Host-` prefix stops sibling subdomains from setting or overwriting it (cookie tossing / session fixation). Browsers treat `http://localhost` as secure, so local dev still works (D-027).
