@@ -236,6 +236,7 @@ decode s with Scalar::from_canonical_bytes; reject non-canonical
 build ACTION from the request's `new` payload (change-password, upgrade) or b"" (login)
 recompute c with the stored record's X (or dummy X, §10.2)
 accept iff s·G == R + c·X   (vartime multiscalar allowed: all inputs public)
+           AND the record is real and active (constant-time AND; an unknown user never succeeds, §10.2)
 ```
 
 Any failure → the same generic error (§10.1).
@@ -304,7 +305,8 @@ Every authentication failure (unknown user, wrong proof, expired/missing challen
 - `salt = HMAC-SHA256(server_secret, "unsaid/fake-salt/" || username)[0..16]` (stable per username),
 - `kdf = current default`, `mode = "schnorr-v1"`,
 - a real stored challenge.
-`login/finish` then verifies against a dummy key `X_dummy = wide_reduce(HMAC-SHA512(server_secret, "unsaid/fake-key/" || username)) · G` so the work done matches a real verification. Response timing for real and unknown users must be within noise (smoke test in S07).
+`login/finish` then verifies against a dummy key `X_dummy = RistrettoPoint::from_uniform_bytes(HMAC-SHA512(server_secret, "unsaid/fake-key/" || username))` (RFC 9496 one-way map; nobody, including holders of `server_secret`, knows its discrete log) so the work done matches a real verification.
+The unknown-user path **always fails**, whatever the equation says: the result is `equation_ok & is_real_record`, combined with `subtle` and with no early return (D-023). Response timing for real and unknown users must be within noise (smoke test in S07).
 
 ### 10.3 Registration
 Identical responses for free and taken usernames (§9.1).

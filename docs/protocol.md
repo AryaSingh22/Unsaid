@@ -166,7 +166,8 @@ Verifier (check order is normative; every failure gives the same 401, §10):
 3. Decode `R` strictly (canonical Ristretto); reject the identity.
 4. Decode `s` with `Scalar::from_canonical_bytes`; reject non-canonical.
 5. Build `action` (empty for login, `NEW_RECORD` from the request's `new` for change/upgrade). Recompute `c` with the record's `X`, or `X_dummy` for an unknown user.
-6. Accept iff `s·G == R + c·X` (vartime multiscalar multiplication is allowed: every input is public).
+6. Accept iff `s·G == R + c·X` (vartime multiscalar multiplication is allowed: every input is public) **and** the
+   record is real and in a state that may log in, combined in constant time (SPEC §10.2).
 
 ---
 
@@ -555,14 +556,17 @@ unknown usernames.
 U          = UTF-8(normalized username)                  // OQ-23: SPEC says "username"
 fake_salt  = HMAC-SHA256(key = server_secret (32 B),
                          msg = "unsaid/fake-salt/" ‖ U)[0..16]
-X_dummy    = from_bytes_mod_order_wide(
+X_dummy    = RistrettoPoint::from_uniform_bytes(          // RFC 9496 §4.3.4 one-way map
                HMAC-SHA512(key = server_secret,
-                           msg = "unsaid/fake-key/" ‖ U)) · G
+                           msg = "unsaid/fake-key/" ‖ U))   // 64 bytes in
 ```
 - `‖` is plain concatenation. The fixed-length label prefix makes it unambiguous.
 - `login/start` returns `fake_salt`, the current default `kdf` and `mode = "schnorr-v1"`, and stores a real challenge.
-- `login/finish` runs the full verification against `X_dummy`, so the work matches a real verification. The proof
-  fails, except with negligible probability, because nobody knows `log_G(X_dummy)`.
+- `login/finish` runs the full verification against `X_dummy`, so the work matches a real verification. The
+  result is then ANDed (constant time, `subtle`) with "record is real", so the unknown-user path **always** fails,
+  even for someone who could produce a valid proof (SPEC §10.2, D-023).
+- `X_dummy` comes from the one-way map, so nobody knows `log_G(X_dummy)`, not even a holder of `server_secret`.
+  (An earlier draft used `wide_reduce(HMAC) · G`, whose discrete log anyone with `server_secret` can compute.)
 - **OQ-23:** the input must be the *normalized* username. A real user's salt is the same for `Alice` and `alice`,
   so a fake salt must be too, or case variants reveal which usernames exist.
 

@@ -153,6 +153,13 @@ Decision: (1) Argon2id salt input `salt_in = "unsaid/v1/salt" ‖ u32_le(len REA
 Alternatives: Floor only (leaves the shared-salt amortization); bind only the username (SRP-style; leaves cross-site salt reuse for the same username); hash the salt input with SHA-512 first (unnecessary: Argon2 accepts long salts).
 Consequences: `REALM` becomes a permanent deployment identifier; changing it, or renaming a user, invalidates Schnorr records (v1 has no rename flow). S04's `derive_keypair` takes realm and username. `tools/migrate-bcrypt` needs the realm and each username. Test vectors (S06) include `salt_in`.
 
+## D-023 — Dummy key via the Ristretto one-way map; unknown users always fail
+Date: 2026-12-07 · Session: R0f · Status: accepted
+Context: R0 I2. SPEC §10.2 defined `X_dummy = wide_reduce(HMAC-SHA512(server_secret, …)) · G`. Its discrete log is the HMAC output, so anyone holding `server_secret` could build a *valid* proof for any unknown username, and protocol.md wrongly claimed nobody knows it.
+Decision: `X_dummy = RistrettoPoint::from_uniform_bytes(HMAC-SHA512(server_secret, "unsaid/fake-key/" ‖ username_norm))` (RFC 9496 one-way map, part of the Ristretto255 group already pinned in §4, so not a new primitive). Independently, the verifier's result is `equation_ok & is_real_record`, combined with `subtle`, so the unknown-user path fails even if the equation holds.
+Alternatives: Keep the scalar derivation and rely only on the forced failure (one safeguard instead of two); skip verification for unknown users (timing leak).
+Consequences: S07 tests that a forged proof against `X_dummy` (computed with knowledge of `server_secret` in the old scheme) and a correct-equation unknown-user request both return 401. HMAC-SHA512 is listed in SPEC §4 (R0 M1).
+
 ---
 
 ## Open questions (resolve in the session named)
