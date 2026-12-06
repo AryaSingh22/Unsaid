@@ -132,6 +132,13 @@ Decision: `docs/protocol.md` describes only what SPEC states and marks every gap
 Alternatives: Resolve the gaps in S01 (would set wire formats without review; CLAUDE.md rule 1); stop S01 until SPEC is complete (R0 is the planned place to resolve them).
 Consequences: R0 must rule on each OQ. Any resolution touching the transcript or wire formats gets its own DECISIONS entry. Implementation cards that depend on an OQ (S05: OQ-3/5; S07: OQ-6/14/16/23; S13: OQ-7; S14–S16: OQ-8/9/17/20–22; S17–S18: OQ-11/15/24/25) must not start until R0 resolves it.
 
+## D-020 — Transcript field `action` binds change/upgrade proofs to the new record
+Date: 2026-12-07 · Session: R0f · Status: accepted
+Context: R0 C1. Change-password and upgrade proofs authorized "replace `X`" but did not commit to the replacement. Anyone able to alter the request in flight (TLS-terminating proxy, injected script, buggy middleware) could keep the proof and substitute their own `new.public_key`, turning session-level access into a permanent credential takeover.
+Decision: SPEC §8.1 gains `append_message(b"action", ACTION)` after `nonce` and before `commitment`. `ACTION` is empty for `login` and the 61-byte `NEW_RECORD` (`0x01 ‖ salt ‖ u32_le m_kib ‖ u32_le t ‖ u32_le p ‖ public_key`) for `change-password` and `upgrade`. The hedged-nonce clone point is after `action`. Raw bytes, not a hash: Merlin frames them, and no new primitive is used. The label stays `unsaid/v1/schnorr`: v1 is still a draft until S05 implements it (D-018).
+Alternatives: SHA-512 of a canonical JSON `new` (needs a JSON canonicalization and an extra hash); binding only `new.public_key` (salt/kdf could then be swapped to break the account); bumping to v2 (rejected for the same reason as in D-018).
+Consequences: S05 adds `action` to `ProofContext` and a tamper test for a substituted `new` payload. Token-authorized upgrades (lazy bcrypt path) carry no proof and are not covered by this field.
+
 ---
 
 ## Open questions (resolve in the session named)

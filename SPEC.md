@@ -176,11 +176,19 @@ t.append_message(b"public-key",     X_bytes)
 t.append_message(b"client-binding", BINDING)           // §13.3; b"web-unbound" in plain web mode
 t.append_message(b"challenge-id",   CHALLENGE_ID)      // 16 bytes
 t.append_message(b"nonce",          NONCE)             // 32 bytes
+t.append_message(b"action",         ACTION)            // b"" for login; NEW_RECORD (61 bytes) for change-password / upgrade
 t.append_message(b"commitment",     R_bytes)
 c = t.challenge_scalar(b"challenge")
 ```
 
-Rule (Frozen Heart): **every public value of the statement and every value the prover sends goes into the transcript before the challenge is drawn.** Adding a field later = new protocol version.
+`ACTION` binds the proof to what it authorizes (D-020):
+- `purpose = login` → `ACTION = b""` (empty; Merlin still frames label and length).
+- `purpose = change-password | upgrade` → `ACTION = NEW_RECORD`, the fixed binary encoding of the `new` payload:
+  `0x01 (kdf alg = argon2id) ‖ salt (16) ‖ u32_le(m_kib) ‖ u32_le(t) ‖ u32_le(p) ‖ public_key (32)` = 61 bytes.
+  The verifier rebuilds `NEW_RECORD` from the `new` object it received, so a proof cannot be reused with a substituted key.
+  `policy_proof` is not included; it binds itself via `reg_binding` (§12.3).
+
+Rule (Frozen Heart): **every public value of the statement and every value the prover sends goes into the transcript before the challenge is drawn.** Adding a field later = new protocol version (the v1 transcript freezes when S05 implements it, D-018).
 
 ### 8.2 Prover (client)
 
@@ -198,6 +206,7 @@ send (challenge_id, R, s); zeroize x, r
 ```
 
 The hedged nonce mixes the secret, the transcript, and fresh randomness, so a broken RNG alone cannot cause nonce reuse.
+`t_clone` is the transcript after `action` and before `commitment` (every field except `commitment`).
 
 ### 8.3 Verifier (server)
 
@@ -206,6 +215,7 @@ load challenge by challenge_id with ATOMIC consume (delete-on-read); fail if mis
 check challenge.username == request username
 decode R strictly (canonical Ristretto); reject identity
 decode s with Scalar::from_canonical_bytes; reject non-canonical
+build ACTION from the request's `new` payload (change-password, upgrade) or b"" (login)
 recompute c with the stored record's X (or dummy X, §10.2)
 accept iff s·G == R + c·X   (vartime multiscalar allowed: all inputs public)
 ```
@@ -434,7 +444,7 @@ app.get("/me", requireSession(), handler);
 ```rust
 pub fn normalize_password(s: &str) -> Result<Zeroizing<Vec<u8>>, Error>;
 pub fn derive_keypair(pw: &[u8], salt: &[u8; 16], kdf: &KdfParams) -> Result<(SecretKey, PublicKey), Error>;
-pub fn prove(ctx: &ProofContext, sk: &SecretKey, pk: &PublicKey) -> Proof;              // ctx = purpose, realm, username, mode, binding, challenge
+pub fn prove(ctx: &ProofContext, sk: &SecretKey, pk: &PublicKey) -> Proof;              // ctx = purpose, realm, username, mode, binding, challenge, action
 pub fn verify(ctx: &ProofContext, pk: &PublicKey, proof: &Proof) -> Result<(), Error>;
 ```
 
@@ -442,7 +452,7 @@ pub fn verify(ctx: &ProofContext, pk: &PublicKey, proof: &Proof) -> Result<(), E
 
 ## 16. Testing and assurance requirements
 
-- Unit tests for every module; **one tamper test per transcript field** (changing any field breaks verification).
+- Unit tests for every module; **one tamper test per transcript field** (changing any field breaks verification), including a change/upgrade proof replayed with a substituted `new` payload.
 - `test-vectors/v1.json`: inputs → normalized bytes → `x` → `X` → proof for fixed RNG seeds (test-only feature `deterministic-rng`, never in release).
 - Property tests (`proptest`): prove/verify round-trips; random byte strings never decode to valid points unexpectedly.
 - `cargo-fuzz` targets for every decoder (points, scalars, records, messages, opaque messages); CI runs each for 60 s.

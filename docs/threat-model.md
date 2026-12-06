@@ -141,7 +141,8 @@ The table is copied verbatim from SPEC §2.2. The reasoning for each row follows
   transcript. The server consumes the challenge with an atomic delete-on-read before verifying, and the
   challenge expires after 60 s (SPEC §8.3, §8.4, §10.7). A replayed `login/finish` finds no challenge and gets
   the uniform 401. A proof cannot move to another purpose (`purpose` in the transcript), user (`username`),
-  site (`realm`), or origin in extension mode (`client-binding`).
+  site (`realm`), origin in extension mode (`client-binding`), or replacement record (`action`, D-020): a change or
+  upgrade proof replayed with a substituted `new` key fails.
 - **Mode 3:** the OPAQUE AKE uses fresh ephemeral keys and nonces on both sides, so a replayed message
   produces no valid session key.
 - **Depends on:** a truly atomic `consume` (e.g. `findOneAndDelete`). A read-then-delete store would let two

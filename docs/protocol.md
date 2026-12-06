@@ -103,14 +103,28 @@ The transcript is a Merlin transcript (STROBE-128). Byte-level framing comes fro
 | 8 | `client-binding` | `BINDING` | var | SPEC §13.3; `web-unbound` in plain web | decoded `client_binding` from the request, or `web-unbound` if absent |
 | 9 | `challenge-id` | `challenge_id` | 16 | from the start response | from the request (the challenge consumed under it) |
 | 10 | `nonce` | `nonce` | 32 | from the start response | from the **stored challenge** (never from the request) |
-| 11 | `commitment` | `R` compressed | 32 | `R = r·G` | decoded `commitment` from the request |
+| 11 | `action` | `""` (login) or `NEW_RECORD` (change-password, upgrade) | 0 / 61 | empty, or the `new` payload it is about to send | empty, or `NEW_RECORD` rebuilt from the request's `new` object |
+| 12 | `commitment` | `R` compressed | 32 | `R = r·G` | decoded `commitment` from the request |
 | — | `challenge` (draw) | `c` | — | `challenge_scalar(b"challenge")` | same |
 
 **Frozen Heart rule (SPEC §8.1):** every public value of the statement and every prover message is
 absorbed before `c` is drawn. Adding, removing or reordering a field means a new protocol version
 (CLAUDE.md rule 1).
 
-**Not in the transcript:** `salt`, `kdf`, `expires_at`, `record_version`. None of them is part of the Schnorr
+**`NEW_RECORD` (61 bytes, SPEC §8.1, D-020):**
+
+| Offset | Bytes | Value |
+|---|---|---|
+| 0 | 1 | `0x01` = argon2id |
+| 1 | 16 | `new.salt` |
+| 17 | 4 | `u32_le(new.kdf.m_kib)` |
+| 21 | 4 | `u32_le(new.kdf.t)` |
+| 25 | 4 | `u32_le(new.kdf.p)` |
+| 29 | 32 | `new.public_key` |
+
+A change or upgrade proof therefore authorizes exactly one replacement record. Substituting `new` makes the proof fail.
+
+**Not in the transcript:** the *current* record's `salt`, `kdf`, `expires_at`, `record_version`. None of them is part of the Schnorr
 statement "I know `x` with `X = x·G`". They only steer how the client derives `x`. If the server
 sends the wrong ones, the client derives the wrong key and the proof fails. Downgrade risk from a
 malicious server is discussed in `threat-model.md` (row 5).
@@ -119,7 +133,7 @@ malicious server is discussed in `threat-model.md` (row 5).
 Prover:
 ```
 x, X  = derive(pw, salt, kdf)                       // SPEC §6; wrap mode: input is h (§8)
-t     = transcript fields 0–10
+t     = transcript fields 0–11 (11 = action)
 rng   = t.clone().build_rng()
            .rekey_with_witness_bytes(b"x", x_bytes)
            .finalize(OsRng)                         // hedged nonce
@@ -129,9 +143,8 @@ c     = challenge_scalar(b"challenge")
 s     = r + c·x  (mod ℓ)
 send commitment = R (32 B), response = s (32 B LE); zeroize x, r
 ```
-The SPEC does not say exactly where `t_clone` is taken. Taking it after field 10 is the only reading
-that works, because `R` depends on `r`. The verifier never recomputes `r`, so this only matters for
-deterministic test vectors: **OQ-5**.
+`t_clone` is taken after field 11 (`action`) and before `commitment` (SPEC §8.2). The verifier never
+recomputes `r`, so this only matters for deterministic test vectors.
 
 Verifier (check order is normative; every failure gives the same 401, §10):
 1. Decode `challenge_id` (16 B). **Atomically consume** the challenge (delete-on-read, SPEC §10.7). Fail if it is missing or expired.
@@ -140,7 +153,7 @@ Verifier (check order is normative; every failure gives the same 401, §10):
    `challenge.purpose == endpoint purpose` (**OQ-6**: SPEC stores the purpose but lists only the username check).
 3. Decode `R` strictly (canonical Ristretto); reject the identity.
 4. Decode `s` with `Scalar::from_canonical_bytes`; reject non-canonical.
-5. Recompute `c` with the record's `X`, or `X_dummy` for an unknown user.
+5. Build `action` (empty for login, `NEW_RECORD` from the request's `new` for change/upgrade). Recompute `c` with the record's `X`, or `X_dummy` for an unknown user.
 6. Accept iff `s·G == R + c·X` (vartime multiscalar multiplication is allowed: every input is public).
 
 ---
