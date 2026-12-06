@@ -185,6 +185,7 @@ Bytes are encoded as **base64url without padding** everywhere in JSON and in Mon
 
 ### 7.1 Usernames
 Usernames are normalized with RFC 8265 **UsernameCaseMapped** (case-folded, NFC). If the app uses emails as usernames, lowercase the whole address and trim it; document the choice in DECISIONS.
+Client and server must produce byte-identical `username_norm` (it enters the transcript and the KDF salt), so both call the **same** `unsaid-core` normalization function, selected by the same `username_profile` setting (`"precis"` | `"email"`) on both sides (M9).
 
 ### 7.2 Server secrets (never in the user DB)
 - `server_secret` (32 bytes): fake salts and dummy keys (§10.2).
