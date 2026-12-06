@@ -202,6 +202,13 @@ Decision: Every pre-auth event logs `HMAC-SHA256(server_secret, "unsaid/log-user
 Alternatives: Log `user_id` and a dummy random id for unknown users (distinguishable over time, since real ids repeat); log plaintext usernames (enumeration and PII in logs).
 Consequences: Operators correlating pre-auth events with accounts compute the HMAC themselves. The label is fixed for v1.
 
+## D-030 — R0 rulings on protocol.md OQ-1…OQ-25 (wire details)
+Date: 2026-12-07 · Session: R0f · Status: accepted
+Context: D-019 left 25 open questions in protocol.md for R0. R0 recommended a ruling for each; the owner accepted the recommendations.
+Decision: Written into SPEC as normative text, mainly the new SPEC §8.5 "Encodings and response conventions": RFC 3339 UTC timestamps; base64url cookie value; `challenge_scalar` = wide reduction of 64 challenge bytes; realm from client config only; explicit purpose check; `change/start` takes `{}` and returns the login-start shape; success bodies `200 {"status":"ok"}` and `202 {"status":"check_email"}`; `400 invalid_request` for malformed requests and invalid `new` payloads (validated before consuming a challenge or token; 64 KiB body cap, 256 KiB with a policy proof); `409 conflict` for a lost compare-and-swap; `200 {"status":"second_factor_required"}` without a cookie; `/upgrade` requires the session; upgrade offers carry `mode` and `expires_at`; swaps set `mode = schnorr-v1` and the current `record_version`; pending/locked accounts look normal at start and always fail at finish (a correct proof on a locked account triggers a reset email); reset tokens are consumed only on success, and reset unlocks/activates without logging in; fake salt and dummy key take the normalized username; wrap mode stores the raw 23-byte bcrypt digest input, `bcrypt.variant` and raw salt bytes, and `login/start` returns `bcrypt` for wrap records. OQ-7, OQ-11, OQ-14 and OQ-19 are covered by D-028, D-024, D-026 and D-021. Q6 is resolved.
+Alternatives: Per-OQ alternatives are in docs/reviews/R0.md. Unix-second timestamps were the main rejected option (less readable in logs and demos).
+Consequences: The cards D-019 blocked (S05, S07, S13–S18) may start. protocol.md §11 becomes an index of resolutions.
+
 ---
 
 ## Open questions (resolve in the session named)
@@ -210,4 +217,4 @@ Consequences: Operators correlating pre-auth events with accounts compute the HM
 - Q3 (S19/S20): opaque-ke wrapped in our WASM crate vs using @serenity-kit/opaque on the JS side?
 - Q4 (S26): Is WEBCAT tooling usable for a third-party site yet?
 - Q5 (S28): Noir/Barretenberg versions and in-browser proving time for the policy circuit.
-- Q6 (R0): Resolve protocol.md OQ-1…OQ-25 and threat-model.md §8 findings (D-019).
+- ~~Q6 (R0): Resolve protocol.md OQ-1…OQ-25 and threat-model.md §8 findings (D-019).~~ Resolved in R0f: D-020…D-031.

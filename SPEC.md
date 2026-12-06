@@ -159,7 +159,7 @@ Bytes are encoded as **base64url without padding** everywhere in JSON and in Mon
   "salt": "<16 bytes>",                   // schnorr modes only
   "kdf": { "alg": "argon2id", "m_kib": 19456, "t": 2, "p": 1 },   // schnorr modes only
   "public_key": "<32 bytes compressed Ristretto>",               // schnorr modes only
-  "bcrypt": { "cost": 12, "salt": "<bcrypt salt string>" },      // wrap mode only
+  "bcrypt": { "variant": "2b", "cost": 12, "salt": "<16 bytes>" }, // wrap mode only; salt = raw bcrypt salt bytes (base64url), OQ-24
   "legacy_hash": "<bcrypt modular-crypt string>",                // legacy-bcrypt only; deleted on upgrade
   "opaque_record": "<bytes>",             // opaque mode only (opaque-ke ServerRegistration)
   "email": "<required: verification, reset, unlock (D-025)>",   // normalized: trimmed, lowercased
@@ -199,6 +199,9 @@ t.append_message(b"commitment",     R_bytes)
 c = t.challenge_scalar(b"challenge")
 ```
 
+- `challenge_scalar(label)` = `Scalar::from_bytes_mod_order_wide(t.challenge_bytes(label, 64 bytes))` (OQ-3, D-030).
+- `REALM` comes from the **client's own configuration** (`createUnsaidClient({ realm })`), never from a server response (OQ-4).
+
 `ACTION` binds the proof to what it authorizes (D-020):
 - `purpose = login` → `ACTION = b""` (empty; Merlin still frames label and length).
 - `purpose = change-password | upgrade` → `ACTION = NEW_RECORD`, the fixed binary encoding of the `new` payload:
@@ -231,7 +234,8 @@ The hedged nonce mixes the secret, the transcript, and fresh randomness, so a br
 
 ```
 load challenge by challenge_id with ATOMIC consume (delete-on-read); fail if missing/expired
-check challenge.username == request username
+check challenge.username == request username (change/upgrade: == the session's username)
+check challenge.purpose == the endpoint's purpose (OQ-6)
 check client_binding is in the accepted set (§13.3); absent = b"web-unbound"
 decode R strictly (canonical Ristretto); reject identity
 decode s with Scalar::from_canonical_bytes; reject non-canonical
@@ -248,10 +252,32 @@ Any failure → the same generic error (§10.1).
 | Step | Request | Response |
 |---|---|---|
 | Register | `POST /register` `{username, email, salt, kdf, public_key, policy_proof?}` | `202 {"status":"check_email"}` always (§10.3) |
-| Login start | `POST /login/start` `{username}` | `200 {challenge_id, nonce, salt, kdf, mode, expires_at}` |
-| Login finish | `POST /login/finish` `{challenge_id, username, commitment, response, client_binding?}` | `200` + session cookie, or `401 {"error":"invalid_credentials"}` |
+| Login start | `POST /login/start` `{username}` | `200 {challenge_id, nonce, salt, kdf, mode, expires_at, bcrypt?}` (`bcrypt: {cost, salt}` only for wrap records, OQ-15) |
+| Login finish | `POST /login/finish` `{challenge_id, username, commitment, response, client_binding?}` | `200 {"status":"ok", upgrade?}` + session cookie, or `401 {"error":"invalid_credentials"}` |
+| Verify email | `POST /verify` `{token}` | `200 {"status":"ok"}` (§9.1) |
+| Change start | `POST /password/change/start` `{}` | same shape as login start (§9.3) |
+| Change | `POST /password/change` | `200 {"status":"ok"}` (§9.3) |
+| Reset request | `POST /password/reset/request` `{email}` | `202 {"status":"check_email"}` always |
+| Reset complete | `POST /password/reset/complete` `{token, new}` | `200 {"status":"ok"}` (§9.4) |
+| Upgrade | `POST /upgrade` | `200 {"status":"ok"}` (§9.5) |
+| Legacy login | `POST /legacy/login` `{username, password}` | `200 {"status":"ok", upgrade}` + session cookie (§9.6) |
 
 Challenge: `challenge_id` 16 random bytes, `nonce` 32 random bytes, TTL **60 s**, single use, stored with the username and purpose.
+
+### 8.5 Encodings and response conventions (D-030)
+- **Timestamps** (`expires_at`, `created_at`, `updated_at`): RFC 3339 UTC strings with `Z` and second precision, e.g. `"2026-12-07T12:01:00Z"`. `expires_at` is informational; the server's clock decides (OQ-2).
+- **Session cookie value:** the 32-byte token as base64url without padding (43 chars) (OQ-1).
+- **Status codes:**
+  - `200 {"status":"ok"}` — success of login (plus `upgrade` when due), verify, change, reset complete, upgrade (OQ-9).
+  - `202 {"status":"check_email"}` — register and reset request, always (OQ-9).
+  - `200 {"status":"second_factor_required"}` and **no** session cookie — primary auth succeeded but the hook asked for a second factor; the second-factor ticket is specified when the hook is built (OQ-18).
+  - `400 {"error":"invalid_request"}` — the request itself is malformed: unparseable JSON, wrong `Content-Type`, body over 64 KiB (256 KiB when it carries `policy_proof`), missing/extra fields, wrong types, an invalid `new` payload (bad encoding, identity `X`, `kdf` outside the window, bad or missing required policy proof), a username or email that fails normalization. It depends only on the request, so it reveals nothing about accounts. The reason is logged, never echoed (OQ-12, OQ-13).
+    Exception: on proof endpoints, a well-formed body whose *proof fields* (`challenge_id`, `commitment`, `response`, `client_binding`) are bad is the uniform 401 (§10.1).
+  - `401 {"error":"invalid_credentials"}` — every authentication failure (§10.1).
+  - `403 {"error":"forbidden_origin"}` — CSRF Origin check (§10.5).
+  - `409 {"error":"conflict"}` — the record changed between verification and swap (compare-and-swap lost). The challenge or token is consumed; the client restarts the flow (OQ-20).
+  - `429 {"error":"rate_limited"}` + `Retry-After` — §10.4.
+- **Order on endpoints that carry `new`** (change, reset complete, upgrade): validate `new` **first**; if it is invalid answer `400` without consuming the challenge or token, so a client bug does not burn a reset link (OQ-12, OQ-21).
 
 ---
 
@@ -276,19 +302,26 @@ Dev/demo uses a local mail catcher (Mailpit) or console output.
 
 ### 9.3 Password change
 Authenticated session required. One request:
-`POST /password/change {challenge_id, commitment, response, new: {salt, kdf, public_key, policy_proof?}}`
-- Proof uses `purpose = change-password` with a fresh challenge from `POST /password/change/start`.
-- Server verifies the proof against the current record and swaps the record in a single atomic update (compare-and-swap on `updated_at`).
+`POST /password/change {challenge_id, commitment, response, client_binding?, new: {salt, kdf, public_key, policy_proof?}}`
+- Proof uses `purpose = change-password` with a fresh challenge from `POST /password/change/start`. That request has an empty body `{}` (session required); its response has the login-start shape `{challenge_id, nonce, salt, kdf, mode, expires_at, bcrypt?}` for the session's user (OQ-8).
+- `client_binding` follows §13.3, as for login (OQ-19).
+- Server verifies the proof against the current record and swaps the record in a single atomic update (compare-and-swap on `updated_at`). A lost compare-and-swap is `409 conflict` (§8.5, OQ-20).
+- The swap sets `salt`, `kdf`, `public_key`, `mode = "schnorr-v1"` and `record_version` = current (a wrap record becomes `schnorr-v1`).
 - All other sessions are revoked.
 
 ### 9.4 Password reset
 1. `POST /password/reset/request {email}` → always `202`.
 2. Server creates a 32-byte random token, stores **SHA-256(token)**, TTL 15 min, single use, emails the link. The token goes in the URL fragment and is posted by the landing page, as for verification (§9.1).
-3. `POST /password/reset/complete {token, new: {...registration payload}}` → atomically consumes the token, replaces the record, revokes all sessions.
+3. `POST /password/reset/complete {token, new: {...registration payload}}` → validates `new` (invalid → `400`, token **not** consumed), then atomically consumes the token, replaces the record, revokes all sessions.
+   - Token malformed, unknown, used or expired → `401 invalid_credentials` (OQ-21).
+   - Reset is the "email flow" that unlocks accounts (§10.4): it sets `status = active` (clearing `locked` and `pending_verification`, §9.1), resets the failure counter, sets `mode = "schnorr-v1"`, deletes any `legacy_hash`/`bcrypt` fields, and does **not** log the user in (OQ-22).
+   - For a `pending_verification` or `locked` account a reset request sends a token as for an active one (OQ-16).
 
 ### 9.5 Upgrade (crypto agility)
-If a record's `record_version`, `mode` or `kdf` is older than the server's current default, the `login/finish` success response includes `{"upgrade": {"kdf": ..., "challenge_id": ..., "nonce": ...}}`. The client, still holding the password in memory, derives the new key and posts
-`POST /upgrade {challenge_id, commitment, response, new: {...}}` with `purpose = upgrade`, proving the *old* key. The server swaps the record atomically. The client then wipes the password.
+If a record's `record_version`, `mode` or `kdf` is older than the server's current default, the `login/finish` success response includes `{"upgrade": {"kdf": ..., "mode": "schnorr-v1", "challenge_id": ..., "nonce": ..., "expires_at": ...}}` (OQ-17). The client, still holding the password in memory, derives the new key and posts
+`POST /upgrade {challenge_id, commitment, response, client_binding?, new: {...}}` with `purpose = upgrade`, proving the *old* key (`client_binding` per §13.3, OQ-19). The server swaps the record atomically (compare-and-swap; lost → `409`). The swap sets `salt`, `kdf`, `public_key`, `mode = "schnorr-v1"` and `record_version` = current (OQ-17). The client then wipes the password.
+- `/upgrade` **requires the session** created by the login that offered it, in addition to the proof or token (OQ-10).
+- If the upgrade fails or times out, the record stays as it is and the offer comes again at the next login.
 
 A `legacy-bcrypt` record has no Schnorr key to prove, so its upgrade is authorized by an **upgrade token** instead (§9.6, D-024):
 `POST /upgrade {upgrade_token, new: {...}}`. The server accepts **either** a proof (challenge fields) **or** an `upgrade_token`, never both, never neither.
@@ -308,6 +341,7 @@ x = wide_reduce(Argon2id(h_bytes, salt_in(realm, username, salt), kdf_v1)) ; X =
 store mode = schnorr-bcrypt-wrap-v1, bcrypt {cost, salt}, salt, kdf, public_key
 DELETE h  (h is now login-equivalent — must not survive)
 ```
+`h_bytes` is the **raw 23-byte bcrypt digest** (the last 31 characters of the modular-crypt string, decoded from bcrypt's base64 alphabet), not the 60-character string, so `$2a$`/`$2b$`/`$2y$` prefixes cannot cause mismatches. The tool records the prefix as `bcrypt.variant` and the 16 raw salt bytes as `bcrypt.salt` (OQ-24).
 At login the client computes `h = bcrypt(raw_password_bytes, cost, bcrypt_salt)` in WASM, then continues as §8.2 with `h` as the KDF input. Notes: no OpaqueString normalization (legacy bytes); bcrypt's 72-byte truncation is inherited; records move to `schnorr-v1` via the upgrade flow on the next login.
 
 ---
@@ -319,11 +353,13 @@ Every authentication failure (unknown user, wrong proof, expired/missing challen
 
 ### 10.2 Unknown users
 `login/start` for an unknown username returns a normal-looking response:
-- `salt = HMAC-SHA256(server_secret, "unsaid/fake-salt/" || username)[0..16]` (stable per username),
+- `salt = HMAC-SHA256(server_secret, "unsaid/fake-salt/" || username_norm)[0..16]` (stable per username; `username_norm` = UTF-8 of the §7.1-normalized username everywhere in this section, OQ-23),
 - `kdf = current default`, `mode = "schnorr-v1"`,
 - a real stored challenge.
-`login/finish` then verifies against a dummy key `X_dummy = RistrettoPoint::from_uniform_bytes(HMAC-SHA512(server_secret, "unsaid/fake-key/" || username))` (RFC 9496 one-way map; nobody, including holders of `server_secret`, knows its discrete log) so the work done matches a real verification.
+`login/finish` then verifies against a dummy key `X_dummy = RistrettoPoint::from_uniform_bytes(HMAC-SHA512(server_secret, "unsaid/fake-key/" || username_norm))` (RFC 9496 one-way map; nobody, including holders of `server_secret`, knows its discrete log) so the work done matches a real verification.
 The unknown-user path **always fails**, whatever the equation says: the result is `equation_ok & is_real_record`, combined with `subtle` and with no early return (D-023). Response timing for real and unknown users must be within noise (smoke test in S07).
+
+**Pending and locked accounts (OQ-16):** `login/start` answers exactly as for an active account (real salt, kdf, mode, a stored challenge). `login/finish` always fails with the uniform 401 and counts the failure. If the proof for a `locked` account is *correct*, the server additionally emails an unlock (reset) link to the account's address (capped like other mail, §10.4); nothing on the wire differs.
 
 ### 10.3 Registration
 Identical responses for free and taken usernames (§9.1).
