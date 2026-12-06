@@ -66,7 +66,7 @@ Next: <next card id>
 
 | ID | Title | Phase | Status |
 |---|---|---|---|
-| S00 | Repo scaffold + CI | 0 | ⬜ |
+| S00 | Repo scaffold + CI | 0 | ✅ |
 | S01 | Protocol doc + threat model | 0 | ⬜ |
 | R0 | Spec review | 0 | ⬜ |
 | S02 | Core types + strict encoding | 1 | ⬜ |

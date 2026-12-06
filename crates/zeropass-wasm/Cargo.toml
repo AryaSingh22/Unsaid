@@ -1,0 +1,13 @@
+[package]
+name = "zeropass-wasm"
+description = "ZeroPass wasm-bindgen bindings (targets: web, nodejs)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]

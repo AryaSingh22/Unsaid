@@ -111,6 +111,13 @@ Date: 2026-12-06 · Session: planning · Status: accepted
 Context: A quantum attacker could recover `x` from stored `X`; no efficient PQ OPRF exists yet; hybrid PQ aPAKE drafts (draft-vos-cfrg-pqpake) are still evolving.
 Decision: No PQ mode in v1. Record versions + upgrade flow make a later hybrid mode possible. `docs/pq-roadmap.md` in S33.
 
+## D-017 — Toolchain pins and scaffold lint baseline
+Date: 2026-12-07 · Session: S00 · Status: accepted
+Context: S00 needs reproducible local/CI toolchains and a baseline for the "doc comments on every public item" convention.
+Decision: Rust pinned to `1.99.0` (edition 2024, resolver 3) via `rust-toolchain.toml`, with rustfmt, clippy and the `wasm32-unknown-unknown` target. pnpm pinned to `10.32.0` via `packageManager` (corepack). TypeScript 7 and vitest 5 as per-package dev deps; strict base config adds `noUncheckedIndexedAccess` and `exactOptionalPropertyTypes`. `core`, `server` and `opaque` crates carry `#![forbid(unsafe_code)]`; all crates carry `#![deny(missing_docs)]`. `zeropass-wasm` does not forbid unsafe, because wasm-bindgen's generated code needs it. CI additionally runs `pnpm -r typecheck` and `pnpm audit` (SPEC §16 asks for an npm audit). `Cargo.lock` and `pnpm-lock.yaml` are committed, and CI uses `--locked` / `--frozen-lockfile`.
+Alternatives: Floating `stable` channel (builds would not be reproducible, which S25 needs); npm workspaces (the plan already names pnpm).
+Consequences: Toolchain bumps are explicit commits. No dependency crates were added in S00.
+
 ---
 
 ## Open questions (resolve in the session named)

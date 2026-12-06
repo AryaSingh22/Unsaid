@@ -1,0 +1,10 @@
+[package]
+name = "zeropass-server"
+description = "ZeroPass server state machine and storage/rate-limit/clock traits."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]

@@ -1,0 +1,10 @@
+[package]
+name = "zeropass-core"
+description = "ZeroPass core: types, strict encoding, normalization, KDF, transcript, Schnorr prove/verify."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]

@@ -1,0 +1,16 @@
+{
+  "name": "@zeropass/server",
+  "version": "0.0.0",
+  "private": true,
+  "description": "ZeroPass Express router and Mongo adapters.",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "test": "vitest run --passWithNoTests",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

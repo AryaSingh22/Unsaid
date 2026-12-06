@@ -1,0 +1,35 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# wasm-pack output
+crates/zeropass-wasm/pkg/
+
+# cargo-fuzz
+fuzz/target/
+fuzz/artifacts/
+fuzz/coverage/
+
+# Node / TS
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+.vite/
+playwright-report/
+test-results/
+
+# Noir
+circuits/**/target/
+
+# Secrets and local config
+.env
+.env.*
+!.env.example
+.claude/settings.local.json
+
+# Logs / OS / editors
+*.log
+.DS_Store
+Thumbs.db
+.idea/
