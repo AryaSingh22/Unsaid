@@ -108,7 +108,8 @@ The table is copied verbatim from SPEC §2.2. The reasoning for each row follows
 
 | Attacker | Mode 1/2 (Schnorr) | Mode 3 (OPAQUE) |
 |---|---|---|
-| Passive network / TLS-terminating proxy / server logs | ✅ password never sent | ✅ |
+| Passive network / TLS-terminating proxy / server logs: **password disclosure** | ✅ password never sent | ✅ |
+| Same attacker: **offline guessing from captured logins** | ⚠️ every captured login is a guessing oracle, as good as a DB record | ✅ not possible without `ServerSetup` |
 | Replay of a captured login | ✅ single-use challenge | ✅ |
 | DB breach only (no server secrets) | ⚠️ offline guessing possible (like a strong hash) | ✅ offline guessing impossible without `ServerSetup` |
 | DB **and** server secrets breached | ⚠️ offline guessing | ⚠️ offline guessing (no precomputation) |
@@ -120,21 +121,24 @@ The table is copied verbatim from SPEC §2.2. The reasoning for each row follows
 | Online guessing | ✅ rate limiting §10.4 | ✅ |
 | Quantum attacker with a stored DB | ❌ recovers `x` directly from `X` | ❌ (see §18) |
 
-### Row 1: passive network / TLS-terminating proxy / server logs (A1)
+### Row 1: passive network / TLS-terminating proxy / server logs, password disclosure (A1)
 - **What A1 sees (Schnorr):** `username`, `salt`, `kdf`, `mode`, `challenge_id`, `nonce`, `R`, `s`, and the
   session cookie that comes back.
 - **Why ✅:** the password and `x` never cross the wire. A log line or a proxy capture holds nothing that
   can be replayed as a password at this site or at any other site where the user reused it. This is the main
   improvement over sending passwords over TLS, where every proxy and log sees the plaintext.
-- **Residual risk (Schnorr), stated plainly:** a captured transcript is enough to **test password guesses
-  offline**. For a candidate password, A1 derives `x'` with the captured `salt`/`kdf`, computes `X' = x'·G`,
-  and checks `s·G == R + c'·X'`. Each guess costs one Argon2id evaluation. So one captured login of a user
-  is worth as much to A1 as that user's DB record (row 3). The ✅ means "password not disclosed", not
-  "nothing to attack". (Raised for R0, §8.)
-- **Mode 3:** OPAQUE messages are blinded OPRF exchanges plus an AKE. Without the server's OPRF key, a
-  transcript cannot test guesses, so A1 gets neither the password nor an offline oracle.
+- **Mode 3:** OPAQUE messages are blinded OPRF exchanges plus an AKE; the password never appears.
 - **Also:** the session cookie *is* visible to A1 and is a bearer token (§6). Unsaid protects the password,
   not the session.
+
+### Row 1b: same attacker, offline guessing from captured logins (A1)
+- **Why ⚠️ (Schnorr):** a captured transcript is enough to **test password guesses offline**. For a candidate
+  password, A1 derives `x'` with the captured `salt`/`kdf` (and the realm and username, SPEC §6), computes
+  `X' = x'·G`, and checks `s·G == R + c'·X'`. Each guess costs one Argon2id evaluation at the record's parameters
+  (at least `kdf_floor`). So one captured login of a user is worth as much to A1 as that user's DB record
+  (row 3). A TLS-terminating proxy collects that for every user who logs in, without touching the DB.
+- **Why ✅ (Mode 3):** without the server's OPRF key a transcript cannot test guesses, so A1 gets no offline oracle.
+- Row added in R0f (D-031); before that, row 1's ✅ hid this.
 
 ### Row 2: replay of a captured login (A2)
 - **Why ✅ (Schnorr):** every proof is bound to a 16-byte `challenge_id` and a 32-byte `nonce`, both in the
@@ -291,8 +295,7 @@ Points this document found while explaining the table. They are not resolved her
 SPEC changes.
 
 1. **Row 1 overstates Mode 1/2.** A captured `login/start` + `login/finish` pair is an offline guessing
-   oracle at Argon2id cost, the same as a DB record. "✅ password never sent" is true, but the table should
-   probably add a ⚠️ for offline guessing from transcripts, which OPAQUE does not have.
+   oracle at Argon2id cost, the same as a DB record. *Resolved in R0f: SPEC §2.2 row 1b (D-031).*
 2. **Row 5 depends on a client-side KDF floor.** Without one, a malicious server can serve weak `kdf`
    parameters and get a proof that is cheap to crack. *Resolved in R0f: SPEC §6 window + salt binding (D-022).*
 3. **Wrap mode leaks that an account exists** through `mode` in `login/start` (protocol.md OQ-25), and the

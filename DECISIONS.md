@@ -209,6 +209,13 @@ Decision: Written into SPEC as normative text, mainly the new SPEC §8.5 "Encodi
 Alternatives: Per-OQ alternatives are in docs/reviews/R0.md. Unix-second timestamps were the main rejected option (less readable in logs and demos).
 Consequences: The cards D-019 blocked (S05, S07, S13–S18) may start. protocol.md §11 becomes an index of resolutions.
 
+## D-031 — R0 documentation-honesty pass on SPEC §2 and the docs
+Date: 2026-12-07 · Session: R0f · Status: accepted
+Context: R0 found that SPEC §2 understated or omitted several limitations (I1, I3, I4, I8, I9) and listed minor inconsistencies (M1–M16). Goal 6 (§1.1) requires every limit to be documented honestly.
+Decision: (1) SPEC §2.2 row 1 is split: password disclosure (✅/✅) and offline guessing from captured logins (⚠️ Mode 1/2, ✅ Mode 3) (I1). (2) New SPEC §2.4 "Known limitations", which S33's `docs/security.md` must reproduce alongside the §2.3 statements (I9); it lists the transcript oracle, the remaining enumeration channels (I3, I4), the wrap-mode hash-copy caveat (I8), the lazy path's one-time password transmission (an explicit exception to Goal 1), the policy-proof limit, lockout DoS and bearer sessions. (3) Registration and reset do equal work on every path, mail is sent asynchronously, and the S07 timing test covers E1/E7 (I4). (4) Wrap records expire after a configurable period and instant wrapping is recommended only when no old hash copies can exist (I8). (5) Text-level minor fixes from R0 (M1–M3, M5–M15) are applied in SPEC and the docs; M16 (Mermaid render) is a check, not a decision.
+Alternatives: Keep limitations only in threat-model.md (not where users read them; SPEC §2 is the source S33 copies).
+Consequences: S33 copies §2.3 and §2.4 verbatim into `docs/security.md`. Several hardening items become explicit requirements for S07, S13, S15, S16 and S18.
+
 ---
 
 ## Open questions (resolve in the session named)

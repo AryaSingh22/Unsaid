@@ -44,7 +44,8 @@ Password; derived private key `x`; stored records; session tokens; server secret
 
 | Attacker | Mode 1/2 (Schnorr) | Mode 3 (OPAQUE) |
 |---|---|---|
-| Passive network / TLS-terminating proxy / server logs | ✅ password never sent | ✅ |
+| Passive network / TLS-terminating proxy / server logs: **password disclosure** | ✅ password never sent | ✅ |
+| Same attacker: **offline guessing from captured logins** | ⚠️ every captured login is a guessing oracle, as good as a DB record | ✅ not possible without `ServerSetup` |
 | Replay of a captured login | ✅ single-use challenge | ✅ |
 | DB breach only (no server secrets) | ⚠️ offline guessing possible (like a strong hash) | ✅ offline guessing impossible without `ServerSetup` |
 | DB **and** server secrets breached | ⚠️ offline guessing | ⚠️ offline guessing (no precomputation) |
