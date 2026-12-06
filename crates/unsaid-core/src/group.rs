@@ -117,6 +117,18 @@ public_point!(
     Commitment
 );
 
+impl Commitment {
+    /// `R = r·G` for the prover's nonce. The caller guarantees `r ≠ 0`, so `R` is never the
+    /// identity in the prime-order group (the same argument as [`SecretKey::public_key`]).
+    pub(crate) fn from_nonzero_nonce(r: &Scalar) -> Self {
+        let point = RISTRETTO_BASEPOINT_POINT * r;
+        Self {
+            point,
+            bytes: point.compress().to_bytes(),
+        }
+    }
+}
+
 /// The prover's response `s = r + c·x` (SPEC §8.2), a canonical scalar.
 ///
 /// `s` is sent on the wire, but CLAUDE.md rule 3 forbids printing it, so `Debug` is redacted and
@@ -210,6 +222,11 @@ impl SecretKey {
             return Err(Error::ZeroScalar);
         }
         Ok(Self(x))
+    }
+
+    /// `x` itself, for the prover only (SPEC §8.2; D-033 foresaw this crate-internal access).
+    pub(crate) const fn as_scalar(&self) -> &Scalar {
+        &self.0
     }
 
     /// `X = x·G`. Never the identity: `x ≠ 0` in a prime-order group.

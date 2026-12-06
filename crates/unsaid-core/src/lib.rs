@@ -9,6 +9,10 @@
 //!
 //! S04 adds Argon2id key derivation (SPEC §6): [`derive_keypair`] turns a normalized password,
 //! the realm, the normalized username, the record salt and checked [`KdfParams`] into `(x, X)`.
+//!
+//! S05 adds the frozen v1 transcript (SPEC §8.1) and Schnorr proofs (SPEC §8.2, §8.3):
+//! [`ProofContext`] holds the public statement, [`prove`] uses a hedged nonce, and [`verify`]
+//! checks `s·G == R + c·X`.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 // Rule 5 (CLAUDE.md): no panics on untrusted input. Tests may unwrap.
@@ -29,8 +33,10 @@ mod group;
 mod kdf;
 mod kdf_params;
 mod normalize;
+mod schnorr;
 mod session;
 mod time;
+mod transcript;
 
 pub use error::Error;
 pub use fixed::{ChallengeId, Nonce, Salt};
@@ -40,5 +46,7 @@ pub use kdf_params::{KdfAlgorithm, KdfParams, KdfWindow, kdf_v1};
 pub use normalize::{
     MAX_INPUT_LEN, MAX_NORMALIZED_LEN, NormalizedPassword, normalize_password, normalize_username,
 };
+pub use schnorr::{Proof, prove, verify};
 pub use session::SessionToken;
 pub use time::Timestamp;
+pub use transcript::{Mode, NEW_RECORD_LEN, NewRecord, ProofContext, Purpose, WEB_UNBOUND};

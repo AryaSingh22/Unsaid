@@ -8,8 +8,13 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-# SPEC §4 primitives. Default features include `zeroize` (Scalar: Zeroize).
-curve25519-dalek = "4.1"
+# SPEC §4 primitives. Default features include `zeroize` (Scalar: Zeroize); `rand_core` adds
+# `Scalar::random` for the hedged nonce (SPEC §8.2).
+curve25519-dalek = { version = "4.1", features = ["rand_core"] }
+# Fiat–Shamir transcript, STROBE-128 (SPEC §4, §8.1; D-003). merlin 3 uses rand_core 0.6.
+merlin = "3.0"
+# `OsRng` for the hedged nonce (SPEC §4 "Randomness", §8.2). Same major as merlin/dalek.
+rand_core = { version = "0.6", features = ["getrandom"] }
 subtle = "2.6"
 zeroize = "1.8"
 # Argon2id, RFC 9106 (SPEC §4). `zeroize` wipes the Argon2 memory blocks after use (D-035).
@@ -21,6 +26,11 @@ thiserror = "2"
 # RFC 8265 profiles (D-034). Exact pins: client and server must share Unicode tables.
 precis-profiles = "=0.2.0"
 precis-core = "=0.2.0"
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+# Browser randomness: `crypto.getRandomValues` (SPEC §4 "Randomness"). Only selects the backend of
+# the getrandom 0.2 that rand_core 0.6 already pulls in.
+getrandom = { version = "0.2", features = ["js"] }
 
 [dev-dependencies]
 serde_json = "1"
