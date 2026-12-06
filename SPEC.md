@@ -375,6 +375,7 @@ Every authentication failure (unknown user, wrong proof, expired/missing challen
 - `kdf = current default`, `mode = "schnorr-v1"`,
 - a real stored challenge.
 `login/finish` then verifies against a dummy key `X_dummy = RistrettoPoint::from_uniform_bytes(HMAC-SHA512(server_secret, "unsaid/fake-key/" || username_norm))` (RFC 9496 one-way map; nobody, including holders of `server_secret`, knows its discrete log) so the work done matches a real verification.
+**Equal work (M4):** every `login/start` computes the fake salt, and every `login/finish` computes `X_dummy` *and* decodes the stored `X` when a record exists; the key used is chosen with `subtle::ConditionallySelectable`, so known and unknown users run the same operations.
 The unknown-user path **always fails**, whatever the equation says: the result is `equation_ok & is_real_record`, combined with `subtle` and with no early return (D-023). Response timing for real and unknown users must be within noise (smoke test in S07).
 
 **What the fake template cannot hide (I3, accepted and listed in §2.4).** The fake response is a fixed template, so a real record that differs from it is recognizable from `login/start` alone:
