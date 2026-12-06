@@ -216,6 +216,20 @@ Decision: (1) SPEC §2.2 row 1 is split: password disclosure (✅/✅) and offli
 Alternatives: Keep limitations only in threat-model.md (not where users read them; SPEC §2 is the source S33 copies).
 Consequences: S33 copies §2.3 and §2.4 verbatim into `docs/security.md`. Several hardening items become explicit requirements for S07, S13, S15, S16 and S18.
 
+## D-032 — Non-cryptographic dependencies of `unsaid-core`
+Date: 2026-12-07 · Session: S02 · Status: accepted
+Context: S02 needs base64url, serde and an error derive. CLAUDE.md rule 2 asks for a record of every new crate. The crypto crates (`curve25519-dalek` 4.1, `subtle` 2.6, `zeroize` 1.8) are already pinned by SPEC §4.
+Decision: Add `base64` 0.22 (its `URL_SAFE_NO_PAD` engine is strict: it rejects padding, non-alphabet bytes and non-zero trailing bits), `serde` 1 with `derive`, `thiserror` 2, and `serde_json` 1 as a dev-dependency only. No new primitives. `unsaid-core` builds for `wasm32-unknown-unknown`.
+Alternatives: A hand-written base64url codec (more code to get right, no gain); `data-encoding` (equivalent, less common).
+Consequences: Later crates reuse `unsaid_core::encoding`. They do not call `base64` directly, so there is one strict decoder.
+
+## D-033 — S02 type design: where §8.5 types live, how the KDF window is enforced, strictness details
+Date: 2026-12-07 · Session: S02 · Status: accepted
+Context: The S02 card lists the wire newtypes. The session prompt also asked the types to cover SPEC §8.5 (encodings) and the §6 parameter window (D-022). Several details were left open.
+Decision: (1) `Timestamp` (strict RFC 3339 `YYYY-MM-DDTHH:MM:SSZ`: uppercase `T`/`Z`, no fractions or offsets, no leap second, years 1970–9999) and `SessionToken` (32 bytes, 43-character cookie value, zeroized, redacted `Debug`, constant-time equality, no serde) live in `unsaid-core`, so client, server and WASM share one codec. (2) `KdfWindow` has a built-in floor (`KdfWindow::FLOOR` = `kdf_v1`) and a configurable ceiling (`with_ceiling`, which refuses a ceiling below the floor; default 262144/10/4). Deserializing `KdfParams` checks only the shape (a JSON object; unknown, missing or duplicate fields are errors; the integers must be `u32`; `alg` must be `"argon2id"`). Every receiver must then call `KdfWindow::check`. (3) `Response` (`s`) is public on the wire, but CLAUDE.md rule 3 lists it, so it is zeroized on drop, has a redacted `Debug`, and is compared only with `ct_eq`. `SecretKey` has no serde, no `Clone` and no byte accessor. (4) Fixed-size decoders check the string length before decoding and decode without allocating. Secrets decode in place. (5) `Error` variants carry no data. The crate denies `unwrap`/`expect`/`panic`/indexing outside tests.
+Alternatives: Put `Timestamp`/`SessionToken` in `unsaid-server` (the WASM client would then need its own timestamp parser for `expires_at`); check the window during deserialization (the ceiling is per-deployment config, which serde cannot see); a typestate "checked params" type (left to S04 if the KDF API wants it); unix-second timestamps (rejected in D-030).
+Consequences: S04 must call `KdfWindow::check` before running Argon2id and will add the `kdf_out → SecretKey` step. S05 will need crate-internal access to `SecretKey`'s scalar. Wrap mode's `4 ≤ bcrypt.cost ≤ 16` check (§6) is not in S02; it belongs with the wrap record types (S18).
+
 ---
 
 ## Open questions (resolve in the session named)
