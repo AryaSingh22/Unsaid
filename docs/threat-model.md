@@ -255,7 +255,7 @@ The table is copied verbatim from SPEC §2.2. The reasoning for each row follows
 ## 5. Explicit statements (SPEC §2.3)
 
 These three statements are part of the threat model. SPEC §2.3 also requires them verbatim in
-`docs/security.md` (S33):
+`docs/security.md` (S33), together with the known-limitations list of SPEC §2.4:
 
 > "In a plain web deployment, the server delivers the code that does the hashing. Unsaid then protects against passive leaks and honest-but-breached servers, not against a server that actively serves malicious code."
 
@@ -305,4 +305,5 @@ SPEC changes.
    accepted leak in SPEC §2.4 and §10.2; `bcrypt` field added (D-030).*
 4. **`server_secret` breach enables enumeration** (row 4). This is worth stating in `docs/security.md`.
    *Resolved in R0f: listed in SPEC §2.4.*
-5. The full list of protocol-level gaps is in [protocol.md §11](protocol.md#11-open-questions).
+5. The full list of protocol-level gaps is in [protocol.md §11](protocol.md#11-resolved-questions); all were resolved
+   in R0f (D-030). User-facing limitations are collected in SPEC §2.4 (D-031).

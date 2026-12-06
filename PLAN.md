@@ -451,7 +451,7 @@ Next: <next card id>
 ### S33 — Security docs + PQ roadmap + README
 - **Spec:** §2.3, §18, §19
 - **Read:** docs/*, reviews/*
-- **Do:** `docs/security.md` (protects / doesn't protect, deployment checklist, secret rotation), `docs/pq-roadmap.md`, README leading with what's new (attack lab, migration, ZK blocklist proof, code integrity), NIST compliance table.
+- **Do:** `docs/security.md` (protects / doesn't protect, with SPEC §2.3 statements and the §2.4 known-limitations list reproduced verbatim; deployment checklist, secret rotation), `docs/pq-roadmap.md`, README leading with what's new (attack lab, migration, ZK blocklist proof, code integrity), NIST compliance table.
 - **Done when:** every statement in SPEC §2.3 appears verbatim or stronger; README quick start works from a clean clone.
 
 ### S34 — Passport strategy + React hook

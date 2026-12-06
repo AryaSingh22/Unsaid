@@ -20,7 +20,7 @@ password with a zero-knowledge proof instead of sending it. It ships with:
 - an **attack lab** demo app that shows what each mode does and does not protect against.
 
 ### 1.1 Goals
-1. Password never transmitted to the server during registration or login (given honest client code — see §2).
+1. Password never transmitted to the server during registration or login (given honest client code — see §2). Sole exception: the one-time legacy login of the lazy bcrypt migration (§9.6, §2.4).
 2. Replayed or forged login messages are rejected.
 3. Correct, auditable cryptography: strong Fiat–Shamir, strict decoding, test vectors, formal model.
 4. Breach resistance against offline guessing via OPAQUE mode (server OPRF key stored apart from the user DB).
@@ -57,10 +57,22 @@ Password; derived private key `x`; stored records; session tokens; server secret
 | Online guessing | ✅ rate limiting §10.4 | ✅ |
 | Quantum attacker with a stored DB | ❌ recovers `x` directly from `X` | ❌ (see §18) |
 
-### 2.3 Explicit statements that must appear in `docs/security.md`
+### 2.3 Explicit statements that must appear in `docs/security.md` (verbatim)
 - "In a plain web deployment, the server delivers the code that does the hashing. Unsaid then protects against passive leaks and honest-but-breached servers, not against a server that actively serves malicious code."
 - "If you type your password into a fake site, that site has your password. Use a password manager (autofill is domain-bound) and a second factor."
 - "Mode 1/2 breach resistance is comparable to a well-parameterised Argon2id hash. Use Mode 3 for breach resistance."
+
+### 2.4 Known limitations (must also appear in `docs/security.md`, D-031)
+Plain-language list; S33 reproduces it for users and operators.
+- **Captured logins can be cracked offline (Modes 1/2).** Anyone who records a login (a TLS-terminating proxy, a log of request bodies) can test password guesses against it at the cost of one Argon2id per guess, exactly as with a stolen database record. Mode 3 does not have this problem.
+- **The client must enforce KDF limits.** Protection against a malicious server serving weak parameters rests on the client's `kdf_floor`/`kdf_ceiling` checks and the realm/username-bound salt (§6). A modified client loses this.
+- **Some account existence still leaks** (§10.2, §10.3): non-default `kdf` or `mode` (wrap, legacy, OPAQUE in mixed deployments) at `login/start`; salts that change after a password change; usernames through the registrant's own mailbox unless usernames are emails; and everything, if `server_secret` leaks.
+- **Wrap mode makes old bcrypt hashes login-equivalent** (§9.6). Any surviving copy of a wrapped account's old hash logs in directly. Use the lazy path unless old copies can be ruled out.
+- **The lazy bcrypt migration sends the password once** (§9.6), over TLS, on each account's first login after import.
+- **Policy proofs do not prove that the policy-compliant password is the one behind `X`** (§12.4). A modified client can lie.
+- **Lockout can be abused**: anyone who knows a username can, over about nine hours of backoff, lock the account; the owner unlocks it by password reset (§10.4).
+- **Sessions are bearer tokens**: whoever steals the session cookie is logged in until it expires or is revoked. Unsaid protects the password, not the session.
+- **Plain-web code delivery and phishing** (§2.3) and **quantum attackers** (§18) as stated above.
 
 ---
 
