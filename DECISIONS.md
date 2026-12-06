@@ -174,6 +174,13 @@ Decision: `email` is required at registration and stored normalized (trimmed, lo
 Alternatives: A no-email profile with time-limited locks and no reset (two behaviours to test and document; weaker recovery story).
 Consequences: Deployments without an email channel cannot use Unsaid v1 as-is. S13 rejects registrations without `email` with `400 invalid_request`.
 
+## D-026 — Rate limiting: all proofs count, atomic enforcement at finish, mail limits, 429
+Date: 2026-12-07 · Session: R0f · Status: accepted
+Context: R0 I7 and OQ-14. Change/upgrade proofs did not count toward lockout (a stolen session gave unlimited online guesses), backoff could be raced with parallel pre-fetched challenges, `reset/request` and owner notices allowed mail bombing, and the response for a tripped limit was unspecified.
+Decision: Every proof verification (login, change, upgrade, legacy login) counts per normalized username. The verifying endpoint atomically increments and reads the backoff state before verifying; start endpoints keep issuing challenges. Per-IP buckets cover register, login/start, reset/request and legacy/login. Per-recipient mail caps: 3 reset mails and 3 registration notices per hour (excess requests still `202`, nothing sent). Tripped limits answer `429 {"error":"rate_limited"}` + `Retry-After`, identical for known and unknown usernames.
+Alternatives: Refuse challenges at start during backoff (a second observable signal, and racing still possible at finish); count only login failures (leaves the session-thief gap).
+Consequences: S08 implements atomic increment-then-verify and the tests for parallel finishes. Mail caps need a per-recipient counter store (S13/S15).
+
 ---
 
 ## Open questions (resolve in the session named)

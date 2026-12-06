@@ -325,7 +325,12 @@ Identical responses for free and taken usernames (§9.1).
 ### 10.4 Rate limiting and lockout (NIST SP 800-63B-4 aligned)
 - Per account: after 5 consecutive failures, exponential backoff starting at 1 s, doubling, capped at 15 min.
 - Per account: at 50 consecutive failures → `locked`, unlock only through the email flow (password reset, §9.4). Every account has an email (§7), so every lock can be lifted by its owner. (NIST caps consecutive failures at 100 before the verifier must act.)
-- Per IP: token bucket on `login/start` and `register` (default 30/min), configurable.
+- Per IP: token bucket on `login/start`, `register`, `password/reset/request` and `legacy/login` (default 30/min), configurable.
+- **Every proof verification counts** toward the per-account counter: `login/finish`, `password/change`, `upgrade`, and `legacy/login` failures (D-026). A stolen session therefore gets no free guesses through the change flow.
+- **Enforcement is at the verifying endpoint, atomically:** increment the counter *before* verifying (one atomic update that also returns the current backoff state); if backoff is active, fail without verifying; on success reset the counter. Parallel requests with pre-fetched challenges cannot bypass backoff.
+- `login/start` and `password/change/start` keep issuing challenges during backoff (refusing them would be a second, observable signal); the limit is enforced at finish.
+- Mail limits: per recipient address, at most 3 reset emails and 3 "someone tried to register with your address" notices per hour; extra requests still answer `202` and send nothing.
+- When a limit trips the response is `429 {"error":"rate_limited"}` with `Retry-After`, identical for known and unknown usernames. A failed proof while not limited is the uniform 401.
 - A successful login resets the account counter.
 - Limits apply to unknown usernames too (keyed by normalized username), so they do not reveal existence.
 

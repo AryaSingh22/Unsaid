@@ -275,7 +275,7 @@ if the policy requires one. Then:
 | `salt`/`kdf` malformed, `kdf` below the server's floor | **OQ-12** | |
 | username fails UsernameCaseMapped (e.g. disallowed code points) | **OQ-12** | |
 | unparseable JSON / wrong content type / oversized body | **OQ-13** | |
-| per-IP token bucket exhausted (default 30/min, SPEC §10.4) | **OQ-14** | |
+| per-IP token bucket exhausted (default 30/min, SPEC §10.4) | `429 rate_limited` + `Retry-After` | depends only on the caller's IP |
 
 ### E2 — email verification link
 SPEC §9.1 step 4: "Verification link activates the record." It names no path, method, token format,
@@ -321,8 +321,8 @@ but the §8.4 response has no field for them: **OQ-15**.
 | known user, `active` | `200` real values | |
 | unknown user | `200` fake salt, default kdf, `schnorr-v1`, **real stored challenge** | SPEC §10.2 |
 | known user, `pending_verification` or `locked` | **OQ-16** | must look like the other cases or it reveals existence |
-| per-account backoff active (≥ 5 consecutive failures) | **OQ-14** | SPEC §10.4 does not say whether backoff is enforced at start, finish or both |
-| per-IP token bucket exhausted | **OQ-14** | |
+| per-account backoff active (≥ 5 consecutive failures) | normal `200` (challenge issued) | backoff is enforced at E4, not here (SPEC §10.4) |
+| per-IP token bucket exhausted | `429 rate_limited` + `Retry-After` | |
 | username fails normalization | **OQ-12** | depends only on the request |
 | unparseable JSON etc. | **OQ-13** | |
 
@@ -386,7 +386,7 @@ If the second-factor hook returns `"require_second_factor"`, the response is uns
 | `client_binding` malformed, for an origin other than `expected_origin`, or absent/`web-unbound` while `require_origin_binding = true` | 401 |
 | unknown user (verified against `X_dummy`, always fails) | 401 |
 | record `pending_verification` or `locked` | **OQ-16** |
-| per-account backoff active | **OQ-14** |
+| per-account backoff active | `429 rate_limited` + `Retry-After`, no verification; same for unknown usernames |
 | proof equation fails | 401 |
 | unparseable JSON / missing fields / wrong types | **OQ-13** |
 
@@ -452,7 +452,7 @@ compare-and-swap on `updated_at`, replaces `salt`, `kdf` and `public_key` (and `
 | proof equation fails | 401 |
 | `new` payload invalid (bad `X`, identity, bad salt/kdf, missing/invalid required policy proof) | **OQ-12** |
 | compare-and-swap lost (record changed concurrently) | **OQ-20** |
-| wrong-proof attempts count toward the per-account lockout? | **OQ-14** |
+| wrong proof | 401; counts toward the per-account counter; backoff active → `429` (SPEC §10.4) |
 
 ### E7 — `POST /password/reset/request`
 ```json
@@ -473,7 +473,8 @@ visible.
 | email known | 202 |
 | email unknown | 202 (identical) |
 | email belongs to a `pending_verification` or `locked` account | 202; whether a token is sent: **OQ-16** |
-| request flooding / email bombing | no limit in SPEC §10.4 for this endpoint: **OQ-14** |
+| per-IP bucket exhausted | `429 rate_limited` |
+| more than 3 reset mails/hour to this address | `202`, no mail sent (SPEC §10.4) |
 
 ### E8 — `POST /password/reset/complete`
 ```json
@@ -591,13 +592,19 @@ new key from the *normalized* password and posts E9's token variant.
 
 | Rule | Key | Applies to |
 |---|---|---|
-| backoff after 5 consecutive failures: 1 s, doubling, cap 15 min | normalized username (known or unknown) | login (where it is enforced: **OQ-14**) |
-| `locked` at 50 consecutive failures; unlock only via email | normalized username | login |
-| token bucket, default 30/min | client IP | `login/start`, `register` |
-| success resets the counter | — | `login/finish` |
+| backoff after 5 consecutive failures: 1 s, doubling, cap 15 min | normalized username (known or unknown) | enforced at E4, E6, E9, E10 |
+| `locked` at 50 consecutive failures; unlock via reset (E7/E8) | normalized username | same |
+| every failed proof counts (login, change, upgrade, legacy) | normalized username | E4, E6, E9, E10 |
+| token bucket, default 30/min | client IP | E1, E3, E7, E10 |
+| ≤ 3 reset mails and ≤ 3 "someone tried to register" notices per hour | recipient email | E1, E7 (excess: still `202`, nothing sent) |
+| success resets the counter | — | E4, E6, E9, E10 |
 
-The response when a limit trips is unspecified (**OQ-14**). Any choice must be identical for known and
-unknown usernames.
+**Enforcement (SPEC §10.4, D-026):** at the verifying endpoint, the server atomically increments the counter and reads
+the backoff state *before* verifying. If backoff is active it answers without verifying. Start endpoints (E3, E5) keep
+issuing challenges during backoff.
+
+**When a limit trips:** `429 {"error":"rate_limited"}` with a `Retry-After` header, identical for known and unknown
+usernames.
 
 ---
 
