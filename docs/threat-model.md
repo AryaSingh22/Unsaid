@@ -267,7 +267,7 @@ These three statements are part of the threat model. SPEC §2.3 also requires th
 
 | Threat | Exposure | Mitigation in SPEC |
 |---|---|---|
-| **User enumeration** via login, register, reset or timing | Fake salts, dummy-key verification, constant 202s, keyed rate limits | §9.1, §10.2–§10.4. Gaps: wrap-mode `mode` value (protocol.md OQ-25); pending/locked behaviour (OQ-16); `server_secret` breach (row 4) |
+| **User enumeration** via login, register, reset, logs or timing | Fake salts, dummy-key verification, constant 202s, keyed rate limits, uniform log identifier | §9.1, §10.2–§10.6. Accepted gaps, listed in SPEC §2.4: non-default `kdf` or `mode` (wrap, legacy, OPAQUE) visible at `login/start`; salts that change over time; usernames through the registration mailbox side channel; `server_secret` breach (row 4). Pending/locked accounts look normal (SPEC §10.2) |
 | **Registration squatting / pre-hijacking** | Someone registers the victim's email with their own key; if the victim (or a link-prefetching mail scanner) activates it, the attacker's key guards the victim's account | §9.1 (D-028): pending records expire after 24 h; a later registration for the same email replaces a pending one; verification needs a POST from the landing page (scanners only GET); reset on a pending account activates it with the owner's new key |
 | **Account lockout DoS** | Anyone who knows a username can make 50 failures and lock it | Unlock by email only (§10.4). This trades availability for guessing resistance, and is a deliberate trade-off to document for users |
 | **Mailbox compromise** | Reset (and probably unlock) goes through email, so mailbox control is account control | Out of scope for the protocol; second-factor hook (§10.5) |
@@ -299,6 +299,8 @@ SPEC changes.
 2. **Row 5 depends on a client-side KDF floor.** Without one, a malicious server can serve weak `kdf`
    parameters and get a proof that is cheap to crack. *Resolved in R0f: SPEC §6 window + salt binding (D-022).*
 3. **Wrap mode leaks that an account exists** through `mode` in `login/start` (protocol.md OQ-25), and the
-   `login/start` response has no field for the bcrypt parameters wrap mode needs (OQ-15).
+   `login/start` response has no field for the bcrypt parameters wrap mode needs (OQ-15). *Resolved in R0f:
+   accepted leak in SPEC §2.4 and §10.2; `bcrypt` field added (D-030).*
 4. **`server_secret` breach enables enumeration** (row 4). This is worth stating in `docs/security.md`.
+   *Resolved in R0f: listed in SPEC §2.4.*
 5. The full list of protocol-level gaps is in [protocol.md §11](protocol.md#11-open-questions).

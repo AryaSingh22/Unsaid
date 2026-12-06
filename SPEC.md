@@ -360,6 +360,13 @@ Every authentication failure (unknown user, wrong proof, expired/missing challen
 `login/finish` then verifies against a dummy key `X_dummy = RistrettoPoint::from_uniform_bytes(HMAC-SHA512(server_secret, "unsaid/fake-key/" || username_norm))` (RFC 9496 one-way map; nobody, including holders of `server_secret`, knows its discrete log) so the work done matches a real verification.
 The unknown-user path **always fails**, whatever the equation says: the result is `equation_ok & is_real_record`, combined with `subtle` and with no early return (D-023). Response timing for real and unknown users must be within noise (smoke test in S07).
 
+**What the fake template cannot hide (I3, accepted and listed in §2.4).** The fake response is a fixed template, so a real record that differs from it is recognizable from `login/start` alone:
+1. a `kdf` older than the current default (every not-yet-upgraded account once the default rises);
+2. a `mode` other than `schnorr-v1` (wrap, `legacy-bcrypt`, and `opaque-v1` in mixed deployments);
+3. a salt that changes over time (real salts change on change/reset/upgrade; fake salts never do), which also reveals that a password just changed;
+4. after a `server_secret` breach, anyone can compute every fake salt and compare.
+Mitigations: upgrade at login (§9.5); an operator command (S16) that forces reset for records still on an old `kdf` or mode after a configurable period; finish wrap/lazy migrations quickly (§9.6). Deployments that mix modes reveal which accounts are in the minority mode.
+
 **Pending and locked accounts (OQ-16):** `login/start` answers exactly as for an active account (real salt, kdf, mode, a stored challenge). `login/finish` always fails with the uniform 401 and counts the failure. If the proof for a `locked` account is *correct*, the server additionally emails an unlock (reset) link to the account's address (capped like other mail, §10.4); nothing on the wire differs.
 
 ### 10.3 Registration
