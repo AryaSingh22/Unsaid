@@ -162,7 +162,7 @@ Bytes are encoded as **base64url without padding** everywhere in JSON and in Mon
   "bcrypt": { "cost": 12, "salt": "<bcrypt salt string>" },      // wrap mode only
   "legacy_hash": "<bcrypt modular-crypt string>",                // legacy-bcrypt only; deleted on upgrade
   "opaque_record": "<bytes>",             // opaque mode only (opaque-ke ServerRegistration)
-  "email": "<optional, for reset>",
+  "email": "<required: verification, reset, unlock (D-025)>",   // normalized: trimmed, lowercased
   "status": "active" | "pending_verification" | "locked",
   "created_at": "...", "updated_at": "..."
 }
@@ -247,7 +247,7 @@ Any failure → the same generic error (§10.1).
 
 | Step | Request | Response |
 |---|---|---|
-| Register | `POST /register` `{username, email?, salt, kdf, public_key, policy_proof?}` | `202 {"status":"check_email"}` always (§10.3) |
+| Register | `POST /register` `{username, email, salt, kdf, public_key, policy_proof?}` | `202 {"status":"check_email"}` always (§10.3) |
 | Login start | `POST /login/start` `{username}` | `200 {challenge_id, nonce, salt, kdf, mode, expires_at}` |
 | Login finish | `POST /login/finish` `{challenge_id, username, commitment, response, client_binding?}` | `200` + session cookie, or `401 {"error":"invalid_credentials"}` |
 
@@ -260,6 +260,7 @@ Challenge: `challenge_id` 16 random bytes, `nonce` 32 random bytes, TTL **60 s**
 ### 9.1 Registration (enumeration-safe)
 1. Client normalizes, picks a fresh 16-byte salt, derives `X`, optionally builds a policy proof (§12), posts.
 2. Server validates `X` (decodes, not identity), validates the proof if policy requires it.
+   `email` is **required** (D-025): it is the only channel for verification, reset and unlock.
 3. Server always answers `202 check_email`. If the username/email is free, it creates a `pending_verification` record and sends a verification link; if taken, it sends the existing owner a "someone tried to register with your address" email instead. The response is identical either way.
 4. Verification link activates the record.
 Dev/demo uses a local mail catcher (Mailpit) or console output.
@@ -323,7 +324,7 @@ Identical responses for free and taken usernames (§9.1).
 
 ### 10.4 Rate limiting and lockout (NIST SP 800-63B-4 aligned)
 - Per account: after 5 consecutive failures, exponential backoff starting at 1 s, doubling, capped at 15 min.
-- Per account: at 50 consecutive failures → `locked`, unlock only through the email flow. (NIST caps consecutive failures at 100 before the verifier must act.)
+- Per account: at 50 consecutive failures → `locked`, unlock only through the email flow (password reset, §9.4). Every account has an email (§7), so every lock can be lifted by its owner. (NIST caps consecutive failures at 100 before the verifier must act.)
 - Per IP: token bucket on `login/start` and `register` (default 30/min), configurable.
 - A successful login resets the account counter.
 - Limits apply to unknown usernames too (keyed by normalized username), so they do not reveal existence.

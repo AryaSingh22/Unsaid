@@ -167,6 +167,13 @@ Decision: New record mode `legacy-bcrypt` with field `legacy_hash`. `login/start
 Alternatives: Let the legacy endpoint accept `new` directly in the same request (couples password check and record swap; no client-side retry); hide the legacy mode by always trying `/legacy/login` first (sends passwords of migrated users over the wire, defeating Goal 1).
 Consequences: S17 implements this. Token-authorized upgrades are not covered by the transcript `action` field (D-020); the token's binding to `user_id` and the session protects them instead. Mixed legacy/Schnorr populations reveal which accounts are unmigrated until migration finishes.
 
+## D-025 — Email is required in v1
+Date: 2026-12-07 · Session: R0f · Status: accepted
+Context: R0 I6. `email` was optional, but verification (§9.1), "taken" notices and unlock (§10.4, "only through the email flow") all need it. Anyone could lock a no-email account with ~50 failures and it could never be unlocked: a permanent DoS on any known username.
+Decision: `email` is required at registration and stored normalized (trimmed, lowercased). Unlock = password reset (§9.4). Consistent with D-012 (ownership decided by email link).
+Alternatives: A no-email profile with time-limited locks and no reset (two behaviours to test and document; weaker recovery story).
+Consequences: Deployments without an email channel cannot use Unsaid v1 as-is. S13 rejects registrations without `email` with `400 invalid_request`.
+
 ---
 
 ## Open questions (resolve in the session named)

@@ -42,7 +42,7 @@
 | reset `token` | 32 | 43 | random; server stores only `SHA-256(token)` (SPEC §9.4) |
 | session token | 32 | — | random; sent as cookie `unsaid_session`; server stores only `SHA-256(token)` (SPEC §10.5). Cookie value encoding: **OQ-1** |
 | `username` | — | — | JSON string; the server normalizes it with RFC 8265 UsernameCaseMapped (SPEC §7.1) |
-| `email` | — | — | JSON string; optional |
+| `email` | — | — | JSON string; **required** at registration (SPEC §7, D-025); normalized by trimming and lowercasing |
 | `kdf` | — | — | object `{"alg":"argon2id","m_kib":<int>,"t":<int>,"p":<int>}`; v1 default `m_kib=19456, t=2, p=1` (SPEC §7) |
 | `mode` | — | — | `"schnorr-v1"` \| `"schnorr-bcrypt-wrap-v1"` (\| `"opaque-v1"`, SPEC §11) |
 | `expires_at` | — | — | challenge expiry. Format (RFC 3339 string vs. Unix seconds) not specified: **OQ-2** |
@@ -211,7 +211,7 @@ Every endpoint in SPEC §8.4 and §9:
 | E10 | `POST /legacy/login` | §9.6 lazy path | bcrypt password (once) | `200` + session cookie + `upgrade {kdf, upgrade_token, expires_at, mode}` |
 
 The **registration payload** (`new`) used by E1, E6, E8 and E9 is
-`{salt, kdf, public_key, policy_proof?}`. E1 also carries `username` and `email?`.
+`{salt, kdf, public_key, policy_proof?}`. E1 also carries `username` and `email` (required).
 
 **Uniform failure** (SPEC §10.1): every authentication failure returns
 
@@ -234,7 +234,7 @@ with byte-identical headers. The real reason is logged internally (SPEC §10.6).
 | Field | Req. | Type / bytes |
 |---|---|---|
 | `username` | yes | string |
-| `email` | no | string |
+| `email` | yes | string |
 | `salt` | yes | 16 B |
 | `kdf` | yes | kdf object |
 | `public_key` | yes | 32 B, canonical Ristretto, not identity |
