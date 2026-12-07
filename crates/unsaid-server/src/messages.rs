@@ -1,0 +1,219 @@
+//! §8.4 message bodies (JSON) and the §8.5 status/error bodies.
+//!
+//! Requests are strict: only a JSON object; unknown, missing or duplicate fields, wrong types and
+//! `null` for an optional field are `400 invalid_request`. Proof fields of `login/finish`
+//! (`challenge_id`, `commitment`, `response`, `client_binding`) stay strings here and are decoded
+//! by [`crate::Server::login_finish`], because a bad proof field in a well-formed body is the
+//! uniform 401, not a 400 (SPEC §8.5 exception).
+
+use core::fmt;
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use unsaid_core::{ChallengeId, KdfParams, Nonce, PublicKey, Salt, Timestamp};
+use zeroize::Zeroize;
+
+use crate::error::{RequestFault, ServerError};
+use crate::record::RecordMode;
+use crate::serde_util::{map_only_serde, some_only};
+
+/// Decodes a request body (UTF-8 JSON). Any failure is `400 invalid_request`
+/// ([`RequestFault::Malformed`]); the serde message is dropped, never echoed.
+///
+/// # Errors
+/// [`ServerError::InvalidRequest`].
+pub fn decode_request<T: DeserializeOwned>(body: &[u8]) -> Result<T, ServerError> {
+    serde_json::from_slice(body).map_err(|_| ServerError::InvalidRequest(RequestFault::Malformed))
+}
+
+/// `POST /register` `{username, email, salt, kdf, public_key}` (SPEC §8.4).
+///
+/// `salt`, `kdf` (shape only) and `public_key` (canonical, non-identity) are decoded strictly
+/// here; [`crate::Server::register`] normalizes the username and email and applies the KDF
+/// window. `policy_proof` is not accepted until the policy circuit exists (Phase 7): a body that
+/// carries it is `400`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
+pub struct RegisterRequest {
+    /// Username as typed (normalized by the server, SPEC §7.1).
+    pub username: String,
+    /// Email as typed (normalized by the server).
+    pub email: String,
+    /// The new record's salt.
+    pub salt: Salt,
+    /// The new record's KDF parameters.
+    pub kdf: KdfParams,
+    /// The new record's `X`.
+    pub public_key: PublicKey,
+}
+
+map_only_serde!(RegisterRequest, "a register request object");
+
+/// `POST /login/start` `{username}` (SPEC §8.4).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
+pub struct LoginStartRequest {
+    /// Username as typed.
+    pub username: String,
+}
+
+map_only_serde!(LoginStartRequest, "a login start request object");
+
+/// `200 {challenge_id, nonce, salt, kdf, mode, expires_at}` (SPEC §8.4). Real and fake responses
+/// have exactly this shape (SPEC §10.2). `bcrypt` (wrap records) arrives with S18.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
+pub struct LoginStartResponse {
+    /// The challenge id.
+    pub challenge_id: ChallengeId,
+    /// The server nonce.
+    pub nonce: Nonce,
+    /// The record's salt, or the fake salt.
+    pub salt: Salt,
+    /// The record's KDF parameters, or the current default.
+    pub kdf: KdfParams,
+    /// The record's mode, or `schnorr-v1`.
+    pub mode: RecordMode,
+    /// Informational expiry (SPEC §8.5).
+    pub expires_at: Timestamp,
+}
+
+map_only_serde!(LoginStartResponse, "a login start response object");
+
+/// `POST /login/finish` `{challenge_id, username, commitment, response, client_binding?}`
+/// (SPEC §8.4).
+///
+/// The proof fields are kept as strings (module docs). `client_binding` is the binding's UTF-8
+/// text, e.g. `"origin:https://example.com"` or `"web-unbound"` (D-040). `Debug` redacts
+/// `response` and the string is wiped on drop (CLAUDE.md rules 3–4).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
+pub struct LoginFinishRequest {
+    /// base64url `challenge_id`.
+    pub challenge_id: String,
+    /// Username as typed.
+    pub username: String,
+    /// base64url `R`.
+    pub commitment: String,
+    /// base64url `s`.
+    pub response: String,
+    /// The client binding, if any (SPEC §13.3). Absent means `web-unbound`; `null` is refused.
+    #[serde(
+        default,
+        deserialize_with = "some_only",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub client_binding: Option<String>,
+}
+
+map_only_serde!(LoginFinishRequest, "a login finish request object");
+
+impl fmt::Debug for LoginFinishRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LoginFinishRequest")
+            .field("challenge_id", &self.challenge_id)
+            .field("username", &self.username)
+            .field("commitment", &self.commitment)
+            .field("response", &"<redacted>")
+            .field("client_binding", &self.client_binding)
+            .finish()
+    }
+}
+
+impl Drop for LoginFinishRequest {
+    fn drop(&mut self) {
+        self.response.zeroize();
+    }
+}
+
+/// `{"status": …}` success bodies (SPEC §8.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct StatusBody {
+    /// `"ok"` or `"check_email"`.
+    pub status: &'static str,
+}
+
+impl StatusBody {
+    /// `200 {"status":"ok"}`.
+    pub const OK: Self = Self { status: "ok" };
+    /// `202 {"status":"check_email"}`.
+    pub const CHECK_EMAIL: Self = Self {
+        status: "check_email",
+    };
+}
+
+/// `{"error": …}` error bodies (SPEC §8.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct ErrorBody {
+    /// The error code.
+    pub error: &'static str,
+}
+
+impl ErrorBody {
+    /// `400`.
+    pub const INVALID_REQUEST: Self = Self {
+        error: "invalid_request",
+    };
+    /// `401`.
+    pub const INVALID_CREDENTIALS: Self = Self {
+        error: "invalid_credentials",
+    };
+    /// `429`.
+    pub const RATE_LIMITED: Self = Self {
+        error: "rate_limited",
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FINISH: &str = r#"{"challenge_id":"AAAAAAAAAAAAAAAAAAAAAA","username":"alice","commitment":"c","response":"r"}"#;
+
+    #[test]
+    fn finish_request_shapes() {
+        let r: LoginFinishRequest = decode_request(FINISH.as_bytes()).unwrap();
+        assert_eq!(r.client_binding, None);
+        assert_eq!(serde_json::to_string(&r).unwrap(), FINISH);
+        let with = FINISH.replace(r#""r"}"#, r#""r","client_binding":"web-unbound"}"#);
+        let r: LoginFinishRequest = decode_request(with.as_bytes()).unwrap();
+        assert_eq!(r.client_binding.as_deref(), Some("web-unbound"));
+        for bad in [
+            FINISH.replace(r#""r"}"#, r#""r","client_binding":null}"#),
+            FINISH.replace(r#""r"}"#, r#""r","client_binding":1}"#),
+            FINISH.replace(r#""r"}"#, r#""r","x":1}"#),
+            FINISH.replace(r#","response":"r""#, ""),
+            FINISH.replace(
+                r#""username":"alice""#,
+                r#""username":"alice","username":"bob""#,
+            ),
+            r#"["AAAAAAAAAAAAAAAAAAAAAA","alice","c","r"]"#.to_owned(),
+            "null".to_owned(),
+            "{".to_owned(),
+        ] {
+            let e = decode_request::<LoginFinishRequest>(bad.as_bytes()).unwrap_err();
+            assert_eq!(e.status(), 400, "{bad}");
+        }
+    }
+
+    #[test]
+    fn finish_request_debug_redacts_response() {
+        let r: LoginFinishRequest =
+            decode_request(FINISH.replace(r#""r"}"#, r#""SECRET-S"}"#).as_bytes()).unwrap();
+        let dbg = format!("{r:?}");
+        assert!(!dbg.contains("SECRET-S"), "{dbg}");
+        assert!(dbg.contains("<redacted>"));
+    }
+
+    #[test]
+    fn bodies() {
+        assert_eq!(
+            serde_json::to_string(&StatusBody::CHECK_EMAIL).unwrap(),
+            r#"{"status":"check_email"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&ErrorBody::INVALID_CREDENTIALS).unwrap(),
+            r#"{"error":"invalid_credentials"}"#
+        );
+    }
+}

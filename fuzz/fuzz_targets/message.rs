@@ -1,0 +1,71 @@
+//! §8.4 message bodies (SPEC §8.4, §8.5, §16; D-037 (a)): `register`, `login/start` and
+//! `login/finish` requests and the `login/start` response, decoded with `decode_request` exactly
+//! as the server does.
+//!
+//! Oracles for each type: decoding never panics; a rejection is always `400 invalid_request`;
+//! anything accepted is the canonical JSON of its value (`to_value(decoded)` equals the input as
+//! a plain `Value`, so no second shape such as a JSON array or `"client_binding":null` gets in)
+//! and round-trips. Accepted `login/finish` bodies then go through a real `Server::login_finish`,
+//! which must answer without panicking and never with success (no challenge was issued).
+#![no_main]
+
+use std::sync::LazyLock;
+
+use libfuzzer_sys::fuzz_target;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+use unsaid_core::Timestamp;
+use unsaid_server::{
+    InMemoryChallengeStore, InMemoryUserStore, LoginFinishRequest, LoginStartRequest,
+    LoginStartResponse, ManualClock, NoRateLimit, RegisterRequest, Server, ServerConfig,
+    ServerSecret, decode_request,
+};
+
+type FuzzServer = Server<InMemoryUserStore, InMemoryChallengeStore, ManualClock, NoRateLimit>;
+
+static SERVER: LazyLock<FuzzServer> = LazyLock::new(|| {
+    Server::new(
+        ServerConfig::new(b"example.com", "https://example.com").expect("config"),
+        ServerSecret::from_bytes([0x5E; 32]),
+        InMemoryUserStore::new(),
+        InMemoryChallengeStore::new(),
+        ManualClock::new(Timestamp::from_unix_seconds(1_800_000_000).expect("time")),
+        NoRateLimit,
+    )
+});
+
+fn check<T>(data: &[u8], as_value: Option<&Value>) -> Option<T>
+where
+    T: Serialize + DeserializeOwned + PartialEq + core::fmt::Debug,
+{
+    match decode_request::<T>(data) {
+        Ok(msg) => {
+            assert_eq!(
+                Some(&serde_json::to_value(&msg).expect("to value")),
+                as_value,
+                "a message was accepted in a non-canonical shape"
+            );
+            let json = serde_json::to_vec(&msg).expect("serializes");
+            assert_eq!(decode_request::<T>(&json).expect("re-decodes"), msg);
+            Some(msg)
+        }
+        Err(e) => {
+            assert_eq!(e.status(), 400, "decode failures are 400");
+            None
+        }
+    }
+}
+
+fuzz_target!(|data: &[u8]| {
+    let as_value = serde_json::from_slice::<Value>(data).ok();
+    let _ = check::<RegisterRequest>(data, as_value.as_ref());
+    let _ = check::<LoginStartRequest>(data, as_value.as_ref());
+    let _ = check::<LoginStartResponse>(data, as_value.as_ref());
+    if let Some(finish) = check::<LoginFinishRequest>(data, as_value.as_ref()) {
+        match SERVER.login_finish(&finish) {
+            Ok(_) => panic!("login succeeded without an issued challenge"),
+            Err(e) => assert!(matches!(e.status(), 400 | 401), "{e:?}"),
+        }
+    }
+});

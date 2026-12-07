@@ -1,5 +1,58 @@
-//! Unsaid server state machine and storage/rate-limit/clock traits.
+//! Unsaid server state machine and storage/rate-limit/clock traits (SPEC §8.3, §8.4, §10).
 //!
-//! Scaffold only (S00). See SPEC.md §15 for the planned contents.
+//! The crate has no HTTP and no database: the transport (S11) decodes a request body with
+//! [`decode_request`], calls one [`Server`] method, and turns the result into a response with
+//! [`ServerError::status`] / [`ServerError::body`] or the success types' `response()`.
+//!
+//! - [`Server::register`] (SPEC §8.4, §10.3): validates the `new` record and stores it with one
+//!   atomic insert-if-absent, so free and taken usernames do the same store work and get the
+//!   same `202`.
+//! - [`Server::login_start`] (SPEC §8.4, §10.2): a stored single-use challenge plus the record's
+//!   salt, `kdf` and mode, or the fake template (`HMAC-SHA256` salt) for unknown usernames.
+//! - [`Server::login_finish`] (SPEC §8.3, §10.1, §10.2, §13.3): atomic challenge consume,
+//!   username/purpose/expiry checks, the client-binding accept set, strict proof decoding, and
+//!   verification against the stored key or the dummy key `X_dummy` with equal work. Every
+//!   authentication failure is the same [`ServerError::InvalidCredentials`].
+//!
+//! Storage is behind traits ([`UserStore`], [`ChallengeStore`], [`Clock`], [`RateLimiter`]) with
+//! in-memory implementations for tests and single-process use. [`RateLimiter`] is a stub until
+//! S08 ([`NoRateLimit`]).
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
+// Rule 5 (CLAUDE.md): no panics on untrusted input. Tests may unwrap.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing
+    )
+)]
+
+mod config;
+mod error;
+mod memory;
+mod messages;
+mod record;
+mod secret;
+mod serde_util;
+mod server;
+mod store;
+
+pub use config::{ConfigError, DEFAULT_CHALLENGE_TTL_SECS, ServerConfig};
+pub use error::{AuthFault, InternalFault, RequestFault, ServerError};
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+pub use memory::SystemClock;
+pub use memory::{InMemoryChallengeStore, InMemoryUserStore, ManualClock};
+pub use messages::{
+    ErrorBody, LoginFinishRequest, LoginStartRequest, LoginStartResponse, RegisterRequest,
+    StatusBody, decode_request,
+};
+pub use record::{NormalizedEmail, RecordMode, Status, UserId, UserRecord};
+pub use secret::ServerSecret;
+pub use server::{LoginSuccess, Registration, Server};
+pub use store::{
+    Admission, BackendError, Challenge, ChallengePurpose, ChallengeStore, Clock, InsertOutcome,
+    NoRateLimit, RateLimiter, UserStore,
+};

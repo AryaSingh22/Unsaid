@@ -1,0 +1,335 @@
+//! The server state machine: `register`, `login/start`, `login/finish` (SPEC §8.3, §8.4, §10).
+
+use curve25519_dalek::ristretto::RistrettoPoint;
+use rand_core::{OsRng, RngCore};
+use subtle::{Choice, ConditionallySelectable};
+use unsaid_core::{
+    ChallengeId, Commitment, Nonce, NormalizedUsername, Proof, ProofContext, PublicKey, Purpose,
+    Response, Timestamp, normalize_username, verify,
+};
+
+use crate::config::ServerConfig;
+use crate::error::{AuthFault, InternalFault, RequestFault, ServerError};
+use crate::messages::{
+    LoginFinishRequest, LoginStartRequest, LoginStartResponse, RegisterRequest, StatusBody,
+};
+use crate::record::{NormalizedEmail, RecordMode, Status, UserId, UserRecord};
+use crate::secret::ServerSecret;
+use crate::store::{
+    Admission, BackendError, Challenge, ChallengePurpose, ChallengeStore, Clock, InsertOutcome,
+    RateLimiter, UserStore,
+};
+
+/// Result of [`Server::register`].
+///
+/// The wire answer is always `202 {"status":"check_email"}` ([`Registration::response`]).
+/// [`Registration::created`] is for the mail queue (S13) only and must never change the
+/// response, its headers or its timing (SPEC §10.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Registration {
+    /// The new record's id, or `None` if the username was taken.
+    pub created: Option<UserId>,
+}
+
+impl Registration {
+    /// `202 {"status":"check_email"}`, for both outcomes.
+    pub const fn response(&self) -> StatusBody {
+        StatusBody::CHECK_EMAIL
+    }
+}
+
+/// Result of a successful [`Server::login_finish`]. The transport creates the session (S11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoginSuccess {
+    /// The authenticated user.
+    pub user_id: UserId,
+}
+
+impl LoginSuccess {
+    /// `200 {"status":"ok"}` (`upgrade` arrives with S16).
+    pub const fn response(&self) -> StatusBody {
+        StatusBody::OK
+    }
+}
+
+/// The Unsaid server: configuration, `server_secret`, stores, clock and rate limiter.
+#[derive(Debug)]
+pub struct Server<U, C, K, L> {
+    config: ServerConfig,
+    secret: ServerSecret,
+    users: U,
+    challenges: C,
+    clock: K,
+    limiter: L,
+}
+
+impl<U, C, K, L> Server<U, C, K, L>
+where
+    U: UserStore,
+    C: ChallengeStore,
+    K: Clock,
+    L: RateLimiter,
+{
+    /// Assembles a server.
+    pub const fn new(
+        config: ServerConfig,
+        secret: ServerSecret,
+        users: U,
+        challenges: C,
+        clock: K,
+        limiter: L,
+    ) -> Self {
+        Self {
+            config,
+            secret,
+            users,
+            challenges,
+            clock,
+            limiter,
+        }
+    }
+
+    /// The configuration.
+    pub const fn config(&self) -> &ServerConfig {
+        &self.config
+    }
+
+    /// The user store.
+    pub const fn users(&self) -> &U {
+        &self.users
+    }
+
+    /// The challenge store.
+    pub const fn challenges(&self) -> &C {
+        &self.challenges
+    }
+
+    /// The clock.
+    pub const fn clock(&self) -> &K {
+        &self.clock
+    }
+
+    /// The rate limiter.
+    pub const fn limiter(&self) -> &L {
+        &self.limiter
+    }
+
+    /// `POST /register` (SPEC §8.4, §10.3).
+    ///
+    /// Validates the request (username and email normalization, KDF window; `salt` and
+    /// `public_key` were strictly decoded with the body), then stores a
+    /// `pending_verification` record with **one** [`UserStore::insert_if_absent`] call on both
+    /// the free and the taken path. Both paths return `Ok` with the same response.
+    ///
+    /// # Errors
+    /// `400` ([`ServerError::InvalidRequest`]) for an invalid request; `500` for a backend
+    /// failure.
+    pub fn register(&self, req: &RegisterRequest) -> Result<Registration, ServerError> {
+        let username = normalize_username(&req.username).map_err(RequestFault::Username)?;
+        let email = NormalizedEmail::parse(&req.email).ok_or(RequestFault::Email)?;
+        self.config
+            .kdf_window()
+            .check(&req.kdf)
+            .map_err(|_| RequestFault::KdfOutOfWindow)?;
+        let now = self.clock.now()?;
+        let user_id = UserId::from_bytes(random_bytes()?);
+        let record = UserRecord {
+            record_version: UserRecord::VERSION,
+            mode: RecordMode::SchnorrV1,
+            username,
+            user_id,
+            salt: req.salt,
+            kdf: req.kdf,
+            public_key: req.public_key,
+            email,
+            status: Status::PendingVerification,
+            record_rev: 0,
+            created_at: now,
+            updated_at: now,
+        };
+        let created = match self.users.insert_if_absent(record)? {
+            InsertOutcome::Inserted => Some(user_id),
+            InsertOutcome::AlreadyExists => None,
+        };
+        Ok(Registration { created })
+    }
+
+    /// `POST /login/start` (SPEC §8.4, §10.2).
+    ///
+    /// Always computes the fake salt, then answers with the record's salt, `kdf` and mode, or
+    /// for an unknown username with the fake template (fake salt, current default `kdf`,
+    /// `schnorr-v1`). Pending and locked records answer like active ones (OQ-16). Either way a
+    /// real challenge is stored.
+    ///
+    /// # Errors
+    /// `400` if the username fails normalization; `500` for a backend failure.
+    pub fn login_start(&self, req: &LoginStartRequest) -> Result<LoginStartResponse, ServerError> {
+        let username = normalize_username(&req.username).map_err(RequestFault::Username)?;
+        // Equal work (SPEC §10.2 M4): every start computes the fake salt.
+        let fake_salt = self.secret.fake_salt(&username)?;
+        let record = self.users.find_by_username(&username)?;
+        let (salt, kdf, mode) = match &record {
+            Some(r) => (r.salt, r.kdf, r.mode),
+            None => (fake_salt, *self.config.default_kdf(), RecordMode::SchnorrV1),
+        };
+        let challenge = self.issue_challenge(username, ChallengePurpose::Login)?;
+        Ok(LoginStartResponse {
+            challenge_id: challenge.id,
+            nonce: challenge.nonce,
+            salt,
+            kdf,
+            mode,
+            expires_at: challenge.expires_at,
+        })
+    }
+
+    /// `POST /login/finish` (SPEC §8.3).
+    ///
+    /// Order: normalize the username (`400` on failure); decode `challenge_id`; **consume** the
+    /// challenge atomically; check expiry, username and purpose; count the attempt with the rate
+    /// limiter (SPEC §10.4); check the client binding (SPEC §13.3); decode `R` and `s` strictly;
+    /// verify with equal work for known and unknown users ([`Self::verify_proof`]).
+    ///
+    /// # Errors
+    /// `401` ([`ServerError::InvalidCredentials`]) for every authentication failure, with the
+    /// reason for logs only; `429` when the rate limiter refuses; `400` for a bad username;
+    /// `500` for a backend failure.
+    pub fn login_finish(&self, req: &LoginFinishRequest) -> Result<LoginSuccess, ServerError> {
+        let username = normalize_username(&req.username).map_err(RequestFault::Username)?;
+        let challenge_id = ChallengeId::from_base64(&req.challenge_id)
+            .map_err(|_| AuthFault::MalformedChallengeId)?;
+        let now = self.clock.now()?;
+        let challenge = self
+            .challenges
+            .consume(&challenge_id)?
+            .ok_or(AuthFault::UnknownChallenge)?;
+        if now >= challenge.expires_at {
+            return Err(AuthFault::ExpiredChallenge.into());
+        }
+        if challenge.username != username {
+            return Err(AuthFault::UsernameMismatch.into());
+        }
+        if challenge.purpose != ChallengePurpose::Login {
+            return Err(AuthFault::PurposeMismatch.into());
+        }
+        if let Admission::Limited { retry_after_secs } =
+            self.limiter.begin_attempt(&username, now)?
+        {
+            return Err(ServerError::RateLimited { retry_after_secs });
+        }
+        let binding = self
+            .config
+            .accept_client_binding(req.client_binding.as_deref())
+            .ok_or(AuthFault::ClientBindingRejected)?;
+        let commitment =
+            Commitment::from_base64(&req.commitment).map_err(|_| AuthFault::MalformedCommitment)?;
+        let response =
+            Response::from_base64(&req.response).map_err(|_| AuthFault::MalformedResponse)?;
+        let proof = Proof::new(commitment, response);
+
+        let record = self.users.find_by_username(&username)?;
+        let accepted = self.verify_proof(
+            &username,
+            record.as_ref(),
+            Purpose::Login,
+            binding,
+            &challenge,
+            &proof,
+        )?;
+        match record {
+            Some(r) if bool::from(accepted) => {
+                self.limiter.record_success(&username)?;
+                Ok(LoginSuccess { user_id: r.user_id })
+            }
+            _ => Err(AuthFault::ProofRejected.into()),
+        }
+    }
+
+    /// The equation step of SPEC §8.3 with the equal-work rule of §10.2, shared by every
+    /// proof-carrying endpoint (login now; change-password and upgrade in S14/S16).
+    ///
+    /// Both paths compute `X_dummy`, compress it, and decode one 32-byte key: the stored `X`
+    /// when a record exists, otherwise `X_dummy`'s own encoding. The key used is chosen with
+    /// `ConditionallySelectable`, and the result is `equation_ok & is_real_and_active`, combined
+    /// with `subtle` and with no early return (D-023), so an unknown user never succeeds.
+    fn verify_proof(
+        &self,
+        username: &NormalizedUsername,
+        record: Option<&UserRecord>,
+        purpose: Purpose,
+        binding: &[u8],
+        challenge: &Challenge,
+        proof: &Proof,
+    ) -> Result<Choice, ServerError> {
+        let dummy = self.secret.dummy_key(username)?;
+        let dummy_bytes = dummy.compress().to_bytes();
+        let (stored_bytes, exists, active, mode) = match record {
+            Some(r) => (
+                *r.public_key.as_bytes(),
+                Choice::from(1),
+                r.status.is_active(),
+                r.mode,
+            ),
+            None => (
+                dummy_bytes,
+                Choice::from(0),
+                Choice::from(0),
+                RecordMode::SchnorrV1,
+            ),
+        };
+        // A stored key that no longer decodes (a corrupted record) can only fail.
+        let (decoded, decoded_ok) = match PublicKey::from_bytes(&stored_bytes) {
+            Ok(pk) => (*pk.as_point(), Choice::from(1)),
+            Err(_) => (dummy, Choice::from(0)),
+        };
+        let use_stored = exists & decoded_ok;
+        let key_point = RistrettoPoint::conditional_select(&dummy, &decoded, use_stored);
+        // Neither candidate is the identity (`dummy_key` and the decoder exclude it).
+        let key = PublicKey::from_point(key_point)
+            .map_err(|_| ServerError::Internal(InternalFault::Invariant))?;
+        let ctx = ProofContext::new(
+            purpose,
+            self.config.realm(),
+            username,
+            mode.proof_mode(),
+            binding,
+            challenge.id,
+            challenge.nonce,
+        )
+        .map_err(|_| ServerError::Internal(InternalFault::Invariant))?;
+        let equation_ok = Choice::from(u8::from(verify(&ctx, &key, proof).is_ok()));
+        Ok(equation_ok & use_stored & active)
+    }
+
+    /// Creates and stores a fresh challenge for `username` and `purpose` (SPEC §8.4).
+    fn issue_challenge(
+        &self,
+        username: NormalizedUsername,
+        purpose: ChallengePurpose,
+    ) -> Result<Challenge, ServerError> {
+        let now = self.clock.now()?;
+        let expires_at = now
+            .unix_seconds()
+            .checked_add(self.config.challenge_ttl_secs())
+            .and_then(|t| Timestamp::from_unix_seconds(t).ok())
+            .ok_or(ServerError::Internal(InternalFault::Invariant))?;
+        let challenge = Challenge {
+            id: ChallengeId::from_bytes(random_bytes()?),
+            nonce: Nonce::from_bytes(random_bytes()?),
+            username,
+            purpose,
+            expires_at,
+        };
+        self.challenges.put(challenge.clone())?;
+        Ok(challenge)
+    }
+}
+
+/// `N` bytes from the operating system RNG.
+fn random_bytes<const N: usize>() -> Result<[u8; N], BackendError> {
+    let mut out = [0u8; N];
+    OsRng
+        .try_fill_bytes(&mut out)
+        .map_err(|_| BackendError::Rng)?;
+    Ok(out)
+}

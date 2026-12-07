@@ -1,0 +1,146 @@
+//! Server errors and their wire form (SPEC §8.5, §10.1).
+//!
+//! Every variant is data-free apart from `Retry-After`, so an error is always safe to log. The
+//! inner fault is the "real reason" that SPEC §10.1 keeps for internal logs; it is never echoed:
+//! [`ServerError::body`] depends only on the outer variant.
+
+use crate::messages::ErrorBody;
+use crate::store::BackendError;
+
+/// Why a request was `400 invalid_request` (SPEC §8.5). Logged, never echoed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum RequestFault {
+    /// The body is not valid JSON of the expected shape (missing, extra or duplicate fields,
+    /// wrong types, a value that fails its strict decoder).
+    #[error("malformed request body")]
+    Malformed,
+    /// The username fails normalization (SPEC §7.1).
+    #[error("username fails normalization: {0}")]
+    Username(unsaid_core::Error),
+    /// The email fails normalization (SPEC §7, provisional rule of D-040).
+    #[error("email fails normalization")]
+    Email,
+    /// `kdf` lies outside the accepted window (SPEC §6).
+    #[error("kdf outside the accepted window")]
+    KdfOutOfWindow,
+}
+
+/// Why an authentication failed (SPEC §10.1). Logged, never echoed.
+///
+/// [`AuthFault::ProofRejected`] deliberately covers a wrong proof, an unknown username and a
+/// record that is not active: telling them apart would need a branch on whether the user exists,
+/// and would let a log reader learn which usernames exist (SPEC §10.2, §10.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum AuthFault {
+    /// `challenge_id` is not a strict 16-byte base64url value.
+    #[error("malformed challenge id")]
+    MalformedChallengeId,
+    /// No such challenge: never issued, already consumed, or purged.
+    #[error("unknown or consumed challenge")]
+    UnknownChallenge,
+    /// The challenge expired.
+    #[error("expired challenge")]
+    ExpiredChallenge,
+    /// The challenge was issued for another username.
+    #[error("challenge issued for another username")]
+    UsernameMismatch,
+    /// The challenge was issued for another purpose (SPEC §8.3, OQ-6).
+    #[error("challenge issued for another purpose")]
+    PurposeMismatch,
+    /// `client_binding` is not in the accepted set (SPEC §13.3).
+    #[error("client binding rejected")]
+    ClientBindingRejected,
+    /// `commitment` is not a canonical, non-identity Ristretto255 point.
+    #[error("malformed commitment")]
+    MalformedCommitment,
+    /// `response` is not a canonical scalar.
+    #[error("malformed response")]
+    MalformedResponse,
+    /// Verification failed, the user does not exist, or the record is not active.
+    #[error("proof rejected")]
+    ProofRejected,
+}
+
+/// A server-side failure (`500`). Logged; the transport chooses the body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum InternalFault {
+    /// A store, the clock or the random number generator failed.
+    #[error("backend failure: {0}")]
+    Backend(#[from] BackendError),
+    /// An internal invariant did not hold (e.g. a timestamp overflowed).
+    #[error("internal invariant violated")]
+    Invariant,
+}
+
+/// The result of a failed request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum ServerError {
+    /// `400 {"error":"invalid_request"}`: the request itself is malformed (SPEC §8.5).
+    #[error("invalid request: {0}")]
+    InvalidRequest(RequestFault),
+    /// `401 {"error":"invalid_credentials"}`: every authentication failure (SPEC §10.1).
+    #[error("invalid credentials: {0}")]
+    InvalidCredentials(AuthFault),
+    /// `429 {"error":"rate_limited"}` with `Retry-After` (SPEC §10.4).
+    #[error("rate limited")]
+    RateLimited {
+        /// Seconds for the `Retry-After` header.
+        retry_after_secs: u64,
+    },
+    /// `500`: a server-side failure.
+    #[error("internal error: {0}")]
+    Internal(InternalFault),
+}
+
+impl ServerError {
+    /// The HTTP status code.
+    pub const fn status(&self) -> u16 {
+        match self {
+            Self::InvalidRequest(_) => 400,
+            Self::InvalidCredentials(_) => 401,
+            Self::RateLimited { .. } => 429,
+            Self::Internal(_) => 500,
+        }
+    }
+
+    /// The JSON body, or `None` for `500` (the transport decides). It depends only on the
+    /// variant, never on the fault, so every 401 is byte-identical (SPEC §10.1).
+    pub const fn body(&self) -> Option<ErrorBody> {
+        match self {
+            Self::InvalidRequest(_) => Some(ErrorBody::INVALID_REQUEST),
+            Self::InvalidCredentials(_) => Some(ErrorBody::INVALID_CREDENTIALS),
+            Self::RateLimited { .. } => Some(ErrorBody::RATE_LIMITED),
+            Self::Internal(_) => None,
+        }
+    }
+
+    /// `Retry-After` in seconds, for `429` only.
+    pub const fn retry_after_secs(&self) -> Option<u64> {
+        match self {
+            Self::RateLimited { retry_after_secs } => Some(*retry_after_secs),
+            _ => None,
+        }
+    }
+}
+
+impl From<BackendError> for ServerError {
+    fn from(e: BackendError) -> Self {
+        Self::Internal(InternalFault::Backend(e))
+    }
+}
+
+impl From<AuthFault> for ServerError {
+    fn from(f: AuthFault) -> Self {
+        Self::InvalidCredentials(f)
+    }
+}
+
+impl From<RequestFault> for ServerError {
+    fn from(f: RequestFault) -> Self {
+        Self::InvalidRequest(f)
+    }
+}
