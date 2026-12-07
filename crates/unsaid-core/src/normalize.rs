@@ -330,6 +330,19 @@ mod tests {
         assert_eq!(normalize_username(&"A".repeat(257)), Err(Error::TooLong));
     }
 
+    /// D-034 (c), R1 M2: `UsernameCaseMapped` lowercases with std's `char::to_lowercase`, while the
+    /// PRECIS tables come from the pinned `precis-profiles`. If a toolchain or crate bump makes
+    /// the two Unicode versions drift, a client and a server can normalize a newly assigned case
+    /// pair differently. Fail loudly instead.
+    #[test]
+    fn std_and_precis_unicode_versions_match() {
+        assert_eq!(
+            core::char::UNICODE_VERSION,
+            precis_profiles::UNICODE_VERSION,
+            "std and precis-profiles disagree on the Unicode version (D-034 (c))"
+        );
+    }
+
     #[test]
     fn username_normalization_is_idempotent() {
         for s in ["Alice", "\u{FF21}lice", "Jose\u{0301}", "\u{05D0}\u{05D1}"] {
