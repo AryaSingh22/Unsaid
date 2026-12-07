@@ -152,9 +152,45 @@ function asWasmFault(e: unknown): WasmFault | null {
   };
 }
 
+/** Exit code after a WASM trap (EX_SOFTWARE, sysexits.h). */
+export const WASM_TRAP_EXIT_CODE = 70;
+/** Grace period for the trap's own `500` to be written before the process exits anyway. */
+const TRAP_EXIT_GRACE_MS = 1_000;
+
+/**
+ * Set once the WASM module has trapped (R2 I5, D-049). The module instance is shared by every
+ * router in the process, so this is process-wide: after a trap its state (shadow stack, borrow
+ * flags) is undefined, and a verifier must stop rather than keep answering on it.
+ */
+let wasmTrapped = false;
+
+/**
+ * A trap inside the WASM module: a Rust panic (`unreachable` under `panic = "abort"`), an
+ * out-of-bounds access, or OOM all surface as `WebAssembly.RuntimeError`.
+ */
+function isWasmTrap(e: unknown): boolean {
+  const ctor = (globalThis as { WebAssembly?: { RuntimeError?: unknown } }).WebAssembly?.RuntimeError;
+  if (typeof ctor === "function" && e instanceof ctor) return true;
+  return e instanceof Error && e.name === "RuntimeError";
+}
+
+/** Exits the process once `res` is done (or after a grace period): fail closed (D-049). */
+function exitAfter(res: Response): void {
+  let done = false;
+  const exit = (): void => {
+    if (done) return;
+    done = true;
+    process.exit(WASM_TRAP_EXIT_CODE);
+  };
+  res.once("finish", exit);
+  res.once("close", exit);
+  setTimeout(exit, TRAP_EXIT_GRACE_MS).unref();
+}
+
 /** The response and log result of any thrown value. Never echoes the reason (SPEC §8.5). */
 function classify(e: unknown): Fault {
   if (e instanceof Fault) return e;
+  if (isWasmTrap(e)) return new Fault(500, "internal_error", "wasm_trap");
   const w = asWasmFault(e);
   if (w !== null && w.status !== undefined && w.status !== 500) {
     return new Fault(w.status, w.code, w.reason);
@@ -298,6 +334,10 @@ interface Ctx {
  * `login/finish`), as an Express sub-app: `app.use("/unsaid", unsaidRouter({...}))`.
  * Mounting it also lets `requireSession()` (no argument) find its session store.
  *
+ * After a WASM trap the router fails closed (D-049): it answers that request and every later one
+ * with `500`, and exits the process with code {@link WASM_TRAP_EXIT_CODE} once the response is
+ * sent, so run it under a supervisor that restarts it (systemd, a container runtime, pm2).
+ *
  * Options are checked at runtime too: an unknown key (at the top level or in `rateLimit`,
  * `rateLimit.ip`, `sessions`) or a value of the wrong type throws a `TypeError`.
  */
@@ -354,6 +394,11 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
 
   const fail = (res: Response, c: Ctx, e: unknown): void => {
     const f = classify(e);
+    if (isWasmTrap(e) && !wasmTrapped) {
+      // Fail closed (D-049): this answer, then every request is a 500 until the process exits.
+      wasmTrapped = true;
+      exitAfter(res);
+    }
     if (f.status === 429 && f.retryAfterSecs !== undefined) {
       res.setHeader("Retry-After", String(f.retryAfterSecs));
     }
@@ -385,6 +430,10 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
       res.setHeader("Cache-Control", "no-store");
       res.locals["unsaidCtx"] = { event, ip: req.ip } satisfies Ctx;
       const c = res.locals["unsaidCtx"] as Ctx;
+      if (wasmTrapped) {
+        fail(res, c, new Fault(500, "internal_error", "wasm_trap"));
+        return;
+      }
       const origin = req.headers.origin;
       if (origin === undefined || !allowedOrigins.has(origin)) {
         fail(res, c, new Fault(403, "forbidden_origin", "missing or foreign Origin"));

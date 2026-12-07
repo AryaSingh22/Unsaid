@@ -2,6 +2,7 @@
 export {
   requireSession,
   unsaidRouter,
+  WASM_TRAP_EXIT_CODE,
   type AuthenticatedUser,
   type PrimaryAuthDecision,
   type UnsaidRouter,
