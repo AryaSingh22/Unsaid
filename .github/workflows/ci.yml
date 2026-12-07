@@ -151,7 +151,8 @@ jobs:
   node:
     name: TypeScript (test)
     runs-on: ubuntu-latest
-    # The client package links crates/unsaid-wasm/pkg/{web,node} (gitignored), built by the wasm job.
+    # The client and server packages link crates/unsaid-wasm/pkg/{web,node} (gitignored), built by
+    # the wasm job. @unsaid/server's tests start MongoDB through mongodb-memory-server (S11).
     needs: wasm
     steps:
       - uses: actions/checkout@v5
@@ -170,6 +171,18 @@ jobs:
       - run: pnpm -r test
       - name: Bundle size (@unsaid/client)
         run: pnpm --filter @unsaid/client size
+
+  # SPEC §10.6 / CLAUDE.md rule 3 (S11, D-044): fail on obvious secrets in log calls, Rust and TS.
+  # @unsaid/server's tests also check every emitted log event at runtime.
+  log-check:
+    name: Log-field check (SPEC §10.6)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: node tools/check-log-fields.mjs
 
   audit:
     name: Dependency audit
