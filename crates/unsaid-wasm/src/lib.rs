@@ -1,4 +1,479 @@
-//! Unsaid wasm-bindgen bindings (targets: web, nodejs).
+//! Unsaid wasm-bindgen bindings: one build for the browser (`--target web`) and Node
+//! (`--target nodejs`) (SPEC §15, D-007, D-042).
 //!
-//! Scaffold only (S00). See SPEC.md §15 for the planned contents.
+//! - **Client** ([`client`]): [`normalize_password`], [`normalize_username`],
+//!   [`derive_keypair`], [`prove`]. Secrets stay in WASM behind opaque handles
+//!   ([`NormalizedPassword`], [`KeyPair`]); `free()` zeroizes them.
+//! - **Server** ([`server`]): stateless helpers for a transport that keeps its own storage
+//!   (the TypeScript server, S11): strict decoders, the fake salt, the client-binding accept set,
+//!   the challenge checks and the equal-work proof verification, all thin wrappers over
+//!   `unsaid-server`.
+//!
+//! Every export throws a JS `Error` named `UnsaidError` with a stable `code`, an HTTP `status`
+//! for server-side errors, and a data-free `reason` for logs ([`WasmError`]).
+//!
+//! Randomness comes from `crypto.getRandomValues` through `getrandom`'s `js` feature, which
+//! `unsaid-core` enables on `wasm32-unknown-unknown` (SPEC §4).
 #![deny(missing_docs)]
+// Rule 5 (CLAUDE.md): no panics on untrusted input. Tests may unwrap.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing
+    )
+)]
+
+pub mod client;
+mod error;
+pub mod server;
+
+pub use client::{
+    KeyPair, NormalizedPassword, Proof, derive_keypair, normalize_password, normalize_username,
+    prove,
+};
+pub use error::WasmError;
+pub use server::{
+    LoginFinish, ServerContext, StoredChallenge, backoff_secs, decode_login_finish_request,
+    decode_login_start_request, decode_user_record, lock_after_failures,
+};
+
+#[cfg(test)]
+mod tests {
+    //! Native tests of the logic behind the exports. The JS boundary (thrown `UnsaidError`,
+    //! handles) is tested under Node in `tests/node.rs` and `scripts/cross_check.mjs`.
+
+    use super::*;
+
+    const REALM: &str = "example.com";
+    const ORIGIN: &str = "https://example.com";
+    const KDF: &str = r#"{"alg":"argon2id","m_kib":19456,"t":2,"p":1}"#;
+    const SALT: &str = "AQIDBAUGBwgJCgsMDQ4PEA";
+    const CID: &str = "ICEiIyQlJicoKSorLC0uLw";
+    const NONCE: &str = "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8";
+    const T0: f64 = 1_800_000_000.0;
+
+    fn server_ctx(require_binding: bool) -> ServerContext {
+        ServerContext::new(REALM, ORIGIN, require_binding, vec![0x42; 32], None, None).unwrap()
+    }
+
+    fn key(password: &str) -> KeyPair {
+        let pw = normalize_password(password.to_owned()).unwrap();
+        derive_keypair(&pw, REALM, "Alice", SALT, KDF, None).unwrap()
+    }
+
+    fn record(pk: &str, status: &str) -> String {
+        format!(
+            r#"{{"record_version":1,"mode":"schnorr-v1","username":"alice","user_id":"AAECAwQFBgcICQoLDA0ODw","salt":"{SALT}","kdf":{KDF},"public_key":"{pk}","email":"alice@example.com","status":"{status}","record_rev":0,"created_at":"2027-01-15T08:00:00Z","updated_at":"2027-01-15T08:00:00Z"}}"#
+        )
+    }
+
+    fn finish(proof: &Proof, binding: Option<&str>) -> LoginFinish {
+        let binding = binding.map_or(String::new(), |b| format!(r#","client_binding":"{b}""#));
+        let body = format!(
+            r#"{{"challenge_id":"{CID}","username":"Alice","commitment":"{}","response":"{}"{binding}}}"#,
+            proof.commitment(),
+            proof.response()
+        );
+        decode_login_finish_request(body.as_bytes()).unwrap()
+    }
+
+    fn challenge(purpose: &str) -> StoredChallenge {
+        StoredChallenge::new(CID, NONCE, "alice", purpose, T0 + 60.0).unwrap()
+    }
+
+    fn login_proof(k: &KeyPair, binding: Option<&str>) -> Proof {
+        prove(
+            k,
+            "login",
+            None,
+            REALM,
+            "alice",
+            "schnorr-v1",
+            binding.map(str::to_owned),
+            CID,
+            NONCE,
+        )
+        .unwrap()
+    }
+
+    fn auth_status(e: &WasmError) -> (Option<u16>, &'static str) {
+        (e.status(), e.code())
+    }
+
+    /// One derivation shared by the login tests (Argon2id is slow in debug builds).
+    fn alice() -> &'static KeyPair {
+        static KEY: std::sync::OnceLock<KeyPair> = std::sync::OnceLock::new();
+        KEY.get_or_init(|| key("correct horse battery staple"))
+    }
+
+    #[test]
+    fn derive_matches_the_test_vector() {
+        // test-vectors/v1.json "login-ascii": username "alice"; "Alice" normalizes to it.
+        assert_eq!(
+            alice().public_key(),
+            "2LmlPKmG5p52t8nSeQK1dDIHOHwZLlzDWdvcO4eLtCY"
+        );
+    }
+
+    #[test]
+    fn login_round_trip_through_the_server_helpers() {
+        let k = alice();
+        let ctx = server_ctx(false);
+        let f = finish(&login_proof(k, None), None);
+        assert_eq!(f.username(), "alice");
+        assert_eq!(f.challenge_id(), CID);
+        let c = challenge("login");
+        ctx.check_login_challenge(&f, &c, T0).unwrap();
+        let rec = record(&k.public_key(), "active");
+        assert_eq!(
+            ctx.verify_login_proof(&f, &c, Some(rec)).unwrap(),
+            "AAECAwQFBgcICQoLDA0ODw"
+        );
+    }
+
+    #[test]
+    fn every_authentication_failure_is_the_uniform_401() {
+        let k = alice();
+        let ctx = server_ctx(false);
+        let good = record(&k.public_key(), "active");
+        let proof = login_proof(k, None);
+
+        // Unknown user, pending record, wrong key.
+        let f = finish(&proof, None);
+        let c = challenge("login");
+        for rec in [
+            None,
+            Some(record(&k.public_key(), "pending_verification")),
+            Some(record(&k.public_key(), "locked")),
+            Some(record(
+                "CoXyL66jFVOhJq5YkUtAB9b6KjXtR2DpmAjiFU_ZBEg",
+                "active",
+            )),
+        ] {
+            let e = ctx.verify_login_proof(&f, &c, rec).unwrap_err();
+            assert_eq!(auth_status(&e), (Some(401), "invalid_credentials"), "{e:?}");
+        }
+        // Expired, wrong purpose, another user's challenge.
+        let e = ctx.check_login_challenge(&f, &c, T0 + 60.0).unwrap_err();
+        assert_eq!(auth_status(&e), (Some(401), "invalid_credentials"));
+        let e = ctx
+            .check_login_challenge(&f, &challenge("upgrade"), T0)
+            .unwrap_err();
+        assert_eq!(auth_status(&e), (Some(401), "invalid_credentials"));
+        let bob = StoredChallenge::new(CID, NONCE, "bob", "login", T0 + 60.0).unwrap();
+        let e = ctx.check_login_challenge(&f, &bob, T0).unwrap_err();
+        assert_eq!(auth_status(&e), (Some(401), "invalid_credentials"));
+        let e = ctx
+            .verify_login_proof(&f, &bob, Some(good.clone()))
+            .unwrap_err();
+        assert_eq!(auth_status(&e), (Some(401), "invalid_credentials"));
+        // A challenge other than the one named in the request.
+        let other =
+            StoredChallenge::new("MDEyMzQ1Njc4OTo7PD0-Pw", NONCE, "alice", "login", T0 + 60.0)
+                .unwrap();
+        let e = ctx.check_login_challenge(&f, &other, T0).unwrap_err();
+        assert_eq!(auth_status(&e), (Some(401), "invalid_credentials"));
+        // Binding outside the accept set: a proof bound to another origin.
+        let evil = login_proof(k, Some("origin:https://evil.example"));
+        let f = finish(&evil, Some("origin:https://evil.example"));
+        let e = ctx
+            .verify_login_proof(&f, &c, Some(good.clone()))
+            .unwrap_err();
+        assert_eq!(auth_status(&e), (Some(401), "invalid_credentials"));
+        // web-unbound refused when the deployment requires origin binding.
+        let f = finish(&proof, None);
+        let e = server_ctx(true)
+            .verify_login_proof(&f, &c, Some(good.clone()))
+            .unwrap_err();
+        assert_eq!(auth_status(&e), (Some(401), "invalid_credentials"));
+        // ... and an origin-bound proof is accepted there.
+        let bound = login_proof(k, Some("origin:https://example.com"));
+        let f = finish(&bound, Some("origin:https://example.com"));
+        server_ctx(true)
+            .verify_login_proof(&f, &c, Some(good))
+            .unwrap();
+    }
+
+    #[test]
+    fn a_record_that_does_not_decode_or_belongs_to_another_user_is_a_500() {
+        let k = alice();
+        let ctx = server_ctx(false);
+        let f = finish(&login_proof(k, None), None);
+        let c = challenge("login");
+        let broken = record(&k.public_key(), "active").replace("schnorr-v1", "schnorr-v9");
+        let e = ctx.verify_login_proof(&f, &c, Some(broken)).unwrap_err();
+        assert_eq!(e.status(), Some(500));
+        let bob = record(&k.public_key(), "active").replace(r#""alice""#, r#""bob""#);
+        let e = ctx.verify_login_proof(&f, &c, Some(bob)).unwrap_err();
+        assert_eq!(e.status(), Some(500));
+    }
+
+    #[test]
+    fn decoders_are_strict() {
+        let bad_bodies: [&[u8]; 5] = [
+            b"[]",
+            br#"["a","alice","b","c"]"#,
+            br#"{"challenge_id":"x","username":"alice","commitment":"a","response":"b","client_binding":null}"#,
+            br#"{"challenge_id":"x","username":"alice","commitment":"a","response":"b","extra":1}"#,
+            br#"{"challenge_id":"x","username":"","commitment":"a","response":"b"}"#,
+        ];
+        for body in bad_bodies {
+            let e = decode_login_finish_request(body).err().unwrap();
+            assert_eq!(auth_status(&e), (Some(400), "invalid_request"));
+        }
+        // A malformed challenge id in a well-formed body is the uniform 401 (SPEC §8.5).
+        let e = decode_login_finish_request(
+            br#"{"challenge_id":"x","username":"alice","commitment":"a","response":"b"}"#,
+        )
+        .err()
+        .unwrap();
+        assert_eq!(auth_status(&e), (Some(401), "invalid_credentials"));
+
+        assert_eq!(
+            decode_login_start_request(br#"{"username":"Alice"}"#).unwrap(),
+            "alice"
+        );
+        for body in [&br#"{"username":"Alice","x":1}"#[..], b"\"alice\"", b"{}"] {
+            let e = decode_login_start_request(body).unwrap_err();
+            assert_eq!(e.status(), Some(400));
+        }
+    }
+
+    #[test]
+    fn register_request_is_validated_and_normalized() {
+        let ctx = server_ctx(false);
+        let body = format!(
+            r#"{{"username":"Alice","email":" Alice@Example.COM ","salt":"{SALT}","kdf":{KDF},"public_key":"2LmlPKmG5p52t8nSeQK1dDIHOHwZLlzDWdvcO4eLtCY"}}"#
+        );
+        let out = ctx.decode_register_request(body.as_bytes()).unwrap();
+        assert_eq!(
+            out,
+            format!(
+                r#"{{"username":"alice","email":"alice@example.com","salt":"{SALT}","kdf":{KDF},"public_key":"2LmlPKmG5p52t8nSeQK1dDIHOHwZLlzDWdvcO4eLtCY"}}"#
+            )
+        );
+        for bad in [
+            body.replace("Alice@", "Alice@@"),
+            body.replace(r#""m_kib":19456"#, r#""m_kib":1024"#),
+            body.replace("2LmlPKmG", "AAAAAAAA"),
+            body.replace(r#""username":"Alice""#, r#""username":"""#),
+        ] {
+            let e = ctx.decode_register_request(bad.as_bytes()).unwrap_err();
+            assert_eq!(auth_status(&e), (Some(400), "invalid_request"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn user_records_are_strict_and_canonical() {
+        let rec = record("2LmlPKmG5p52t8nSeQK1dDIHOHwZLlzDWdvcO4eLtCY", "active");
+        assert_eq!(decode_user_record(&rec).unwrap(), rec);
+        let spaced = rec.replace(',', " ,\n ");
+        assert_eq!(decode_user_record(&spaced).unwrap(), rec);
+        for bad in [
+            rec.replace(r#""record_version":1"#, r#""record_version":2"#),
+            rec.replace(r#""alice""#, r#""Alice""#),
+            rec.replace(r#""status":"active""#, r#""status":"active","extra":true"#),
+            "[]".to_owned(),
+        ] {
+            let e = decode_user_record(&bad).unwrap_err();
+            assert_eq!(e.status(), Some(500), "{bad}");
+        }
+    }
+
+    #[test]
+    fn fake_salt_is_stable_and_secret_dependent() {
+        let a = server_ctx(false).fake_salt("Mallory").unwrap();
+        assert_eq!(a, server_ctx(false).fake_salt("mallory").unwrap());
+        let other = ServerContext::new(REALM, ORIGIN, false, vec![7; 32], None, None).unwrap();
+        assert_ne!(a, other.fake_salt("mallory").unwrap());
+        assert_ne!(a, server_ctx(false).fake_salt("mallorie").unwrap());
+        assert_eq!(
+            server_ctx(false).fake_salt("").unwrap_err().status(),
+            Some(400)
+        );
+    }
+
+    #[test]
+    fn client_binding_accept_set() {
+        let open = server_ctx(false);
+        assert_eq!(
+            open.accept_client_binding(None).as_deref(),
+            Some("web-unbound")
+        );
+        assert_eq!(
+            open.accept_client_binding(Some("web-unbound".into()))
+                .as_deref(),
+            Some("web-unbound")
+        );
+        assert_eq!(
+            open.accept_client_binding(Some("origin:https://example.com".into()))
+                .as_deref(),
+            Some("origin:https://example.com")
+        );
+        assert_eq!(
+            open.accept_client_binding(Some("origin:https://evil.example".into())),
+            None
+        );
+        let strict = server_ctx(true);
+        assert_eq!(strict.accept_client_binding(None), None);
+        assert_eq!(
+            strict.accept_client_binding(Some("web-unbound".into())),
+            None
+        );
+    }
+
+    #[test]
+    fn server_context_rejects_bad_configuration() {
+        let bad = |r: Result<ServerContext, WasmError>| r.err().unwrap().code();
+        assert_eq!(
+            bad(ServerContext::new(
+                REALM,
+                ORIGIN,
+                false,
+                vec![0; 31],
+                None,
+                None
+            )),
+            "invalid_argument"
+        );
+        assert_eq!(
+            bad(ServerContext::new(
+                "",
+                ORIGIN,
+                false,
+                vec![0; 32],
+                None,
+                None
+            )),
+            "invalid_config"
+        );
+        assert_eq!(
+            bad(ServerContext::new(
+                REALM,
+                "https://Example.com/",
+                false,
+                vec![0; 32],
+                None,
+                None
+            )),
+            "invalid_config"
+        );
+        let low = r#"{"alg":"argon2id","m_kib":1024,"t":1,"p":1}"#;
+        assert_eq!(
+            bad(ServerContext::new(
+                REALM,
+                ORIGIN,
+                false,
+                vec![0; 32],
+                Some(low.into()),
+                None
+            )),
+            "invalid_kdf_window"
+        );
+        let ctx = ServerContext::new(REALM, ORIGIN, false, vec![0; 32], None, None).unwrap();
+        assert_eq!(ctx.default_kdf().unwrap(), KDF);
+    }
+
+    #[test]
+    fn client_argument_errors() {
+        let k = alice();
+        let p = |purpose: &str, new: Option<&str>, mode: &str, binding: Option<&str>| {
+            prove(
+                k,
+                purpose,
+                new.map(str::to_owned),
+                REALM,
+                "alice",
+                mode,
+                binding.map(str::to_owned),
+                CID,
+                NONCE,
+            )
+            .err()
+            .unwrap()
+            .code()
+        };
+        let new = format!(
+            r#"{{"salt":"{SALT}","kdf":{KDF},"public_key":"2LmlPKmG5p52t8nSeQK1dDIHOHwZLlzDWdvcO4eLtCY"}}"#
+        );
+        assert_eq!(
+            p("login", Some(&new), "schnorr-v1", None),
+            "invalid_argument"
+        );
+        assert_eq!(p("upgrade", None, "schnorr-v1", None), "invalid_argument");
+        assert_eq!(p("reset", None, "schnorr-v1", None), "invalid_argument");
+        assert_eq!(p("login", None, "schnorr-v2", None), "invalid_argument");
+        assert_eq!(p("login", None, "schnorr-v1", Some("")), "empty_string");
+        let arr = format!(r#"["{SALT}",{KDF},"2LmlPKmG5p52t8nSeQK1dDIHOHwZLlzDWdvcO4eLtCY"]"#);
+        assert_eq!(
+            p("upgrade", Some(&arr), "schnorr-v1", None),
+            "invalid_argument"
+        );
+        let dup = new.replacen('{', &format!(r#"{{"salt":"{SALT}","#), 1);
+        assert_eq!(
+            p("upgrade", Some(&dup), "schnorr-v1", None),
+            "invalid_argument"
+        );
+        // A change-password proof works with a well-formed new record.
+        prove(
+            k,
+            "change-password",
+            Some(new),
+            REALM,
+            "alice",
+            "schnorr-v1",
+            None,
+            CID,
+            NONCE,
+        )
+        .unwrap();
+
+        assert_eq!(
+            normalize_password(String::new()).err().unwrap().code(),
+            "empty_string"
+        );
+        assert_eq!(
+            normalize_username("a\u{0007}").unwrap_err().code(),
+            "disallowed_code_point"
+        );
+        let pw = normalize_password("pw".to_owned()).unwrap();
+        let low = r#"{"alg":"argon2id","m_kib":1024,"t":1,"p":1}"#;
+        let e = derive_keypair(&pw, REALM, "alice", SALT, low, None)
+            .err()
+            .unwrap();
+        assert_eq!(e.code(), "kdf_params_out_of_window");
+        let e = derive_keypair(&pw, REALM, "alice", "AQID", KDF, None)
+            .err()
+            .unwrap();
+        assert_eq!(e.code(), "invalid_encoding");
+        let e = derive_keypair(&pw, REALM, "alice", SALT, "[]", None)
+            .err()
+            .unwrap();
+        assert_eq!(e.code(), "invalid_argument");
+    }
+
+    #[test]
+    fn backoff_and_lock_constants_follow_d041() {
+        assert_eq!(backoff_secs(4), 0.0);
+        assert_eq!(backoff_secs(5), 1.0);
+        assert_eq!(backoff_secs(6), 2.0);
+        assert_eq!(backoff_secs(15), 900.0);
+        assert_eq!(backoff_secs(u32::MAX), 900.0);
+        assert_eq!(lock_after_failures(), 50);
+    }
+
+    #[test]
+    fn times_from_js_are_strict() {
+        for t in [-1.0, 0.5, f64::NAN, f64::INFINITY, 1e13] {
+            assert!(
+                StoredChallenge::new(CID, NONCE, "alice", "login", t).is_err(),
+                "{t}"
+            );
+        }
+        // A stored challenge's username must already be normalized.
+        assert!(StoredChallenge::new(CID, NONCE, "Alice", "login", T0).is_err());
+    }
+}

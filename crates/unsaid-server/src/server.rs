@@ -210,7 +210,7 @@ where
     /// challenge atomically; check expiry, username and purpose; ask the rate limiter, which
     /// refuses during backoff and otherwise counts the attempt before anything is verified
     /// (SPEC §10.4); check the client binding (SPEC §13.3); decode `R` and `s` strictly;
-    /// verify with equal work for known and unknown users ([`Self::verify_proof`]). A success
+    /// verify with equal work for known and unknown users ([`verify_login_proof`]). A success
     /// clears the counter. A rejection that reaches the lock threshold calls
     /// [`UserStore::lock`], for known and unknown usernames alike; a locked record then rejects
     /// even a correct proof.
@@ -228,15 +228,7 @@ where
             .challenges
             .consume(&challenge_id)?
             .ok_or(AuthFault::UnknownChallenge)?;
-        if now >= challenge.expires_at {
-            return Err(AuthFault::ExpiredChallenge.into());
-        }
-        if challenge.username != username {
-            return Err(AuthFault::UsernameMismatch.into());
-        }
-        if challenge.purpose != ChallengePurpose::Login {
-            return Err(AuthFault::PurposeMismatch.into());
-        }
+        check_challenge(&challenge, &username, ChallengePurpose::Login, now)?;
         let lock_if_rejected = match self.limiter.begin_attempt(&username, now)? {
             Attempt::Verify { lock_if_rejected } => lock_if_rejected,
             Attempt::Limited { retry_after_secs } => {
@@ -262,29 +254,17 @@ where
         req: &LoginFinishRequest,
         challenge: &Challenge,
     ) -> Result<LoginSuccess, ServerError> {
-        let binding = self
-            .config
-            .accept_client_binding(req.client_binding.as_deref())
-            .ok_or(AuthFault::ClientBindingRejected)?;
-        let commitment =
-            Commitment::from_base64(&req.commitment).map_err(|_| AuthFault::MalformedCommitment)?;
-        let response =
-            Response::from_base64(&req.response).map_err(|_| AuthFault::MalformedResponse)?;
-        let proof = Proof::new(commitment, response);
-
+        let proof = decode_login_proof(&self.config, req)?;
         let record = self.users.find_by_username(username)?;
-        let accepted = self.verify_proof(
+        let user_id = verify_login_proof(
+            &self.config,
+            &self.secret,
             username,
-            record.as_ref(),
-            Purpose::Login,
-            binding,
             challenge,
             &proof,
+            record.as_ref(),
         )?;
-        match record {
-            Some(r) if bool::from(accepted) => Ok(LoginSuccess { user_id: r.user_id }),
-            _ => Err(AuthFault::ProofRejected.into()),
-        }
+        Ok(LoginSuccess { user_id })
     }
 
     /// Takes one token from `client`'s bucket for `endpoint` (SPEC §10.4). Runs before anything
@@ -300,62 +280,6 @@ where
                 Err(ServerError::RateLimited { retry_after_secs })
             }
         }
-    }
-
-    /// The equation step of SPEC §8.3 with the equal-work rule of §10.2, shared by every
-    /// proof-carrying endpoint (login now; change-password and upgrade in S14/S16).
-    ///
-    /// Both paths compute `X_dummy`, compress it, and decode one 32-byte key: the stored `X`
-    /// when a record exists, otherwise `X_dummy`'s own encoding. The key used is chosen with
-    /// `ConditionallySelectable`, and the result is `equation_ok & is_real_and_active`, combined
-    /// with `subtle` and with no early return (D-023), so an unknown user never succeeds.
-    fn verify_proof(
-        &self,
-        username: &NormalizedUsername,
-        record: Option<&UserRecord>,
-        purpose: Purpose,
-        binding: &[u8],
-        challenge: &Challenge,
-        proof: &Proof,
-    ) -> Result<Choice, ServerError> {
-        let dummy = self.secret.dummy_key(username)?;
-        let dummy_bytes = dummy.compress().to_bytes();
-        let (stored_bytes, exists, active, mode) = match record {
-            Some(r) => (
-                *r.public_key.as_bytes(),
-                Choice::from(1),
-                r.status.is_active(),
-                r.mode,
-            ),
-            None => (
-                dummy_bytes,
-                Choice::from(0),
-                Choice::from(0),
-                RecordMode::SchnorrV1,
-            ),
-        };
-        // A stored key that no longer decodes (a corrupted record) can only fail.
-        let (decoded, decoded_ok) = match PublicKey::from_bytes(&stored_bytes) {
-            Ok(pk) => (*pk.as_point(), Choice::from(1)),
-            Err(_) => (dummy, Choice::from(0)),
-        };
-        let use_stored = exists & decoded_ok;
-        let key_point = RistrettoPoint::conditional_select(&dummy, &decoded, use_stored);
-        // Neither candidate is the identity (`dummy_key` and the decoder exclude it).
-        let key = PublicKey::from_point(key_point)
-            .map_err(|_| ServerError::Internal(InternalFault::Invariant))?;
-        let ctx = ProofContext::new(
-            purpose,
-            self.config.realm(),
-            username,
-            mode.proof_mode(),
-            binding,
-            challenge.id,
-            challenge.nonce,
-        )
-        .map_err(|_| ServerError::Internal(InternalFault::Invariant))?;
-        let equation_ok = Choice::from(u8::from(verify(&ctx, &key, proof).is_ok()));
-        Ok(equation_ok & use_stored & active)
     }
 
     /// Creates and stores a fresh challenge for `username` and `purpose` (SPEC §8.4).
@@ -380,6 +304,163 @@ where
         self.challenges.put(challenge.clone())?;
         Ok(challenge)
     }
+}
+
+/// The challenge checks of SPEC §8.3, in order: not expired (valid while `now < expires_at`),
+/// issued for `username`, issued for `purpose`. Run after the challenge was consumed and before
+/// the attempt is counted by the rate limiter, so a stale or misdirected challenge never counts.
+///
+/// Shared by [`Server::login_finish`] and the transports that keep challenges themselves (the
+/// TypeScript server through WASM, D-042).
+///
+/// # Errors
+/// The uniform `401` ([`ServerError::InvalidCredentials`]) with [`AuthFault::ExpiredChallenge`],
+/// [`AuthFault::UsernameMismatch`] or [`AuthFault::PurposeMismatch`].
+pub fn check_challenge(
+    challenge: &Challenge,
+    username: &NormalizedUsername,
+    purpose: ChallengePurpose,
+    now: Timestamp,
+) -> Result<(), ServerError> {
+    if now >= challenge.expires_at {
+        return Err(AuthFault::ExpiredChallenge.into());
+    }
+    if challenge.username != *username {
+        return Err(AuthFault::UsernameMismatch.into());
+    }
+    if challenge.purpose != purpose {
+        return Err(AuthFault::PurposeMismatch.into());
+    }
+    Ok(())
+}
+
+/// The proof fields of a `login/finish` request after the client-binding check (SPEC §13.3) and
+/// strict decoding of `R` and `s`. Only [`decode_login_proof`] builds one, so
+/// [`verify_login_proof`] never sees a binding outside the accepted set.
+#[derive(Clone, Debug)]
+pub struct LoginProof<'c> {
+    /// The server's own copy of the accepted binding (borrowed from the [`ServerConfig`]).
+    binding: &'c [u8],
+    proof: Proof,
+}
+
+/// Checks a `login/finish` request's `client_binding` against the accept set
+/// ([`ServerConfig::accept_client_binding`]) and strictly decodes `commitment` and `response`
+/// (SPEC §8.3). Run after the attempt was counted: every failure here is a counted failure.
+///
+/// # Errors
+/// The uniform `401` with [`AuthFault::ClientBindingRejected`],
+/// [`AuthFault::MalformedCommitment`] or [`AuthFault::MalformedResponse`].
+pub fn decode_login_proof<'c>(
+    config: &'c ServerConfig,
+    req: &LoginFinishRequest,
+) -> Result<LoginProof<'c>, ServerError> {
+    let binding = config
+        .accept_client_binding(req.client_binding.as_deref())
+        .ok_or(AuthFault::ClientBindingRejected)?;
+    let commitment =
+        Commitment::from_base64(&req.commitment).map_err(|_| AuthFault::MalformedCommitment)?;
+    let response =
+        Response::from_base64(&req.response).map_err(|_| AuthFault::MalformedResponse)?;
+    Ok(LoginProof {
+        binding,
+        proof: Proof::new(commitment, response),
+    })
+}
+
+/// The last step of `login/finish` (SPEC §8.3, §10.2): verifies a login proof against `record`
+/// (`None` for an unknown username) with equal work for known and unknown users, and returns the
+/// user id on success.
+///
+/// `challenge` must be the consumed challenge that passed [`check_challenge`] for `username`
+/// and [`ChallengePurpose::Login`]; its id and nonce enter the transcript. The work is the same
+/// whether or not `record` exists or is active (D-040 (7)); see the module-private
+/// `verify_proof`. Shared by [`Server::login_finish`] and the WASM helpers (D-042).
+///
+/// # Errors
+/// The uniform `401` with [`AuthFault::ProofRejected`] for a wrong proof, an unknown username or
+/// a record that is not active; `500` ([`InternalFault::Invariant`]) if an internal invariant
+/// fails.
+pub fn verify_login_proof(
+    config: &ServerConfig,
+    secret: &ServerSecret,
+    username: &NormalizedUsername,
+    challenge: &Challenge,
+    proof: &LoginProof<'_>,
+    record: Option<&UserRecord>,
+) -> Result<UserId, ServerError> {
+    let accepted = verify_proof(
+        config,
+        secret,
+        username,
+        record,
+        Purpose::Login,
+        proof.binding,
+        challenge,
+        &proof.proof,
+    )?;
+    match record {
+        Some(r) if bool::from(accepted) => Ok(r.user_id),
+        _ => Err(AuthFault::ProofRejected.into()),
+    }
+}
+
+/// The equation step of SPEC §8.3 with the equal-work rule of §10.2, shared by every
+/// proof-carrying endpoint (login now; change-password and upgrade in S14/S16).
+///
+/// Both paths compute `X_dummy`, compress it, and decode one 32-byte key: the stored `X`
+/// when a record exists, otherwise `X_dummy`'s own encoding. The key used is chosen with
+/// `ConditionallySelectable`, and the result is `equation_ok & is_real_and_active`, combined
+/// with `subtle` and with no early return (D-023), so an unknown user never succeeds.
+#[allow(clippy::too_many_arguments)]
+fn verify_proof(
+    config: &ServerConfig,
+    secret: &ServerSecret,
+    username: &NormalizedUsername,
+    record: Option<&UserRecord>,
+    purpose: Purpose,
+    binding: &[u8],
+    challenge: &Challenge,
+    proof: &Proof,
+) -> Result<Choice, ServerError> {
+    let dummy = secret.dummy_key(username)?;
+    let dummy_bytes = dummy.compress().to_bytes();
+    let (stored_bytes, exists, active, mode) = match record {
+        Some(r) => (
+            *r.public_key.as_bytes(),
+            Choice::from(1),
+            r.status.is_active(),
+            r.mode,
+        ),
+        None => (
+            dummy_bytes,
+            Choice::from(0),
+            Choice::from(0),
+            RecordMode::SchnorrV1,
+        ),
+    };
+    // A stored key that no longer decodes (a corrupted record) can only fail.
+    let (decoded, decoded_ok) = match PublicKey::from_bytes(&stored_bytes) {
+        Ok(pk) => (*pk.as_point(), Choice::from(1)),
+        Err(_) => (dummy, Choice::from(0)),
+    };
+    let use_stored = exists & decoded_ok;
+    let key_point = RistrettoPoint::conditional_select(&dummy, &decoded, use_stored);
+    // Neither candidate is the identity (`dummy_key` and the decoder exclude it).
+    let key = PublicKey::from_point(key_point)
+        .map_err(|_| ServerError::Internal(InternalFault::Invariant))?;
+    let ctx = ProofContext::new(
+        purpose,
+        config.realm(),
+        username,
+        mode.proof_mode(),
+        binding,
+        challenge.id,
+        challenge.nonce,
+    )
+    .map_err(|_| ServerError::Internal(InternalFault::Invariant))?;
+    let equation_ok = Choice::from(u8::from(verify(&ctx, &key, proof).is_ok()));
+    Ok(equation_ok & use_stored & active)
 }
 
 /// `N` bytes from the operating system RNG.

@@ -13,6 +13,10 @@
 //!   username/purpose/expiry checks, the client-binding accept set, strict proof decoding, and
 //!   verification against the stored key or the dummy key `X_dummy` with equal work. Every
 //!   authentication failure is the same [`ServerError::InvalidCredentials`].
+//! - The storage-free steps of `login/finish` are public free functions, [`check_challenge`],
+//!   [`decode_login_proof`] and [`verify_login_proof`], for transports that keep their own
+//!   storage (the TypeScript server through `unsaid-wasm`, D-042). [`Server`] calls the same
+//!   functions, so the two paths cannot drift.
 //!
 //! - Rate limiting and lockout (SPEC §10.4): a per-IP token bucket on `register` and
 //!   `login/start`; per-account backoff checked and counted atomically before every proof
@@ -60,7 +64,10 @@ pub use messages::{
 };
 pub use record::{NormalizedEmail, RecordMode, Status, UserId, UserRecord};
 pub use secret::ServerSecret;
-pub use server::{LoginSuccess, Registration, Server};
+pub use server::{
+    LoginProof, LoginSuccess, Registration, Server, check_challenge, decode_login_proof,
+    verify_login_proof,
+};
 pub use store::{
     Admission, Attempt, BackendError, Challenge, ChallengePurpose, ChallengeStore, Clock,
     InsertOutcome, RateLimiter, UserStore,
