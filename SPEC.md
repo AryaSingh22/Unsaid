@@ -153,7 +153,8 @@ X = x · G
   - floor `kdf_floor` = `m_kib ≥ 19456, t ≥ 2, p ≥ 1` (built into the client; it stays at the *oldest still-accepted*
     parameters when the default is raised, so old records can still log in and upgrade);
   - ceiling `kdf_ceiling` = `m_kib ≤ 262144` (256 MiB), `t ≤ 10`, `p ≤ 4` (build-time config);
-  - `alg` must be `"argon2id"`.
+  - `alg` must be `"argon2id"`;
+  - `m_kib ≥ 8·p` (Argon2's own minimum; unreachable with the default floor, R1 M4 / D-040 (1)).
   Outside the window the client aborts without deriving or sending anything; the server answers `400 invalid_request`.
   Wrap mode (§9.6): the client also requires `4 ≤ bcrypt.cost ≤ 16`.
 - The client always runs the KDF in a **Web Worker** so the UI does not freeze.
@@ -411,11 +412,14 @@ Mitigations: upgrade at login (§9.5); an operator command (S16) that forces res
 - A successful login resets the account counter.
 - Limits apply to unknown usernames too (keyed by normalized username), so they do not reveal existence.
 - When a username is registered (record created), its failure counter is reset, so nobody can pre-lock a name before its owner signs up (M14).
+- **Only verifications count (D-041 (1)).** An attempt refused during backoff is not verified and does not count; otherwise anyone could lock any account in minutes.
+- **Per-IP buckets (D-041 (3)):** one bucket per endpoint (`register` and `login/start` do not share), keyed by the full IPv4 address (IPv4-mapped IPv6 included) or the IPv6 /64.
+- **Counter expiry (D-048):** a per-account counter with no counted attempt for 30 days starts again from zero, and the store may delete it (MongoDB: a TTL index), so counters for names nobody tries do not grow without bound. A lock lives on the record and does not expire.
 
 ### 10.5 Sessions
 - 32 random bytes → cookie `__Host-unsaid_session` (`HttpOnly; Secure; SameSite=Lax; Path=/`, no `Domain`), stored as SHA-256 in the DB. The `__Host-` prefix stops sibling subdomains from setting or overwriting it (cookie tossing / session fixation). Browsers treat `http://localhost` as secure, so local dev still works (D-027).
 - **CSRF (D-027):** `SameSite` is per *site*, not per origin, and does not stop login CSRF. So every `POST` endpoint:
-  - requires exactly `Content-Type: application/json` (HTML forms cannot send it; cross-origin `fetch` with it needs a CORS preflight, which the router does not grant) → otherwise `400 invalid_request`;
+  - requires exactly `Content-Type: application/json`, case-insensitive, **with no parameters** (`application/json; charset=utf-8` is also rejected, D-044 (2)) (HTML forms cannot send it; cross-origin `fetch` with it needs a CORS preflight, which the router does not grant) → otherwise `400 invalid_request`;
   - checks the `Origin` header against `allowed_origins` (default: `expected_origin`); a missing or foreign `Origin` → `403 {"error":"forbidden_origin"}`. Login CSRF (planting the attacker's session in the victim's browser) is blocked by the same check.
 - Default absolute lifetime 24 h, idle 2 h; configurable.
 - Revocation API: per session, all sessions for a user.
@@ -423,7 +427,7 @@ Mitigations: upgrade at login (§9.5); an operator command (S16) that forces res
 
 ### 10.6 Logging rules
 Never log: password, `pw_bytes`, `x`, `r`, `s`, KDF output, session tokens, reset tokens, email-verification tokens, upgrade tokens, `server_secret`, OPAQUE `ServerSetup` (same list as CLAUDE.md rule 3).
-Log: event type, user reference, result, coarse IP (/24 or /48), timestamp. The user reference for every **pre-auth** event (login/start, failed finish, register, reset request, legacy login) is `HMAC-SHA256(server_secret, "unsaid/log-user/" || username_norm)` (email for reset requests), whether or not the user exists; `user_id` is logged only after successful authentication. Otherwise a log reader learns which usernames exist (D-029). A CI grep check (S11) fails the build on obvious violations.
+Log: event type, user reference, result, coarse IP (/24 or /48), timestamp. The user reference for every **pre-auth** event (login/start, failed finish, register, reset request, legacy login) is `HMAC-SHA256(server_secret, "unsaid/log-user/" || username_norm)` (email for reset requests), whether or not the user exists; `user_id` is logged only after successful authentication. Otherwise a log reader learns which usernames exist (D-029). A CI grep check (S11) fails the build on obvious violations. The event schema is in `docs/logging.md`.
 
 ### 10.7 Challenge store
 Interface with `put(challenge)`, `consume(challenge_id) -> Option<Challenge>` (atomic delete-on-read). MongoDB implementation: TTL index on `expires_at` + `findOneAndDelete`.
@@ -518,7 +522,7 @@ React + Express + MongoDB. Side-by-side "Legacy (bcrypt, password sent)" vs "Uns
 ```
 unsaid/
 ├── CLAUDE.md  SPEC.md  PLAN.md  DECISIONS.md  README.md  SECURITY.md  LICENSE-MIT  LICENSE-APACHE
-├── docs/            protocol.md threat-model.md security.md benchmarks.md code-integrity.md pq-roadmap.md reviews/
+├── docs/            protocol.md threat-model.md security.md benchmarks.md logging.md code-integrity.md pq-roadmap.md reviews/
 ├── crates/
 │   ├── unsaid-core/       # types, encoding, normalization, KDF, transcript, Schnorr prove/verify
 │   ├── unsaid-server/     # server state machine, traits (UserStore, ChallengeStore, RateLimiter, Clock)
@@ -550,18 +554,22 @@ await unsaid.completeReset({ token, newPassword });
 ```ts
 app.use("/unsaid", unsaidRouter({
   realm: "example.com",
+  expectedOrigin: "https://example.com",     // §13.3 origin binding; default for allowedOrigins
   serverSecret: process.env.UNSAID_SERVER_SECRET,
-  opaqueServerSetup: process.env.UNSAID_OPAQUE_SETUP,   // mode 3
   stores: mongoStores(db),
-  mail: mailer,
-  policy: { minLength: 15, requireProof: false },
-  rateLimit: { /* §10.4 defaults */ },
+  rateLimit: { ip: { capacity: 30, periodSecs: 60 } },   // §10.4 defaults
+  sessions: { absoluteSecs: 86_400, idleSecs: 7_200 },   // §10.5 defaults
   requireOriginBinding: false,
   allowedOrigins: ["https://example.com"],   // §10.5 CSRF Origin check
   onPrimaryAuthSuccess: async (user) => "done",
+  // Not accepted yet: each arrives with its card, and until then passing it throws (D-044 (1)):
+  // mail: mailer,                                         // S13
+  // opaqueServerSetup: process.env.UNSAID_OPAQUE_SETUP,   // S20, mode 3
+  // policy: { minLength: 15, requireProof: false },       // S30
 }));
 app.get("/me", requireSession(), handler);
 ```
+Unknown option keys (top level, `rateLimit`, `rateLimit.ip`, `sessions`) and mistyped values throw at runtime, not only in TypeScript (R2 I3). After a WASM trap the router answers `500` and exits the process (D-049); run it under a supervisor.
 
 ### 15.3 Rust API (core)
 ```rust
@@ -571,6 +579,12 @@ pub fn derive_keypair(pw: &NormalizedPassword, realm: &[u8], username_norm: &Nor
 pub fn prove(ctx: &ProofContext, sk: &SecretKey, pk: &PublicKey) -> Proof;              // ctx = purpose (carries action), realm, username (&NormalizedUsername), mode, binding, challenge_id, nonce (D-036, D-039)
 pub fn verify(ctx: &ProofContext, pk: &PublicKey, proof: &Proof) -> Result<(), Error>;
 ```
+
+### 15.4 WASM API (`unsaid-wasm`, D-042)
+One build for both sides (D-007), targets `web` (browser, `@unsaid/client`'s Worker) and `nodejs` (`@unsaid/server`). Errors are thrown as `UnsaidError {code, status?, reason}` (data-free; `status` set when it maps to an HTTP answer). Secrets stay inside opaque handles that the caller `free()`s.
+- **Client:** `normalizePassword(pw) → NormalizedPassword`, `normalizeUsername(u) → string`, `deriveKeypair(pw, realm, username, salt, kdfJson, kdfCeiling?) → KeyPair` (`publicKey`), `prove(key, purpose, newRecord?, realm, username, mode, clientBinding?, challengeId, nonce) → Proof` (`commitment`, `response`).
+- **Server, free functions:** `decodeLoginStartRequest(body) → username`, `decodeLoginFinishRequest(body) → LoginFinish` (`username`, `challengeId`), `decodeUserRecord(json) → canonical json`, `backoffSecs(failures)`, `lockAfterFailures()`, `accountCounterTtlSecs()` (D-048); class `StoredChallenge(id, nonce, username, purpose, expiresAt)`.
+- **Server, `ServerContext(realm, expectedOrigin, requireOriginBinding, serverSecret, kdfCeiling?, defaultKdf?)`:** `defaultKdf`, `fakeSalt(username)`, `logUserRef(username)` (§10.6), `loginStartParams(username, recordJson?)` (equal work, D-046), `decodeRegisterRequest(body)`, `checkLoginChallenge(finish, challenge, now)`, `verifyLoginProof(finish, challenge, recordJson?) → user_id`. The order a transport calls them in is the header comment of `packages/server/src/router.ts`.
 
 ---
 
