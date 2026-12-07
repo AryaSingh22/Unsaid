@@ -79,7 +79,7 @@ Next: <next card id>
 | R1 | Crypto core review | 1 | ✅ (findings in docs/reviews/R1.md) |
 | R1f | Crypto core review fixes (I1, I2, M1, M2, M3, M7; M4/M5 → S07, M6 → S09) | 1 | ✅ (tag `review-R1` after merge) |
 | S07 | Server state machine + traits (+ R1 M4, M5) | 2 | ✅ |
-| S08 | Rate limiting + lockout | 2 | ⬜ |
+| S08 | Rate limiting + lockout | 2 | ✅ |
 | S09 | WASM bindings | 2 | ⬜ |
 | S10 | @unsaid/client | 2 | ⬜ |
 | S11 | @unsaid/server (Express + Mongo + sessions) | 2 | ⬜ |

@@ -1,5 +1,7 @@
 //! The server state machine: `register`, `login/start`, `login/finish` (SPEC §8.3, §8.4, §10).
 
+use std::net::IpAddr;
+
 use curve25519_dalek::ristretto::RistrettoPoint;
 use rand_core::{OsRng, RngCore};
 use subtle::{Choice, ConditionallySelectable};
@@ -10,14 +12,15 @@ use unsaid_core::{
 
 use crate::config::ServerConfig;
 use crate::error::{AuthFault, InternalFault, RequestFault, ServerError};
+use crate::limit::{IpEndpoint, IpKey};
 use crate::messages::{
     LoginFinishRequest, LoginStartRequest, LoginStartResponse, RegisterRequest, StatusBody,
 };
 use crate::record::{NormalizedEmail, RecordMode, Status, UserId, UserRecord};
 use crate::secret::ServerSecret;
 use crate::store::{
-    Admission, BackendError, Challenge, ChallengePurpose, ChallengeStore, Clock, InsertOutcome,
-    RateLimiter, UserStore,
+    Admission, Attempt, BackendError, Challenge, ChallengePurpose, ChallengeStore, Clock,
+    InsertOutcome, RateLimiter, UserStore,
 };
 
 /// Result of [`Server::register`].
@@ -114,17 +117,24 @@ where
         &self.limiter
     }
 
-    /// `POST /register` (SPEC §8.4, §10.3).
+    /// `POST /register` (SPEC §8.4, §10.3, §10.4).
     ///
-    /// Validates the request (username and email normalization, KDF window; `salt` and
-    /// `public_key` were strictly decoded with the body), then stores a
-    /// `pending_verification` record with **one** [`UserStore::insert_if_absent`] call on both
-    /// the free and the taken path. Both paths return `Ok` with the same response.
+    /// Takes a token from `client`'s `register` bucket first. Then validates the request
+    /// (username and email normalization, KDF window; `salt` and `public_key` were strictly
+    /// decoded with the body), stores a `pending_verification` record with **one**
+    /// [`UserStore::insert_if_absent`] call, and calls [`RateLimiter::record_registration`]
+    /// once, on both the free and the taken path. Both paths return `Ok` with the same
+    /// response.
     ///
     /// # Errors
-    /// `400` ([`ServerError::InvalidRequest`]) for an invalid request; `500` for a backend
-    /// failure.
-    pub fn register(&self, req: &RegisterRequest) -> Result<Registration, ServerError> {
+    /// `429` ([`ServerError::RateLimited`]) when `client`'s bucket is empty; `400`
+    /// ([`ServerError::InvalidRequest`]) for an invalid request; `500` for a backend failure.
+    pub fn register(
+        &self,
+        client: IpAddr,
+        req: &RegisterRequest,
+    ) -> Result<Registration, ServerError> {
+        self.admit_ip(IpEndpoint::Register, client)?;
         let username = normalize_username(&req.username).map_err(RequestFault::Username)?;
         let email = NormalizedEmail::parse(&req.email).ok_or(RequestFault::Email)?;
         self.config
@@ -136,7 +146,7 @@ where
         let record = UserRecord {
             record_version: UserRecord::VERSION,
             mode: RecordMode::SchnorrV1,
-            username,
+            username: username.clone(),
             user_id,
             salt: req.salt,
             kdf: req.kdf,
@@ -151,19 +161,30 @@ where
             InsertOutcome::Inserted => Some(user_id),
             InsertOutcome::AlreadyExists => None,
         };
+        // A new record starts with a clean counter (SPEC §10.4 M14); a taken name resets nothing.
+        self.limiter
+            .record_registration(&username, created.is_some())?;
         Ok(Registration { created })
     }
 
-    /// `POST /login/start` (SPEC §8.4, §10.2).
+    /// `POST /login/start` (SPEC §8.4, §10.2, §10.4).
     ///
-    /// Always computes the fake salt, then answers with the record's salt, `kdf` and mode, or
+    /// Takes a token from `client`'s `login/start` bucket first. Per-account backoff does not
+    /// apply here: challenges keep being issued during backoff, and the limit is enforced at
+    /// finish (SPEC §10.4). Always computes the fake salt, then answers with the record's salt, `kdf` and mode, or
     /// for an unknown username with the fake template (fake salt, current default `kdf`,
     /// `schnorr-v1`). Pending and locked records answer like active ones (OQ-16). Either way a
     /// real challenge is stored.
     ///
     /// # Errors
-    /// `400` if the username fails normalization; `500` for a backend failure.
-    pub fn login_start(&self, req: &LoginStartRequest) -> Result<LoginStartResponse, ServerError> {
+    /// `429` ([`ServerError::RateLimited`]) when `client`'s bucket is empty; `400` if the
+    /// username fails normalization; `500` for a backend failure.
+    pub fn login_start(
+        &self,
+        client: IpAddr,
+        req: &LoginStartRequest,
+    ) -> Result<LoginStartResponse, ServerError> {
+        self.admit_ip(IpEndpoint::LoginStart, client)?;
         let username = normalize_username(&req.username).map_err(RequestFault::Username)?;
         // Equal work (SPEC §10.2 M4): every start computes the fake salt.
         let fake_salt = self.secret.fake_salt(&username)?;
@@ -186,14 +207,18 @@ where
     /// `POST /login/finish` (SPEC §8.3).
     ///
     /// Order: normalize the username (`400` on failure); decode `challenge_id`; **consume** the
-    /// challenge atomically; check expiry, username and purpose; count the attempt with the rate
-    /// limiter (SPEC §10.4); check the client binding (SPEC §13.3); decode `R` and `s` strictly;
-    /// verify with equal work for known and unknown users ([`Self::verify_proof`]).
+    /// challenge atomically; check expiry, username and purpose; ask the rate limiter, which
+    /// refuses during backoff and otherwise counts the attempt before anything is verified
+    /// (SPEC §10.4); check the client binding (SPEC §13.3); decode `R` and `s` strictly;
+    /// verify with equal work for known and unknown users ([`Self::verify_proof`]). A success
+    /// clears the counter. A rejection that reaches the lock threshold calls
+    /// [`UserStore::lock`], for known and unknown usernames alike; a locked record then rejects
+    /// even a correct proof.
     ///
     /// # Errors
     /// `401` ([`ServerError::InvalidCredentials`]) for every authentication failure, with the
-    /// reason for logs only; `429` when the rate limiter refuses; `400` for a bad username;
-    /// `500` for a backend failure.
+    /// reason for logs only; `429` during backoff; `400` for a bad username; `500` for a backend
+    /// failure.
     pub fn login_finish(&self, req: &LoginFinishRequest) -> Result<LoginSuccess, ServerError> {
         let username = normalize_username(&req.username).map_err(RequestFault::Username)?;
         let challenge_id = ChallengeId::from_base64(&req.challenge_id)
@@ -212,11 +237,31 @@ where
         if challenge.purpose != ChallengePurpose::Login {
             return Err(AuthFault::PurposeMismatch.into());
         }
-        if let Admission::Limited { retry_after_secs } =
-            self.limiter.begin_attempt(&username, now)?
-        {
-            return Err(ServerError::RateLimited { retry_after_secs });
+        let lock_if_rejected = match self.limiter.begin_attempt(&username, now)? {
+            Attempt::Verify { lock_if_rejected } => lock_if_rejected,
+            Attempt::Limited { retry_after_secs } => {
+                return Err(ServerError::RateLimited { retry_after_secs });
+            }
+        };
+        let result = self.finish_counted(&username, req, &challenge);
+        match &result {
+            Ok(_) => self.limiter.record_success(&username)?,
+            Err(ServerError::InvalidCredentials(_)) if lock_if_rejected => {
+                self.users.lock(&username, now)?;
+            }
+            Err(_) => {}
         }
+        result
+    }
+
+    /// The part of `login/finish` after the attempt was counted: binding, strict proof
+    /// decoding, record lookup and verification. Every failure here is a counted failure.
+    fn finish_counted(
+        &self,
+        username: &NormalizedUsername,
+        req: &LoginFinishRequest,
+        challenge: &Challenge,
+    ) -> Result<LoginSuccess, ServerError> {
         let binding = self
             .config
             .accept_client_binding(req.client_binding.as_deref())
@@ -227,21 +272,33 @@ where
             Response::from_base64(&req.response).map_err(|_| AuthFault::MalformedResponse)?;
         let proof = Proof::new(commitment, response);
 
-        let record = self.users.find_by_username(&username)?;
+        let record = self.users.find_by_username(username)?;
         let accepted = self.verify_proof(
-            &username,
+            username,
             record.as_ref(),
             Purpose::Login,
             binding,
-            &challenge,
+            challenge,
             &proof,
         )?;
         match record {
-            Some(r) if bool::from(accepted) => {
-                self.limiter.record_success(&username)?;
-                Ok(LoginSuccess { user_id: r.user_id })
-            }
+            Some(r) if bool::from(accepted) => Ok(LoginSuccess { user_id: r.user_id }),
             _ => Err(AuthFault::ProofRejected.into()),
+        }
+    }
+
+    /// Takes one token from `client`'s bucket for `endpoint` (SPEC §10.4). Runs before anything
+    /// that depends on the username, so a `429` here is identical for known and unknown names.
+    fn admit_ip(&self, endpoint: IpEndpoint, client: IpAddr) -> Result<(), ServerError> {
+        let now = self.clock.now()?;
+        match self
+            .limiter
+            .take_ip_token(endpoint, IpKey::new(client), now)?
+        {
+            Admission::Proceed => Ok(()),
+            Admission::Limited { retry_after_secs } => {
+                Err(ServerError::RateLimited { retry_after_secs })
+            }
         }
     }
 

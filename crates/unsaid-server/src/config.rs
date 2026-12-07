@@ -26,6 +26,9 @@ pub enum ConfigError {
     /// The challenge TTL is zero.
     #[error("invalid challenge ttl")]
     InvalidChallengeTtl,
+    /// A per-IP rate has a zero capacity or period (SPEC §10.4).
+    #[error("invalid per-ip rate")]
+    InvalidIpRate,
 }
 
 /// Server configuration.

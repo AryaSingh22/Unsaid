@@ -17,12 +17,13 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use unsaid_core::Timestamp;
 use unsaid_server::{
-    InMemoryChallengeStore, InMemoryUserStore, LoginFinishRequest, LoginStartRequest,
-    LoginStartResponse, ManualClock, NoRateLimit, RegisterRequest, Server, ServerConfig,
+    InMemoryChallengeStore, InMemoryRateLimiter, InMemoryUserStore, LoginFinishRequest,
+    LoginStartRequest, LoginStartResponse, ManualClock, RegisterRequest, Server, ServerConfig,
     ServerSecret, decode_request,
 };
 
-type FuzzServer = Server<InMemoryUserStore, InMemoryChallengeStore, ManualClock, NoRateLimit>;
+type FuzzServer =
+    Server<InMemoryUserStore, InMemoryChallengeStore, ManualClock, InMemoryRateLimiter>;
 
 static SERVER: LazyLock<FuzzServer> = LazyLock::new(|| {
     Server::new(
@@ -31,7 +32,9 @@ static SERVER: LazyLock<FuzzServer> = LazyLock::new(|| {
         InMemoryUserStore::new(),
         InMemoryChallengeStore::new(),
         ManualClock::new(Timestamp::from_unix_seconds(1_800_000_000).expect("time")),
-        NoRateLimit,
+        // No challenge is ever issued, so `login/finish` fails at `consume` and never reaches
+        // the limiter: the 400/401 oracle holds with the real one.
+        InMemoryRateLimiter::default(),
     )
 });
 

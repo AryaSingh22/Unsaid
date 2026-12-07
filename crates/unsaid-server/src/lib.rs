@@ -14,9 +14,13 @@
 //!   verification against the stored key or the dummy key `X_dummy` with equal work. Every
 //!   authentication failure is the same [`ServerError::InvalidCredentials`].
 //!
+//! - Rate limiting and lockout (SPEC §10.4): a per-IP token bucket on `register` and
+//!   `login/start`; per-account backoff checked and counted atomically before every proof
+//!   verification, for unknown usernames too; a lock at [`LOCK_AFTER_FAILURES`]; a reset on
+//!   success and on registration of a new record.
+//!
 //! Storage is behind traits ([`UserStore`], [`ChallengeStore`], [`Clock`], [`RateLimiter`]) with
-//! in-memory implementations for tests and single-process use. [`RateLimiter`] is a stub until
-//! S08 ([`NoRateLimit`]).
+//! in-memory implementations for tests and single-process use ([`InMemoryRateLimiter`]).
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 // Rule 5 (CLAUDE.md): no panics on untrusted input. Tests may unwrap.
@@ -32,6 +36,7 @@
 
 mod config;
 mod error;
+mod limit;
 mod memory;
 mod messages;
 mod record;
@@ -42,6 +47,10 @@ mod store;
 
 pub use config::{ConfigError, DEFAULT_CHALLENGE_TTL_SECS, ServerConfig};
 pub use error::{AuthFault, InternalFault, RequestFault, ServerError};
+pub use limit::{
+    BACKOFF_AFTER_FAILURES, BACKOFF_BASE_SECS, BACKOFF_CAP_SECS, InMemoryRateLimiter, IpEndpoint,
+    IpKey, IpRateConfig, LOCK_AFTER_FAILURES, backoff_secs,
+};
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub use memory::SystemClock;
 pub use memory::{InMemoryChallengeStore, InMemoryUserStore, ManualClock};
@@ -53,6 +62,6 @@ pub use record::{NormalizedEmail, RecordMode, Status, UserId, UserRecord};
 pub use secret::ServerSecret;
 pub use server::{LoginSuccess, Registration, Server};
 pub use store::{
-    Admission, BackendError, Challenge, ChallengePurpose, ChallengeStore, Clock, InsertOutcome,
-    NoRateLimit, RateLimiter, UserStore,
+    Admission, Attempt, BackendError, Challenge, ChallengePurpose, ChallengeStore, Clock,
+    InsertOutcome, RateLimiter, UserStore,
 };

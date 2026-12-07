@@ -2,6 +2,7 @@
 //! clock, and a client that derives real keys (Argon2id, kdf_v1) and proves like the SDK will.
 #![allow(dead_code)] // Each test binary uses a different subset.
 
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::LazyLock;
 
 use unsaid_core::{
@@ -9,14 +10,46 @@ use unsaid_core::{
     Timestamp, WEB_UNBOUND, derive_keypair, kdf_v1, normalize_password, normalize_username, prove,
 };
 use unsaid_server::{
-    InMemoryChallengeStore, InMemoryUserStore, LoginFinishRequest, LoginStartRequest,
-    LoginStartResponse, ManualClock, NoRateLimit, RateLimiter, RegisterRequest, Server,
-    ServerConfig, ServerSecret, Status,
+    Admission, Attempt, BackendError, InMemoryChallengeStore, InMemoryUserStore, IpEndpoint, IpKey,
+    LoginFinishRequest, LoginStartRequest, LoginStartResponse, ManualClock, RateLimiter,
+    RegisterRequest, Server, ServerConfig, ServerSecret, Status,
 };
 
 pub const REALM: &[u8] = b"example.com";
 pub const ORIGIN: &str = "https://example.com";
 pub const T0: u64 = 1_800_000_000;
+/// The client address used by tests that do not care about it (TEST-NET-1).
+pub const IP: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
+
+/// A limiter that never limits, for the S07 tests that are not about rate limiting. Not part
+/// of the crate's API, so a deployment cannot pick it by mistake.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoRateLimit;
+
+impl RateLimiter for NoRateLimit {
+    fn begin_attempt(&self, _: &NormalizedUsername, _: Timestamp) -> Result<Attempt, BackendError> {
+        Ok(Attempt::Verify {
+            lock_if_rejected: false,
+        })
+    }
+
+    fn record_success(&self, _: &NormalizedUsername) -> Result<(), BackendError> {
+        Ok(())
+    }
+
+    fn record_registration(&self, _: &NormalizedUsername, _: bool) -> Result<(), BackendError> {
+        Ok(())
+    }
+
+    fn take_ip_token(
+        &self,
+        _: IpEndpoint,
+        _: IpKey,
+        _: Timestamp,
+    ) -> Result<Admission, BackendError> {
+        Ok(Admission::Proceed)
+    }
+}
 
 pub type TestServer<L = NoRateLimit> =
     Server<InMemoryUserStore, InMemoryChallengeStore, ManualClock, L>;
@@ -136,7 +169,7 @@ impl Client {
 
 /// Registers `client` and activates the record (email verification arrives in S13).
 pub fn register_active<L: RateLimiter>(server: &TestServer<L>, client: &Client) {
-    let reg = server.register(&client.register_request()).unwrap();
+    let reg = server.register(IP, &client.register_request()).unwrap();
     assert!(reg.created.is_some(), "username was free");
     assert!(
         server

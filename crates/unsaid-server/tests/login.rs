@@ -10,9 +10,9 @@ use unsaid_core::{
     ChallengeId, KdfParams, Nonce, NormalizedUsername, Timestamp, kdf_v1, normalize_username,
 };
 use unsaid_server::{
-    Admission, AuthFault, BackendError, Challenge, ChallengePurpose, ChallengeStore,
-    LoginFinishRequest, LoginStartRequest, RateLimiter, RecordMode, RegisterRequest, RequestFault,
-    ServerError, Status, UserStore, decode_request,
+    Admission, Attempt, AuthFault, BackendError, Challenge, ChallengePurpose, ChallengeStore,
+    IpEndpoint, IpKey, LoginFinishRequest, LoginStartRequest, RateLimiter, RecordMode,
+    RegisterRequest, RequestFault, ServerError, Status, UserStore, decode_request,
 };
 
 fn auth_fault(e: ServerError) -> AuthFault {
@@ -37,7 +37,7 @@ fn assert_uniform_401(e: &ServerError) {
 #[test]
 fn real_login_works() {
     let server = server();
-    let reg = server.register(&ALICE.register_request()).unwrap();
+    let reg = server.register(IP, &ALICE.register_request()).unwrap();
     let user_id = reg.created.unwrap();
     assert_eq!(
         serde_json::to_string(&reg.response()).unwrap(),
@@ -48,7 +48,7 @@ fn real_login_works() {
         .set_status(&ALICE.username, Status::Active)
         .unwrap();
 
-    let start = server.login_start(&ALICE.start_request()).unwrap();
+    let start = server.login_start(IP, &ALICE.start_request()).unwrap();
     assert_eq!(start.salt, ALICE.salt);
     assert_eq!(start.kdf, ALICE.kdf);
     assert_eq!(start.mode, RecordMode::SchnorrV1);
@@ -70,7 +70,10 @@ fn real_login_through_json_bodies() {
     register_active(&server, &ALICE);
     let start_body = serde_json::to_vec(&ALICE.start_request()).unwrap();
     let start = server
-        .login_start(&decode_request::<LoginStartRequest>(&start_body).unwrap())
+        .login_start(
+            IP,
+            &decode_request::<LoginStartRequest>(&start_body).unwrap(),
+        )
         .unwrap();
     // The client decodes the response strictly and proves over it.
     let wire = serde_json::to_string(&start).unwrap();
@@ -84,7 +87,7 @@ fn real_login_through_json_bodies() {
 fn wrong_password_fails() {
     let server = server();
     register_active(&server, &ALICE);
-    let start = server.login_start(&ALICE.start_request()).unwrap();
+    let start = server.login_start(IP, &ALICE.start_request()).unwrap();
     let e = server
         .login_finish(&ALICE_WRONG_PASSWORD.finish_request(&start, None))
         .unwrap_err();
@@ -98,7 +101,7 @@ fn wrong_password_fails() {
 fn replayed_finish_fails() {
     let server = server();
     register_active(&server, &ALICE);
-    let start = server.login_start(&ALICE.start_request()).unwrap();
+    let start = server.login_start(IP, &ALICE.start_request()).unwrap();
     let req = ALICE.finish_request(&start, None);
     assert!(server.login_finish(&req).is_ok());
     let e = server.login_finish(&req).unwrap_err();
@@ -110,7 +113,7 @@ fn replayed_finish_fails() {
 fn a_failed_finish_also_consumes_the_challenge() {
     let server = server();
     register_active(&server, &ALICE);
-    let start = server.login_start(&ALICE.start_request()).unwrap();
+    let start = server.login_start(IP, &ALICE.start_request()).unwrap();
     assert!(
         server
             .login_finish(&ALICE_WRONG_PASSWORD.finish_request(&start, None))
@@ -130,7 +133,7 @@ fn expired_challenge_fails() {
     register_active(&server, &ALICE);
 
     // Still valid one second before expiry.
-    let start = server.login_start(&ALICE.start_request()).unwrap();
+    let start = server.login_start(IP, &ALICE.start_request()).unwrap();
     server.clock().advance(59);
     assert!(
         server
@@ -140,7 +143,7 @@ fn expired_challenge_fails() {
 
     // Expired at exactly `expires_at` (TTL 60 s, SPEC §8.4) and later.
     for wait in [60, 3_600] {
-        let start = server.login_start(&ALICE.start_request()).unwrap();
+        let start = server.login_start(IP, &ALICE.start_request()).unwrap();
         server.clock().advance(wait);
         let e = server
             .login_finish(&ALICE.finish_request(&start, None))
@@ -159,7 +162,7 @@ fn challenge_for_a_used_for_b_fails() {
     register_active(&server, &BOB);
 
     // Bob proves correctly for his own account, but over Alice's challenge.
-    let alice_start = server.login_start(&ALICE.start_request()).unwrap();
+    let alice_start = server.login_start(IP, &ALICE.start_request()).unwrap();
     let mut bob_view = alice_start.clone();
     bob_view.salt = BOB.salt;
     let e = server
@@ -169,7 +172,7 @@ fn challenge_for_a_used_for_b_fails() {
     assert_eq!(auth_fault(e), AuthFault::UsernameMismatch);
 
     // Alice's valid proof, resubmitted under Bob's username.
-    let alice_start = server.login_start(&ALICE.start_request()).unwrap();
+    let alice_start = server.login_start(IP, &ALICE.start_request()).unwrap();
     let mut req = ALICE.finish_request(&alice_start, None);
     req.username = BOB.typed_username.to_owned();
     let e = server.login_finish(&req).unwrap_err();
@@ -180,7 +183,7 @@ fn challenge_for_a_used_for_b_fails() {
 fn challenge_for_another_purpose_fails() {
     let server = server();
     register_active(&server, &ALICE);
-    let start = server.login_start(&ALICE.start_request()).unwrap();
+    let start = server.login_start(IP, &ALICE.start_request()).unwrap();
     // A change-password challenge for the same user (S14 will issue these).
     let id = ChallengeId::from_bytes([0xCC; 16]);
     server
@@ -208,12 +211,15 @@ fn challenge_for_another_purpose_fails() {
 fn unknown_user_start_has_same_shape_and_stable_salt() {
     let server = server();
     register_active(&server, &ALICE);
-    let real = server.login_start(&ALICE.start_request()).unwrap();
+    let real = server.login_start(IP, &ALICE.start_request()).unwrap();
     let start = |u: &str| {
         server
-            .login_start(&LoginStartRequest {
-                username: u.to_owned(),
-            })
+            .login_start(
+                IP,
+                &LoginStartRequest {
+                    username: u.to_owned(),
+                },
+            )
             .unwrap()
     };
     let fake = start("mallory");
@@ -273,9 +279,12 @@ fn unknown_user_start_has_same_shape_and_stable_salt() {
 fn unknown_user_finish_always_fails() {
     let server = server();
     let start = server
-        .login_start(&LoginStartRequest {
-            username: "mallory".into(),
-        })
+        .login_start(
+            IP,
+            &LoginStartRequest {
+                username: "mallory".into(),
+            },
+        )
         .unwrap();
     let e = server
         .login_finish(&unknown_finish_request("mallory", &start))
@@ -290,9 +299,12 @@ fn unknown_user_with_another_users_key_fails() {
     let server = server();
     register_active(&server, &ALICE);
     let start = server
-        .login_start(&LoginStartRequest {
-            username: "carol".into(),
-        })
+        .login_start(
+            IP,
+            &LoginStartRequest {
+                username: "carol".into(),
+            },
+        )
         .unwrap();
     let mut req = ALICE.finish_request(&start, None);
     req.username = "carol".into();
@@ -305,10 +317,10 @@ fn unknown_user_with_another_users_key_fails() {
 #[test]
 fn pending_and_locked_records_never_log_in() {
     let server = server();
-    server.register(&ALICE.register_request()).unwrap();
+    server.register(IP, &ALICE.register_request()).unwrap();
     for status in [Status::PendingVerification, Status::Locked] {
         server.users().set_status(&ALICE.username, status).unwrap();
-        let start = server.login_start(&ALICE.start_request()).unwrap();
+        let start = server.login_start(IP, &ALICE.start_request()).unwrap();
         // start answers exactly as for an active account.
         assert_eq!(start.salt, ALICE.salt);
         assert_eq!(start.kdf, ALICE.kdf);
@@ -327,13 +339,10 @@ fn client_binding_accept_set() {
     const OURS: &str = "origin:https://example.com";
     const OTHER: &str = "origin:https://evil.example";
     for require in [false, true] {
-        let server = server_with(
-            config().with_require_origin_binding(require),
-            unsaid_server::NoRateLimit,
-        );
+        let server = server_with(config().with_require_origin_binding(require), NoRateLimit);
         register_active(&server, &ALICE);
         let login = |binding: Option<&str>| {
-            let start = server.login_start(&ALICE.start_request()).unwrap();
+            let start = server.login_start(IP, &ALICE.start_request()).unwrap();
             server.login_finish(&ALICE.finish_request(&start, binding))
         };
         assert!(login(Some(OURS)).is_ok(), "require = {require}");
@@ -357,7 +366,7 @@ fn binding_is_bound_by_the_transcript() {
     // A proof made unbound cannot be relabelled as origin-bound: the transcript differs.
     let server = server();
     register_active(&server, &ALICE);
-    let start = server.login_start(&ALICE.start_request()).unwrap();
+    let start = server.login_start(IP, &ALICE.start_request()).unwrap();
     let mut req = ALICE.finish_request(&start, None);
     req.client_binding = Some("origin:https://example.com".into());
     let e = server.login_finish(&req).unwrap_err();
@@ -413,7 +422,7 @@ fn bad_proof_fields_are_the_uniform_401() {
         ),
     ];
     for (edit, fault) in cases {
-        let start = server.login_start(&ALICE.start_request()).unwrap();
+        let start = server.login_start(IP, &ALICE.start_request()).unwrap();
         let mut req = ALICE.finish_request(&start, None);
         edit(&mut req);
         let e = server.login_finish(&req).unwrap_err();
@@ -426,7 +435,7 @@ fn bad_proof_fields_are_the_uniform_401() {
 fn bad_username_is_400_and_does_not_consume_the_challenge() {
     let server = server();
     register_active(&server, &ALICE);
-    let start = server.login_start(&ALICE.start_request()).unwrap();
+    let start = server.login_start(IP, &ALICE.start_request()).unwrap();
     let mut req = ALICE.finish_request(&start, None);
     req.username = "bad name".into();
     let e = server.login_finish(&req).unwrap_err();
@@ -443,9 +452,12 @@ fn bad_username_is_400_and_does_not_consume_the_challenge() {
     );
 
     let e = server
-        .login_start(&LoginStartRequest {
-            username: String::new(),
-        })
+        .login_start(
+            IP,
+            &LoginStartRequest {
+                username: String::new(),
+            },
+        )
         .unwrap_err();
     assert_eq!(e.status(), 400);
     assert_eq!(
@@ -459,11 +471,11 @@ fn bad_username_is_400_and_does_not_consume_the_challenge() {
 #[test]
 fn register_free_and_taken_look_the_same() {
     let server = server();
-    let first = server.register(&ALICE.register_request()).unwrap();
+    let first = server.register(IP, &ALICE.register_request()).unwrap();
     // Same username (different case), different key and email.
     let mut again = BOB.register_request();
     again.username = "ALICE".into();
-    let second = server.register(&again).unwrap();
+    let second = server.register(IP, &again).unwrap();
     assert!(first.created.is_some());
     assert_eq!(second.created, None);
     assert_eq!(first.response(), second.response());
@@ -495,12 +507,12 @@ fn register_rejects_invalid_requests() {
         (bad_email, RequestFault::Email),
     ] {
         assert_eq!(
-            server.register(&req).unwrap_err(),
+            server.register(IP, &req).unwrap_err(),
             ServerError::InvalidRequest(fault)
         );
     }
     assert!(matches!(
-        server.register(&bad_user).unwrap_err(),
+        server.register(IP, &bad_user).unwrap_err(),
         ServerError::InvalidRequest(RequestFault::Username(_))
     ));
 
@@ -527,7 +539,7 @@ fn register_rejects_invalid_requests() {
     assert!(server.challenges().is_empty().unwrap());
 }
 
-// ---- rate limiter hook (stub until S08) ----
+// ---- rate limiter hook (the S08 thresholds are in tests/rate_limit.rs) ----
 
 /// Records calls; refuses everything after `allow` attempts.
 struct Recording {
@@ -541,21 +553,36 @@ impl RateLimiter for Recording {
         &self,
         username: &NormalizedUsername,
         _now: Timestamp,
-    ) -> Result<Admission, BackendError> {
+    ) -> Result<Attempt, BackendError> {
         let mut a = self.attempts.lock().unwrap();
         a.push(username.clone());
         Ok(if a.len() > self.allow {
-            Admission::Limited {
+            Attempt::Limited {
                 retry_after_secs: 7,
             }
         } else {
-            Admission::Proceed
+            Attempt::Verify {
+                lock_if_rejected: false,
+            }
         })
     }
 
     fn record_success(&self, username: &NormalizedUsername) -> Result<(), BackendError> {
         self.successes.lock().unwrap().push(username.clone());
         Ok(())
+    }
+
+    fn record_registration(&self, _: &NormalizedUsername, _: bool) -> Result<(), BackendError> {
+        Ok(())
+    }
+
+    fn take_ip_token(
+        &self,
+        _: IpEndpoint,
+        _: IpKey,
+        _: Timestamp,
+    ) -> Result<Admission, BackendError> {
+        Ok(Admission::Proceed)
     }
 }
 
@@ -570,16 +597,19 @@ fn rate_limiter_counts_before_verifying_and_limits_unknown_users_too() {
         },
     );
     register_active(&server, &ALICE);
-    let start = server.login_start(&ALICE.start_request()).unwrap();
+    let start = server.login_start(IP, &ALICE.start_request()).unwrap();
     assert!(
         server
             .login_finish(&ALICE.finish_request(&start, None))
             .is_ok()
     );
     let start = server
-        .login_start(&LoginStartRequest {
-            username: "mallory".into(),
-        })
+        .login_start(
+            IP,
+            &LoginStartRequest {
+                username: "mallory".into(),
+            },
+        )
         .unwrap();
     assert!(
         server
@@ -593,7 +623,7 @@ fn rate_limiter_counts_before_verifying_and_limits_unknown_users_too() {
             username: "mallory".into(),
         },
     ] {
-        let start = server.login_start(&client_start).unwrap();
+        let start = server.login_start(IP, &client_start).unwrap();
         let req = if client_start.username == "mallory" {
             unknown_finish_request("mallory", &start)
         } else {
@@ -626,7 +656,7 @@ fn nonce_and_id_are_fresh() {
     let mut ids = std::collections::HashSet::new();
     let mut nonces = std::collections::HashSet::<Nonce>::new();
     for _ in 0..100 {
-        let s = server.login_start(&ALICE.start_request()).unwrap();
+        let s = server.login_start(IP, &ALICE.start_request()).unwrap();
         assert!(ids.insert(s.challenge_id));
         assert!(nonces.insert(s.nonce));
     }

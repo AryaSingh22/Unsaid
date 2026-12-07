@@ -22,7 +22,8 @@ impl InMemoryUserStore {
         Self::default()
     }
 
-    /// Sets a record's status (the effect of email verification in S13 or a lock in S08).
+    /// Sets a record's status (the effect of email verification in S13; the S08 lock goes
+    /// through [`UserStore::lock`]).
     /// Returns whether the record exists.
     ///
     /// # Errors
@@ -56,6 +57,19 @@ impl UserStore for InMemoryUserStore {
             }
             Entry::Occupied(_) => Ok(InsertOutcome::AlreadyExists),
         }
+    }
+
+    fn lock(&self, username: &NormalizedUsername, now: Timestamp) -> Result<(), BackendError> {
+        let mut map = self.records.lock().map_err(|_| BackendError::UserStore)?;
+        // One keyed lookup whether or not the record exists.
+        if let Some(r) = map.get_mut(username)
+            && r.status == Status::Active
+        {
+            r.status = Status::Locked;
+            r.record_rev = r.record_rev.wrapping_add(1);
+            r.updated_at = now;
+        }
+        Ok(())
     }
 }
 
