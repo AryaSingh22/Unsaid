@@ -1,0 +1,151 @@
+/**
+ * The demo server: one Express app on one origin that serves
+ *
+ * - the Unsaid endpoints (`@unsaid/server`) under `/unsaid`,
+ * - `GET /api/me` (needs a session) and `POST /api/logout`,
+ * - the React pages: through Vite's middleware in development, from `dist/` in production.
+ *
+ * Page, API and WASM share one origin, so the router's `Origin` check (SPEC §10.5) and the
+ * `__Host-` session cookie work without a proxy. Browsers treat `http://localhost` as a secure
+ * context, so the `Secure` cookie is stored there; any other host needs HTTPS.
+ *
+ * Environment (all optional):
+ * - `PORT` (default 5173), `HOST` (default `localhost`; `0.0.0.0` to reach `/bench` from a phone).
+ * - `UNSAID_ORIGIN`: the origin browsers use (default `http://localhost:<PORT>`).
+ * - `MONGO_URL`: a MongoDB to use. Without it an in-memory MongoDB starts (data is lost on exit).
+ * - `UNSAID_SERVER_SECRET`: base64url of 32 bytes. Required with `MONGO_URL`; otherwise a fresh
+ *   random secret per run.
+ * - `UNSAID_DEMO_AUTO_ACTIVATE=0`: keep new records `pending_verification` (see D-045).
+ */
+
+import { randomBytes } from "node:crypto";
+import { createServer as createHttpServer } from "node:http";
+import { fileURLToPath } from "node:url";
+
+import express, { type Request, type Response } from "express";
+import { MongoClient } from "mongodb";
+import { mongoStores, requireSession, unsaidRouter, type UserStore } from "@unsaid/server";
+
+import { DEFAULT_PORT, DEMO_REALM, UNSAID_BASE } from "../shared/config.js";
+import { autoActivate } from "./auto-activate.js";
+
+const env = process.env;
+const production = env["NODE_ENV"] === "production";
+const port = Number(env["PORT"] ?? DEFAULT_PORT);
+const host = env["HOST"] ?? "localhost";
+const origin = env["UNSAID_ORIGIN"] ?? `http://localhost:${port}`;
+const appRoot = fileURLToPath(new URL("../../", import.meta.url));
+
+if (!Number.isSafeInteger(port) || port <= 0 || port > 65535) {
+  throw new Error("PORT must be a TCP port number");
+}
+
+/** Connects to `MONGO_URL`, or starts an in-memory MongoDB. Returns the client and a stop hook. */
+async function connectMongo(): Promise<{ client: MongoClient; stop: () => Promise<void> }> {
+  const url = env["MONGO_URL"];
+  if (url !== undefined) {
+    const client = await MongoClient.connect(url);
+    return { client, stop: () => client.close() };
+  }
+  const { MongoMemoryServer } = await import("mongodb-memory-server");
+  const mongod = await MongoMemoryServer.create({ instance: { launchTimeout: 120_000 } });
+  const client = await MongoClient.connect(mongod.getUri());
+  return {
+    client,
+    stop: async () => {
+      await client.close();
+      await mongod.stop();
+    },
+  };
+}
+
+/** `server_secret` (SPEC §7.2): from the environment, or random for a throwaway database. */
+function serverSecret(): string | Uint8Array {
+  const configured = env["UNSAID_SERVER_SECRET"];
+  if (configured !== undefined) return configured;
+  if (env["MONGO_URL"] !== undefined) {
+    // A new secret per restart would change every unknown user's fake salt (SPEC §10.2).
+    throw new Error("UNSAID_SERVER_SECRET is required when MONGO_URL is set");
+  }
+  return new Uint8Array(randomBytes(32));
+}
+
+const mongo = await connectMongo();
+const stores = mongoStores(mongo.client.db(env["MONGO_DB"] ?? "unsaid_demo"));
+await stores.ready;
+
+const activate = env["UNSAID_DEMO_AUTO_ACTIVATE"] !== "0";
+const users: UserStore = activate ? autoActivate(stores.users) : stores.users;
+if (activate) {
+  process.stdout.write(
+    "demo: new registrations are activated at once (no email verification until S13, D-045)\n",
+  );
+}
+
+const secret = serverSecret();
+const unsaid = unsaidRouter({
+  realm: DEMO_REALM,
+  expectedOrigin: origin,
+  serverSecret: secret,
+  stores: { ...stores, users },
+});
+if (secret instanceof Uint8Array) secret.fill(0);
+
+const app = express();
+app.disable("x-powered-by");
+app.set("etag", false);
+
+app.use(UNSAID_BASE, unsaid);
+
+app.get("/api/me", requireSession(), (req: Request, res: Response) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ userId: req.unsaidSession?.userId });
+});
+
+// Logout changes state, so it gets the same CSRF guard as the Unsaid POSTs (SPEC §10.5, D-044).
+app.post("/api/logout", async (req: Request, res: Response) => {
+  res.setHeader("Cache-Control", "no-store");
+  if (req.headers.origin !== origin) {
+    res.status(403).json({ error: "forbidden_origin" });
+    return;
+  }
+  await unsaid.revokeSession(req, res);
+  res.status(204).end();
+});
+
+const server = createHttpServer(app);
+
+if (production) {
+  const dist = `${appRoot}dist`;
+  app.use(express.static(dist, { index: false }));
+  // Client-side routes (`/login`, `/me`, `/bench`, …) all load the SPA.
+  app.use((req: Request, res: Response, next) => {
+    if (req.method !== "GET") {
+      next();
+      return;
+    }
+    res.sendFile(`${dist}/index.html`);
+  });
+} else {
+  const { createServer: createVite } = await import("vite");
+  const vite = await createVite({
+    root: appRoot,
+    configFile: `${appRoot}vite.config.ts`,
+    appType: "spa",
+    // The HMR websocket shares the HTTP server, so two dev servers never fight over a port.
+    server: { middlewareMode: true, ws: { server } },
+  });
+  app.use(vite.middlewares);
+}
+
+server.listen(port, host, () => {
+  process.stdout.write(`demo: listening on ${origin} (${production ? "production" : "development"})\n`);
+});
+
+async function shutdown(): Promise<void> {
+  server.close();
+  await mongo.stop();
+  process.exit(0);
+}
+process.on("SIGINT", () => void shutdown());
+process.on("SIGTERM", () => void shutdown());

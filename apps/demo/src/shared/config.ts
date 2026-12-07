@@ -1,0 +1,15 @@
+/**
+ * Settings shared by the demo's browser code and its server.
+ *
+ * The realm is compiled into the page, never fetched from the server (SPEC §6, §8.1: the client
+ * takes `REALM` from its own configuration).
+ */
+
+/** The demo deployment's permanent `REALM`. */
+export const DEMO_REALM = "demo.unsaid.localhost";
+
+/** Where the Unsaid endpoints are mounted. */
+export const UNSAID_BASE = "/unsaid";
+
+/** The port `pnpm --filter demo dev` listens on unless `PORT` is set. */
+export const DEFAULT_PORT = 5173;

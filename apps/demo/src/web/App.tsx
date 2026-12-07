@@ -1,0 +1,313 @@
+/**
+ * The demo pages: register, login, `/me` (with logout) and `/bench`. A tiny history-API router
+ * keeps the dependency list short.
+ *
+ * Passwords are read from the form on submit and never put in React state; the form is reset
+ * right after `@unsaid/client` has taken them (it hands them to its Web Worker at once).
+ */
+
+import { useCallback, useEffect, useState, type FormEvent, type MouseEvent, type ReactNode } from "react";
+import { createUnsaidClient, isUnsaidClientError } from "@unsaid/client";
+
+import { DEMO_REALM, UNSAID_BASE } from "../shared/config";
+import { Bench } from "./Bench";
+
+const unsaid = createUnsaidClient({ realm: DEMO_REALM, baseUrl: UNSAID_BASE });
+
+type Navigate = (to: string) => void;
+
+function usePath(): [string, Navigate] {
+  const [path, setPath] = useState(() => window.location.pathname);
+  useEffect(() => {
+    const onPop = (): void => setPath(window.location.pathname);
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+  const navigate = useCallback((to: string) => {
+    window.history.pushState(null, "", to);
+    setPath(to);
+  }, []);
+  return [path, navigate];
+}
+
+function Link(props: { to: string; path: string; navigate: Navigate; children: ReactNode }): ReactNode {
+  const onClick = (e: MouseEvent<HTMLAnchorElement>): void => {
+    e.preventDefault();
+    props.navigate(props.to);
+  };
+  return (
+    <a href={props.to} onClick={onClick} className={props.path === props.to ? "active" : undefined}>
+      {props.children}
+    </a>
+  );
+}
+
+/** A user-facing message for any failure of `@unsaid/client`. Never includes input values. */
+function describe(e: unknown): string {
+  if (!isUnsaidClientError(e)) return "Something went wrong.";
+  const field = e.field ?? "input";
+  switch (e.code) {
+    case "invalid_credentials":
+      return "Wrong username or password.";
+    case "rate_limited":
+      return e.retryAfter === undefined
+        ? "Too many attempts. Try again later."
+        : `Too many attempts. Try again in ${e.retryAfter} s.`;
+    case "empty_string":
+      return `The ${field} is empty.`;
+    case "disallowed_code_point":
+    case "invalid_string":
+      return `The ${field} contains characters that are not allowed.`;
+    case "too_long":
+      return `The ${field} is too long.`;
+    case "invalid_request":
+      return "The server refused the request. Check the email address.";
+    case "network_error":
+      return "Could not reach the server.";
+    case "worker_error":
+      return "Could not start the crypto worker.";
+    default:
+      return `Failed: ${e.code}`;
+  }
+}
+
+/** Reads a text field of a submitted form. */
+function field(form: HTMLFormElement, name: string): string {
+  const v = new FormData(form).get(name);
+  return typeof v === "string" ? v : "";
+}
+
+type Status = { kind: "idle" } | { kind: "busy"; text: string } | { kind: "ok"; text: string } | { kind: "error"; text: string };
+
+function StatusLine({ status }: { status: Status }): ReactNode {
+  if (status.kind === "idle") return null;
+  const cls = status.kind === "busy" ? "note" : status.kind;
+  return (
+    <p role="status" data-testid="status" className={cls}>
+      {status.text}
+    </p>
+  );
+}
+
+function Register({ navigate }: { navigate: Navigate }): ReactNode {
+  const [status, setStatus] = useState<Status>({ kind: "idle" });
+  const onSubmit = async (e: FormEvent<HTMLFormElement>): Promise<void> => {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const pending = unsaid.register({
+      username: field(form, "username"),
+      email: field(form, "email"),
+      password: field(form, "password"),
+    });
+    form.reset();
+    setStatus({ kind: "busy", text: "Deriving your key (Argon2id in a Web Worker)…" });
+    try {
+      await pending;
+      setStatus({
+        kind: "ok",
+        text: "Check your email to finish registering. (This demo has no mail yet: the account is active now.)",
+      });
+    } catch (err) {
+      setStatus({ kind: "error", text: describe(err) });
+    }
+  };
+  return (
+    <section>
+      <h1>Register</h1>
+      <form onSubmit={(e) => void onSubmit(e)}>
+        <label>
+          Username
+          <input name="username" autoComplete="username" required />
+        </label>
+        <label>
+          Email
+          <input name="email" type="email" autoComplete="email" required />
+        </label>
+        <label>
+          Password
+          <input name="password" type="password" autoComplete="new-password" required />
+        </label>
+        <button type="submit" disabled={status.kind === "busy"}>
+          Register
+        </button>
+      </form>
+      <StatusLine status={status} />
+      {status.kind === "ok" && (
+        <p>
+          <Link to="/login" path="" navigate={navigate}>
+            Log in
+          </Link>
+        </p>
+      )}
+      <p className="note">Only your public key leaves this page. The password is never sent.</p>
+    </section>
+  );
+}
+
+function Login({ navigate }: { navigate: Navigate }): ReactNode {
+  const [status, setStatus] = useState<Status>({ kind: "idle" });
+  const onSubmit = async (e: FormEvent<HTMLFormElement>): Promise<void> => {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const pending = unsaid.login({ username: field(form, "username"), password: field(form, "password") });
+    form.reset();
+    setStatus({ kind: "busy", text: "Proving you know the password…" });
+    try {
+      const result = await pending;
+      if (result.status === "ok") {
+        navigate("/me");
+      } else {
+        setStatus({ kind: "error", text: "A second factor is required (not part of this demo)." });
+      }
+    } catch (err) {
+      setStatus({ kind: "error", text: describe(err) });
+    }
+  };
+  return (
+    <section>
+      <h1>Log in</h1>
+      <form onSubmit={(e) => void onSubmit(e)}>
+        <label>
+          Username
+          <input name="username" autoComplete="username" required />
+        </label>
+        <label>
+          Password
+          <input name="password" type="password" autoComplete="current-password" required />
+        </label>
+        <button type="submit" disabled={status.kind === "busy"}>
+          Log in
+        </button>
+      </form>
+      <StatusLine status={status} />
+      <p className="note">The server receives a zero-knowledge proof, not the password.</p>
+    </section>
+  );
+}
+
+type Me = { kind: "loading" } | { kind: "in"; userId: string } | { kind: "out" } | { kind: "error" };
+
+function MePage({ navigate }: { navigate: Navigate }): ReactNode {
+  const [me, setMe] = useState<Me>({ kind: "loading" });
+
+  useEffect(() => {
+    let live = true;
+    void (async () => {
+      try {
+        const res = await fetch("/api/me", { credentials: "same-origin", cache: "no-store" });
+        if (!live) return;
+        if (res.status === 401) {
+          setMe({ kind: "out" });
+          return;
+        }
+        const body: unknown = await res.json();
+        const userId =
+          typeof body === "object" && body !== null && "userId" in body && typeof body.userId === "string"
+            ? body.userId
+            : undefined;
+        if (live) setMe(res.ok && userId !== undefined ? { kind: "in", userId } : { kind: "error" });
+      } catch {
+        if (live) setMe({ kind: "error" });
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  const logout = async (): Promise<void> => {
+    try {
+      const res = await fetch("/api/logout", { method: "POST", credentials: "same-origin", cache: "no-store" });
+      setMe(res.status === 204 ? { kind: "out" } : { kind: "error" });
+    } catch {
+      setMe({ kind: "error" });
+    }
+  };
+
+  return (
+    <section>
+      <h1>Me</h1>
+      {me.kind === "loading" && <p className="note">Loading…</p>}
+      {me.kind === "in" && (
+        <>
+          <p data-testid="me">
+            Signed in as user <code data-testid="user-id">{me.userId}</code>
+          </p>
+          <button type="button" onClick={() => void logout()}>
+            Log out
+          </button>
+        </>
+      )}
+      {me.kind === "out" && (
+        <p data-testid="me-out">
+          Not signed in.{" "}
+          <Link to="/login" path="" navigate={navigate}>
+            Log in
+          </Link>
+        </p>
+      )}
+      {me.kind === "error" && <p className="error">Could not load the session.</p>}
+    </section>
+  );
+}
+
+function Home({ navigate }: { navigate: Navigate }): ReactNode {
+  return (
+    <section>
+      <h1>Unsaid demo</h1>
+      <p>
+        Password login where the password never leaves the browser. The browser derives a key with Argon2id and
+        proves it knows it (a Schnorr proof over Ristretto255); the server stores only a public key.
+      </p>
+      <ol>
+        <li>
+          <Link to="/register" path="" navigate={navigate}>
+            Register
+          </Link>
+        </li>
+        <li>
+          <Link to="/login" path="" navigate={navigate}>
+            Log in
+          </Link>
+        </li>
+        <li>
+          <Link to="/me" path="" navigate={navigate}>
+            See your session
+          </Link>
+        </li>
+      </ol>
+      <p>
+        <Link to="/bench" path="" navigate={navigate}>
+          Benchmark this device
+        </Link>{" "}
+        (KDF + proof timing).
+      </p>
+    </section>
+  );
+}
+
+const PAGES: Readonly<Record<string, (p: { navigate: Navigate }) => ReactNode>> = {
+  "/": Home,
+  "/register": Register,
+  "/login": Login,
+  "/me": MePage,
+  "/bench": Bench,
+};
+
+/** The demo app. */
+export function App(): ReactNode {
+  const [path, navigate] = usePath();
+  const Page = PAGES[path];
+  return (
+    <main>
+      <nav>
+        {Object.keys(PAGES).map((to) => (
+          <Link key={to} to={to} path={path} navigate={navigate}>
+            {to === "/" ? "Home" : to.slice(1)}
+          </Link>
+        ))}
+      </nav>
+      {Page === undefined ? <p>Not found.</p> : <Page key={path} navigate={navigate} />}
+    </main>
+  );
+}

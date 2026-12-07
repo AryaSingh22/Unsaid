@@ -1,0 +1,185 @@
+/**
+ * `/bench`: times the client's KDF + proof on this device (SPEC §17) and prints a row for
+ * `docs/benchmarks.md`. Nothing is sent to the server.
+ */
+
+import { useState, type ReactNode } from "react";
+import { DEFAULT_KDF } from "@unsaid/client";
+
+import { loadWasm, runOnce, type BenchSample } from "./bench-core";
+import { ms, summarizeSamples, type BenchSummary, type Summary } from "./stats";
+
+type Thread = "worker" | "main";
+
+type State =
+  | { kind: "idle" }
+  | { kind: "running"; done: number }
+  | { kind: "done"; samples: BenchSample[]; wasmLoadMs: number }
+  | { kind: "error" };
+
+/** Runs the benchmark in a Web Worker, like `@unsaid/client` does. */
+function runInWorker(runs: number, onSample: (s: BenchSample) => void): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL("./bench.worker.ts", import.meta.url), { type: "module", name: "bench" });
+    let wasmLoadMs = 0;
+    worker.addEventListener("message", (event: MessageEvent) => {
+      const m = event.data as { kind: string; wasmLoadMs?: number; sample?: BenchSample };
+      if (m.kind === "loaded") wasmLoadMs = m.wasmLoadMs ?? 0;
+      else if (m.kind === "sample" && m.sample !== undefined) onSample(m.sample);
+      else if (m.kind === "done") {
+        worker.terminate();
+        resolve(wasmLoadMs);
+      } else {
+        worker.terminate();
+        reject(new Error("bench worker failed"));
+      }
+    });
+    worker.addEventListener("error", () => {
+      worker.terminate();
+      reject(new Error("bench worker failed"));
+    });
+    worker.postMessage({ runs });
+  });
+}
+
+/** Runs the benchmark on the main thread (blocks the page between paints). */
+async function runOnMain(runs: number, onSample: (s: BenchSample) => void): Promise<number> {
+  const wasmLoadMs = await loadWasm();
+  runOnce();
+  for (let i = 0; i < runs; i++) {
+    await new Promise((r) => setTimeout(r, 0));
+    onSample(runOnce());
+  }
+  return wasmLoadMs;
+}
+
+interface Env {
+  readonly userAgent: string;
+  readonly hardwareConcurrency: number;
+  readonly deviceMemoryGiB: number | null;
+}
+
+function environment(): Env {
+  const nav = navigator as Navigator & { deviceMemory?: number };
+  return {
+    userAgent: nav.userAgent,
+    hardwareConcurrency: nav.hardwareConcurrency,
+    deviceMemoryGiB: typeof nav.deviceMemory === "number" ? nav.deviceMemory : null,
+  };
+}
+
+function range(s: Summary): string {
+  return `${ms(s.median)} (${ms(s.min)}–${ms(s.max)})`;
+}
+
+/** A `docs/benchmarks.md` table row; the device name is for the person running it to fill in. */
+function markdownRow(summary: BenchSummary, thread: Thread, runs: number, env: Env): string {
+  const date = new Date().toISOString().slice(0, 10);
+  return `| ${date} | <device> | ${env.userAgent} | ${thread} | ${runs} | ${ms(summary.kdf.median)} | ${ms(
+    summary.proof.median,
+  )} | ${range(summary.total)} |`;
+}
+
+/** The `/bench` page. */
+export function Bench(): ReactNode {
+  const [runs, setRuns] = useState(5);
+  const [thread, setThread] = useState<Thread>("worker");
+  const [state, setState] = useState<State>({ kind: "idle" });
+
+  const start = async (): Promise<void> => {
+    const samples: BenchSample[] = [];
+    setState({ kind: "running", done: 0 });
+    const onSample = (s: BenchSample): void => {
+      samples.push(s);
+      setState({ kind: "running", done: samples.length });
+    };
+    try {
+      const wasmLoadMs = thread === "worker" ? await runInWorker(runs, onSample) : await runOnMain(runs, onSample);
+      setState({ kind: "done", samples, wasmLoadMs });
+    } catch {
+      setState({ kind: "error" });
+    }
+  };
+
+  const env = environment();
+  const kdf = `argon2id m=${DEFAULT_KDF.m_kib} KiB, t=${DEFAULT_KDF.t}, p=${DEFAULT_KDF.p}`;
+  const summary = state.kind === "done" ? summarizeSamples(state.samples) : null;
+
+  return (
+    <section>
+      <h1>Benchmark</h1>
+      <p className="note">
+        Times what the client does on every login: Argon2id ({kdf}, <code>kdf_v1</code>) plus the Schnorr proof, in
+        WASM. One untimed warm-up run first. Targets (SPEC §17): ≤ 400 ms desktop, ≤ 1.5 s mid-range Android.
+      </p>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void start();
+        }}
+      >
+        <label>
+          Runs
+          <input
+            name="runs"
+            type="number"
+            min={1}
+            max={50}
+            value={runs}
+            onChange={(e) => setRuns(Math.min(50, Math.max(1, Number(e.target.value) || 1)))}
+          />
+        </label>
+        <label>
+          Thread
+          <select name="thread" value={thread} onChange={(e) => setThread(e.target.value === "main" ? "main" : "worker")}>
+            <option value="worker">Web Worker (as the client)</option>
+            <option value="main">Main thread</option>
+          </select>
+        </label>
+        <button type="submit" disabled={state.kind === "running"}>
+          Run
+        </button>
+      </form>
+
+      {state.kind === "running" && (
+        <p className="note" data-testid="bench-progress">
+          Running… {state.done}/{runs}
+        </p>
+      )}
+      {state.kind === "error" && <p className="error">The benchmark failed.</p>}
+      {state.kind === "done" && summary !== null && (
+        <div data-testid="bench-result">
+          <table>
+            <thead>
+              <tr>
+                <th>Phase</th>
+                <th>Median</th>
+                <th>Min</th>
+                <th>Max</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(["kdf", "proof", "total"] as const).map((k) => (
+                <tr key={k}>
+                  <td>{k === "kdf" ? "KDF (normalize + Argon2id + key)" : k === "proof" ? "Proof" : "Total"}</td>
+                  <td>{ms(summary[k].median)}</td>
+                  <td>{ms(summary[k].min)}</td>
+                  <td>{ms(summary[k].max)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="note">
+            WASM load: {ms(state.wasmLoadMs)} · {env.hardwareConcurrency} logical cores
+            {env.deviceMemoryGiB === null ? "" : ` · ~${env.deviceMemoryGiB} GiB memory`}
+          </p>
+          <p>Row for docs/benchmarks.md:</p>
+          <pre data-testid="bench-row">{markdownRow(summary, thread, state.samples.length, env)}</pre>
+          <pre data-testid="bench-json">
+            {JSON.stringify({ thread, kdf: DEFAULT_KDF, wasmLoadMs: state.wasmLoadMs, summary, samples: state.samples, env })}
+          </pre>
+        </div>
+      )}
+    </section>
+  );
+}
