@@ -3,9 +3,10 @@
 //! The TypeScript server (S11) keeps users, challenges and rate-limit counters in MongoDB, which
 //! is asynchronous, so it cannot drive [`unsaid_server::Server`] (synchronous traits, D-040 (4)).
 //! Instead it does the storage and calls these helpers for everything protocol-shaped: strict
-//! request and record decoding, the fake salt, the client-binding accept set, the challenge
-//! checks, and the equal-work proof verification. Each helper is a thin wrapper over the same
-//! `unsaid-server` function that `Server` itself uses, so the two cannot drift.
+//! request and record decoding, the fake salt, the challenge checks, and the equal-work proof
+//! verification (which also applies the client-binding accept set). Each helper is a thin
+//! wrapper over the same `unsaid-server` function that `Server` itself uses, so the two cannot
+//! drift.
 //!
 //! `login/finish` in the order of D-040 (6):
 //! 1. [`decode_login_finish_request`]: `400` (body, username) or `401` (challenge id);
@@ -357,14 +358,6 @@ impl ServerContext {
         Ok(unsaid_core::encoding::encode(
             &self.secret.log_user_ref(&username)?,
         ))
-    }
-
-    /// The binding text the transcript would use for a request's `client_binding`, or
-    /// `undefined` if it is not in the accepted set (SPEC §13.3, D-021).
-    #[wasm_bindgen(js_name = acceptClientBinding)]
-    pub fn accept_client_binding(&self, given: Option<String>) -> Option<String> {
-        let accepted = self.config.accept_client_binding(given.as_deref())?;
-        String::from_utf8(accepted.to_vec()).ok()
     }
 
     /// Validates a `register` body (UTF-8 JSON bytes): strict shape, username and email

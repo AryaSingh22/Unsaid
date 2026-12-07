@@ -353,35 +353,6 @@ mod tests {
     }
 
     #[test]
-    fn client_binding_accept_set() {
-        let open = server_ctx(false);
-        assert_eq!(
-            open.accept_client_binding(None).as_deref(),
-            Some("web-unbound")
-        );
-        assert_eq!(
-            open.accept_client_binding(Some("web-unbound".into()))
-                .as_deref(),
-            Some("web-unbound")
-        );
-        assert_eq!(
-            open.accept_client_binding(Some("origin:https://example.com".into()))
-                .as_deref(),
-            Some("origin:https://example.com")
-        );
-        assert_eq!(
-            open.accept_client_binding(Some("origin:https://evil.example".into())),
-            None
-        );
-        let strict = server_ctx(true);
-        assert_eq!(strict.accept_client_binding(None), None);
-        assert_eq!(
-            strict.accept_client_binding(Some("web-unbound".into())),
-            None
-        );
-    }
-
-    #[test]
     fn server_context_rejects_bad_configuration() {
         let bad = |r: Result<ServerContext, WasmError>| r.err().unwrap().code();
         assert_eq!(
