@@ -36,6 +36,8 @@ jobs:
       - name: cargo clippy + test (deterministic-rng)
         env:
           RUSTFLAGS: -D warnings --cfg unsaid_test_vectors
+          # Doctests are compiled by rustdoc, which reads RUSTDOCFLAGS, not RUSTFLAGS.
+          RUSTDOCFLAGS: --cfg unsaid_test_vectors
         run: |
           cargo clippy -p unsaid-core --all-targets --features deterministic-rng --locked -- -D warnings
           cargo test -p unsaid-core --features deterministic-rng --locked

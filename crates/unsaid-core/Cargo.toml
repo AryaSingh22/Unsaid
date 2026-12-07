@@ -37,7 +37,7 @@ getrandom = { version = "0.2", features = ["js"] }
 # TEST ONLY (SPEC §16, D-037, D-038): deterministic proofs for test-vectors/v1.json. lib.rs refuses
 # to compile it without debug assertions, and without the explicit opt-in
 # RUSTFLAGS="--cfg unsaid_test_vectors", so it can never reach a release build (CLAUDE.md rule 7).
-#   RUSTFLAGS="--cfg unsaid_test_vectors" cargo test -p unsaid-core --features deterministic-rng
+#   RUSTFLAGS="--cfg unsaid_test_vectors" RUSTDOCFLAGS="--cfg unsaid_test_vectors" #     cargo test -p unsaid-core --features deterministic-rng
 deterministic-rng = []
 
 [lints.rust]
