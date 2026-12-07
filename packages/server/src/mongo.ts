@@ -37,6 +37,15 @@ export interface MongoStores extends UnsaidStores {
   readonly ready: Promise<void>;
 }
 
+/**
+ * A `users` document: the SPEC §7 record plus `last_register_attempt`, which `register` sets on
+ * both paths so a taken name writes (and waits for replication) like a free one (R2 I1). It is
+ * projected out of every read, so the router only ever sees the record.
+ */
+interface UserRow extends UserRecordDoc {
+  last_register_attempt?: string;
+}
+
 interface ChallengeRow {
   _id: string;
   nonce: string;
@@ -90,7 +99,7 @@ const LOCK_AFTER = lockAfterFailures();
  */
 export function mongoStores(db: Db, options: MongoStoresOptions = {}): MongoStores {
   const prefix = options.collectionPrefix ?? "unsaid_";
-  const users = db.collection<UserRecordDoc>(`${prefix}users`);
+  const users = db.collection<UserRow>(`${prefix}users`);
   const challenges = db.collection<ChallengeRow>(`${prefix}challenges`);
   const sessions = db.collection<SessionRow>(`${prefix}sessions`);
   const attempts = db.collection<AttemptRow>(`${prefix}attempts`);
@@ -117,22 +126,26 @@ export function mongoStores(db: Db, options: MongoStoresOptions = {}): MongoStor
 
 class MongoUserStore implements UserStore {
   constructor(
-    private readonly col: Collection<UserRecordDoc>,
+    private readonly col: Collection<UserRow>,
     private readonly ready: Promise<void>,
   ) {}
 
   async findByUsername(username: string): Promise<UserRecordDoc | null> {
     await this.ready;
-    return this.col.findOne({ username }, { projection: { _id: 0 } });
+    return this.col.findOne<UserRecordDoc>(
+      { username },
+      { projection: { _id: 0, last_register_attempt: 0 } },
+    );
   }
 
   async insertIfAbsent(record: UserRecordDoc): Promise<boolean> {
     await this.ready;
     try {
-      // One upsert on both paths: a taken name matches and changes nothing (SPEC §10.3).
+      // One upsert that writes on both paths (SPEC §10.3, R2 I1): a free name inserts the
+      // record, a taken one only stamps `last_register_attempt`; the record is unchanged.
       const r = await this.col.updateOne(
         { username: record.username },
-        { $setOnInsert: { ...record } },
+        { $setOnInsert: { ...record }, $set: { last_register_attempt: record.created_at } },
         { upsert: true },
       );
       return r.upsertedCount === 1;

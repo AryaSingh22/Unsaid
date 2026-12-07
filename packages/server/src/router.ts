@@ -345,7 +345,8 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
     });
   };
 
-  // POST /register (SPEC §8.4, §10.3): always 202 check_email; one upsert on both paths.
+  // POST /register (SPEC §8.4, §10.3): always 202 check_email; one upsert that writes on both
+  // paths (R2 I1).
   post("/register", "register", async (body, c, _req, res) => {
     await takeIpToken("register", c);
     const reg = JSON.parse(ctx.decodeRegisterRequest(body)) as Pick<
@@ -381,17 +382,13 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
     await takeIpToken("login_start", c);
     const username = decodeLoginStartRequest(body);
     c.userRef = ctx.logUserRef(username);
-    // Equal work (SPEC §10.2): the fake salt on every start.
-    const fakeSalt = ctx.fakeSalt(username);
+    // Equal work (SPEC §10.2, R2 I1): one stringify and one strict record parse in WASM on both
+    // paths; an unknown name gets the fake template (fake salt, default KDF).
     const stored = await users.findByUsername(username);
-    let salt = fakeSalt;
-    let kdf: unknown = JSON.parse(ctx.defaultKdf) as unknown;
-    let mode = "schnorr-v1";
-    if (stored !== null) {
-      const rec = JSON.parse(decodeUserRecord(JSON.stringify(stored))) as UserRecordDoc;
-      if (rec.username !== username) throw new Fault(500, "internal_error", "record key mismatch");
-      ({ salt, kdf, mode } = rec);
-    }
+    const json = JSON.stringify(stored);
+    const { salt, kdf, mode } = JSON.parse(
+      ctx.loginStartParams(username, stored === null ? undefined : json),
+    ) as { salt: string; kdf: unknown; mode: string };
     const expiresAt = nowSecs() + CHALLENGE_TTL_SECS;
     const challenge = { id: randomB64(16), nonce: randomB64(32), username, purpose: "login" as const, expiresAt };
     await challenges.put(challenge);
@@ -429,12 +426,10 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
       }
       let userId: string;
       try {
+        // One stringify and one record parse on both paths (R2 I1).
         const record = await users.findByUsername(username);
-        userId = ctx.verifyLoginProof(
-          finish,
-          challenge,
-          record === null ? undefined : JSON.stringify(record),
-        );
+        const json = JSON.stringify(record);
+        userId = ctx.verifyLoginProof(finish, challenge, record === null ? undefined : json);
       } catch (e) {
         // A counted rejection at the threshold locks the record, known name or not (D-041).
         if (attempt.lockIfRejected && classify(e).status === 401) {

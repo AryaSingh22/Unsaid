@@ -23,7 +23,8 @@ export interface UserStore {
   findByUsername(username: string): Promise<UserRecordDoc | null>;
   /**
    * Stores `record` unless its username is taken, as **one** atomic write on both paths
-   * (SPEC §10.3). Resolves `true` if it was stored.
+   * (SPEC §10.3): a taken name must cost a write too (same durability wait, R2 I1) and leave
+   * the record unchanged. Resolves `true` if it was stored.
    */
   insertIfAbsent(record: UserRecordDoc): Promise<boolean>;
   /**

@@ -212,6 +212,43 @@ mod tests {
     }
 
     #[test]
+    fn login_start_params_answer_the_record_or_the_fake_template() {
+        let ctx = server_ctx(false);
+        let rec = record("2LmlPKmG5p52t8nSeQK1dDIHOHwZLlzDWdvcO4eLtCY", "active");
+        assert_eq!(
+            ctx.login_start_params("alice", Some(rec.clone())).unwrap(),
+            format!(r#"{{"salt":"{SALT}","kdf":{KDF},"mode":"schnorr-v1"}}"#)
+        );
+        // Unknown: the fake salt and the default KDF, in the same key order.
+        let fake = ctx.fake_salt("mallory").unwrap();
+        assert_eq!(
+            ctx.login_start_params("Mallory", None).unwrap(),
+            format!(r#"{{"salt":"{fake}","kdf":{KDF},"mode":"schnorr-v1"}}"#)
+        );
+        // A broken record or one stored under another name is a 500; a bad name is a 400.
+        let e = ctx
+            .login_start_params("alice", Some(rec.replace("schnorr-v1", "schnorr-v9")))
+            .unwrap_err();
+        assert_eq!(e.status(), Some(500));
+        let e = ctx.login_start_params("bob", Some(rec)).unwrap_err();
+        assert_eq!(e.status(), Some(500));
+        let e = ctx.login_start_params("", None).unwrap_err();
+        assert_eq!(e.status(), Some(400));
+    }
+
+    #[test]
+    fn the_template_record_is_a_valid_record_that_never_authenticates() {
+        let ctx = server_ctx(false);
+        let u = unsaid_core::normalize_username("mallory").unwrap();
+        let t = ctx.template_record(&u).unwrap();
+        let json = serde_json::to_string(&t).unwrap();
+        assert_eq!(decode_user_record(&json).unwrap(), json);
+        assert_eq!(t.status, unsaid_server::Status::PendingVerification);
+        let (_, exists) = ctx.load_record(&u, None).unwrap();
+        assert!(!exists);
+    }
+
+    #[test]
     fn decoders_are_strict() {
         let bad_bodies: [&[u8]; 5] = [
             b"[]",

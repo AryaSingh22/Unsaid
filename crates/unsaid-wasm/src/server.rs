@@ -16,6 +16,12 @@
 //!    equal-work verification. On `401`, lock the record if the count reached
 //!    [`lock_after_failures`]; on success, clear the counter.
 //!
+//! **Equal work across the boundary (SPEC §10.2, R2 I1).** [`ServerContext::login_start_params`]
+//! and [`ServerContext::verify_login_proof`] parse exactly one record on both paths: the stored
+//! one, or a template record built for an unknown username (fake salt, default KDF, `X_dummy`).
+//! The template is built on both paths too, so a real user costs no more WASM work than an
+//! unknown one.
+//!
 //! Every thrown `UnsaidError` with a `status` maps to that status and the SPEC §8.5 body whose
 //! `error` is the code. One without a `status` is a configuration or programming error: answer
 //! `500`.
@@ -26,9 +32,9 @@ use unsaid_core::{
 };
 use unsaid_server::{
     AuthFault, Challenge, ChallengePurpose, InternalFault, LOCK_AFTER_FAILURES, LoginFinishRequest,
-    LoginStartRequest, NormalizedEmail, RegisterRequest, RequestFault, ServerConfig, ServerError,
-    ServerSecret, UserRecord, check_challenge, decode_login_proof, decode_request,
-    verify_login_proof,
+    LoginStartRequest, NormalizedEmail, RecordMode, RegisterRequest, RequestFault, ServerConfig,
+    ServerError, ServerSecret, Status, UserId, UserRecord, check_challenge, decode_login_proof,
+    decode_request, verify_login_proof,
 };
 use wasm_bindgen::prelude::wasm_bindgen;
 use zeroize::Zeroizing;
@@ -185,6 +191,22 @@ struct RegisterOut<'a> {
     public_key: PublicKey,
 }
 
+/// What `login/start` answers besides the challenge (SPEC §8.4).
+#[derive(Serialize)]
+struct LoginStartParams {
+    salt: Salt,
+    kdf: KdfParams,
+    mode: RecordMode,
+}
+
+/// The email of the template record. Never stored, never sent: it only gives the template the
+/// shape of a real record (`.invalid` is reserved, RFC 2606).
+const TEMPLATE_EMAIL: &str = "unknown@unsaid.invalid";
+
+fn invariant() -> WasmError {
+    WasmError::from(ServerError::Internal(InternalFault::Invariant))
+}
+
 /// The deployment's configuration and `server_secret`, built once at startup.
 #[wasm_bindgen]
 pub struct ServerContext {
@@ -231,6 +253,71 @@ impl ServerContext {
             config = config.with_default_kdf(parse_kdf(&json)?)?;
         }
         Ok(Self { config, secret })
+    }
+
+    /// The record an unknown `username` is answered and verified against: fake salt, default
+    /// KDF, `X_dummy` (SPEC §10.2), a fixed placeholder for everything else. Never stored.
+    pub(crate) fn template_record(
+        &self,
+        username: &NormalizedUsername,
+    ) -> Result<UserRecord, WasmError> {
+        Ok(UserRecord {
+            record_version: UserRecord::VERSION,
+            mode: RecordMode::SchnorrV1,
+            username: username.clone(),
+            user_id: UserId::from_bytes([0; UserId::LEN]),
+            salt: self.secret.fake_salt(username)?,
+            kdf: *self.config.default_kdf(),
+            public_key: PublicKey::from_point(self.secret.dummy_key(username)?)
+                .map_err(|_| invariant())?,
+            email: NormalizedEmail::parse(TEMPLATE_EMAIL).ok_or_else(invariant)?,
+            status: Status::PendingVerification,
+            record_rev: 0,
+            created_at: Timestamp::UNIX_EPOCH,
+            updated_at: Timestamp::UNIX_EPOCH,
+        })
+    }
+
+    /// Exactly one strict record parse on both paths (module docs): builds and encodes the
+    /// template, then parses `stored` if given, the template otherwise. Returns the record and
+    /// whether it is a stored one. `500` if `stored` does not decode or belongs to another
+    /// username.
+    pub(crate) fn load_record(
+        &self,
+        username: &NormalizedUsername,
+        stored: Option<&str>,
+    ) -> Result<(UserRecord, bool), WasmError> {
+        let template =
+            serde_json::to_string(&self.template_record(username)?).map_err(|_| invariant())?;
+        let exists = stored.is_some();
+        let record = parse_record(stored.unwrap_or(&template))?;
+        if record.username != *username {
+            return Err(invariant());
+        }
+        Ok((record, exists))
+    }
+
+    /// The `salt`, `kdf` and `mode` that `login/start` answers for `username` (SPEC §8.4,
+    /// §10.2), as JSON: the stored `record`'s (its JSON, as read from the database), or the fake
+    /// template's when `record` is `undefined`. Equal work on both paths (module docs).
+    ///
+    /// Throws `400` if the username fails normalization, `500` if `record` does not decode or
+    /// belongs to another username.
+    #[wasm_bindgen(js_name = loginStartParams)]
+    pub fn login_start_params(
+        &self,
+        username: &str,
+        record: Option<String>,
+    ) -> Result<String, WasmError> {
+        let username = normalize_username(username)
+            .map_err(|e| ServerError::InvalidRequest(RequestFault::Username(e)))?;
+        let (record, _) = self.load_record(&username, record.as_deref())?;
+        let out = LoginStartParams {
+            salt: record.salt,
+            kdf: record.kdf,
+            mode: record.mode,
+        };
+        serde_json::to_string(&out).map_err(|_| invariant())
     }
 
     /// The default KDF parameters (JSON): new records and the unknown-user template of
@@ -324,6 +411,8 @@ impl ServerContext {
     /// The challenge must have passed [`ServerContext::check_login_challenge`]; its id, username
     /// and purpose are checked again here (expiry is not: the attempt is already counted).
     ///
+    /// The record work is the same for a stored and a missing record (module docs).
+    ///
     /// Throws the uniform `401` for every authentication failure, and `500` if `record` does not
     /// decode or belongs to another username.
     #[wasm_bindgen(js_name = verifyLoginProof)]
@@ -343,13 +432,7 @@ impl ServerContext {
         if challenge.purpose != ChallengePurpose::Login {
             return Err(ServerError::from(AuthFault::PurposeMismatch).into());
         }
-        let record = record.as_deref().map(parse_record).transpose()?;
-        if record
-            .as_ref()
-            .is_some_and(|r| r.username != finish.username)
-        {
-            return Err(ServerError::Internal(InternalFault::Invariant).into());
-        }
+        let (record, exists) = self.load_record(&finish.username, record.as_deref())?;
         let proof = decode_login_proof(&self.config, &finish.req)?;
         let user_id = verify_login_proof(
             &self.config,
@@ -357,7 +440,7 @@ impl ServerContext {
             &finish.username,
             challenge,
             &proof,
-            record.as_ref(),
+            exists.then_some(&record),
         )?;
         Ok(user_id.to_base64())
     }

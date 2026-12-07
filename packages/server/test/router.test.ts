@@ -69,6 +69,13 @@ describe("register", () => {
     const rec = await h.db.collection("unsaid_users").findOne({ username: "alice" });
     expect(rec?.["public_key"]).toBe(key(PASSWORD, "alice", SALT).publicKey);
     expect(await h.db.collection("unsaid_users").countDocuments()).toBe(1);
+    // ... except the write both paths make (R2 I1), which reads never return.
+    expect(rec?.["last_register_attempt"]).toBe("2027-01-15T08:00:00Z");
+    h.clock.t += 5_000;
+    await h.register("alice", WRONG);
+    const again = await h.db.collection("unsaid_users").findOne({ username: "alice" });
+    expect(again?.["last_register_attempt"]).toBe("2027-01-15T08:00:05Z");
+    expect(await h.stores.users.findByUsername("alice")).not.toHaveProperty("last_register_attempt");
   });
 
   it("rejects invalid requests with 400 and stores nothing", async () => {
