@@ -494,4 +494,43 @@ describe("configuration", () => {
     expect(() => unsaidRouter({ ...base, sessions: { idleSecs: 1.5 } })).toThrow();
     expect(() => unsaidRouter(base)).not.toThrow();
   });
+
+  it("rejects unknown option keys and mistyped values at runtime (R2 I3)", async () => {
+    const h = await harness();
+    const base = { realm: "example.com", expectedOrigin: ORIGIN, serverSecret: SECRET, stores: h.stores };
+    const { unsaidRouter } = await import("../src/index.js");
+    // What a plain-JS app or a loosely typed options object can pass.
+    const loose = unsaidRouter as (o: unknown) => unknown;
+    const unknown: [Record<string, unknown>, string][] = [
+      [{ ...base, policy: { requireProof: true } }, "policy"],
+      [{ ...base, mail: {} }, "mail"],
+      [{ ...base, opaqueServerSetup: "x" }, "opaqueServerSetup"],
+      [{ ...base, requireOriginBindings: true }, "requireOriginBindings"],
+      [{ ...base, rateLimit: { ipp: { capacity: 1, periodSecs: 1 } } }, "rateLimit.ipp"],
+      [{ ...base, rateLimit: { ip: { capacity: 1, periodSecs: 1, burst: 2 } } }, "rateLimit.ip.burst"],
+      [{ ...base, sessions: { idleSeconds: 60 } }, "sessions.idleSeconds"],
+    ];
+    for (const [opts, name] of unknown) {
+      expect(() => loose(opts), name).toThrow(new TypeError(`unsaidRouter: unknown option ${name}`));
+    }
+    for (const [i, opts] of [
+      { ...base, requireOriginBinding: "false" },
+      { ...base, requireOriginBinding: 1 },
+      { ...base, onPrimaryAuthSuccess: "done" },
+      { ...base, log: console },
+      { ...base, now: 0 },
+      { ...base, rateLimit: [] },
+      { ...base, sessions: null },
+      { ...base, realm: undefined },
+      { ...base, stores: undefined },
+      { ...base, allowedOrigins: ORIGIN },
+      null,
+      [],
+    ].entries()) {
+      expect(() => loose(opts), `case ${i}`).toThrow(TypeError);
+    }
+    expect(() =>
+      loose({ ...base, requireOriginBinding: true, rateLimit: { ip: { capacity: 5, periodSecs: 60 } }, sessions: { idleSecs: 60 } }),
+    ).not.toThrow();
+  });
 });

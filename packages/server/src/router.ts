@@ -219,6 +219,73 @@ function positiveInt(n: number, what: string, max: number): number {
   return n;
 }
 
+/**
+ * The accepted option keys (R2 I3): TypeScript checks only object literals, so a plain-JS app, a
+ * loosely typed options object or a typo would otherwise start a router that silently ignores a
+ * setting (e.g. `requireOriginBindings`, or `policy` before Phase 7). Later cards that add an
+ * option add it here.
+ */
+const OPTION_KEYS = {
+  top: [
+    "realm",
+    "expectedOrigin",
+    "allowedOrigins",
+    "serverSecret",
+    "stores",
+    "requireOriginBinding",
+    "rateLimit",
+    "sessions",
+    "onPrimaryAuthSuccess",
+    "log",
+    "now",
+  ],
+  rateLimit: ["ip"],
+  "rateLimit.ip": ["capacity", "periodSecs"],
+  sessions: ["absoluteSecs", "idleSecs"],
+} as const satisfies Record<string, readonly string[]>;
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/** Throws a data-free `TypeError` naming the first key of `obj` not in `allowed`. */
+function onlyKnownKeys(obj: unknown, allowed: readonly string[], where: string): void {
+  if (!isPlainObject(obj)) throw new TypeError(`unsaidRouter: ${where} must be an object`);
+  const prefix = where === "options" ? "" : `${where}.`;
+  for (const k of Reflect.ownKeys(obj)) {
+    if (typeof k !== "string" || !allowed.includes(k)) {
+      throw new TypeError(`unsaidRouter: unknown option ${prefix}${String(k)}`);
+    }
+  }
+}
+
+/** Runtime shape check of {@link UnsaidRouterOptions}: unknown keys and wrong types throw. */
+function checkOptionShape(options: unknown): void {
+  onlyKnownKeys(options, OPTION_KEYS.top, "options");
+  const o = options as Record<string, unknown>;
+  if (o["rateLimit"] !== undefined) {
+    onlyKnownKeys(o["rateLimit"], OPTION_KEYS.rateLimit, "rateLimit");
+    const ip = (o["rateLimit"] as Record<string, unknown>)["ip"];
+    if (ip !== undefined) onlyKnownKeys(ip, OPTION_KEYS["rateLimit.ip"], "rateLimit.ip");
+  }
+  if (o["sessions"] !== undefined) onlyKnownKeys(o["sessions"], OPTION_KEYS.sessions, "sessions");
+  for (const k of ["realm", "expectedOrigin"] as const) {
+    if (typeof o[k] !== "string") throw new TypeError(`unsaidRouter: ${k} must be a string`);
+  }
+  if (o["allowedOrigins"] !== undefined && !Array.isArray(o["allowedOrigins"])) {
+    throw new TypeError("unsaidRouter: allowedOrigins must be an array");
+  }
+  if (!isPlainObject(o["stores"])) throw new TypeError("unsaidRouter: stores must be an object");
+  if (o["requireOriginBinding"] !== undefined && typeof o["requireOriginBinding"] !== "boolean") {
+    throw new TypeError("unsaidRouter: requireOriginBinding must be a boolean");
+  }
+  for (const k of ["onPrimaryAuthSuccess", "log", "now"] as const) {
+    if (o[k] !== undefined && typeof o[k] !== "function") {
+      throw new TypeError(`unsaidRouter: ${k} must be a function`);
+    }
+  }
+}
+
 /** Per-request state for the log line. */
 interface Ctx {
   event: UnsaidLogEventType;
@@ -230,8 +297,12 @@ interface Ctx {
  * The Unsaid endpoints of SPEC §8.4 that exist so far (`register`, `login/start`,
  * `login/finish`), as an Express sub-app: `app.use("/unsaid", unsaidRouter({...}))`.
  * Mounting it also lets `requireSession()` (no argument) find its session store.
+ *
+ * Options are checked at runtime too: an unknown key (at the top level or in `rateLimit`,
+ * `rateLimit.ip`, `sessions`) or a value of the wrong type throws a `TypeError`.
  */
 export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
+  checkOptionShape(options);
   const expectedOrigin = checkOrigin(options.expectedOrigin, "expectedOrigin");
   const allowedOrigins = new Set(
     (options.allowedOrigins ?? [expectedOrigin]).map((o) => checkOrigin(o, "allowedOrigins")),
