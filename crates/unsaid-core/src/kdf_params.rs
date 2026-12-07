@@ -8,12 +8,40 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::Error;
 
-/// The password KDF. v1 accepts only Argon2id; any other `alg` string fails to deserialize.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// The password KDF. v1 accepts only Argon2id: only the JSON string `"argon2id"` deserializes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 pub enum KdfAlgorithm {
     /// Argon2id, RFC 9106 (SPEC §4).
     #[serde(rename = "argon2id")]
     Argon2id,
+}
+
+// Hand-written so that only a string is accepted: serde's derive would also take the externally
+// tagged map form of a unit variant (`{"argon2id":null}`), a second encoding of the same value
+// (R1 I2; D-033 (2): `alg` must be `"argon2id"`).
+impl<'de> Deserialize<'de> for KdfAlgorithm {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        const VARIANTS: &[&str] = &["argon2id"];
+
+        struct AlgVisitor;
+
+        impl Visitor<'_> for AlgVisitor {
+            type Value = KdfAlgorithm;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("the string \"argon2id\"")
+            }
+
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<KdfAlgorithm, E> {
+                match v {
+                    "argon2id" => Ok(KdfAlgorithm::Argon2id),
+                    other => Err(E::unknown_variant(other, VARIANTS)),
+                }
+            }
+        }
+
+        deserializer.deserialize_str(AlgVisitor)
+    }
 }
 
 /// The `kdf` object stored per record and sent in `login/start` and `new` payloads (SPEC §7):
@@ -252,10 +280,31 @@ mod tests {
     }
 
     #[test]
+    fn alg_accepts_only_the_string() {
+        assert_eq!(
+            serde_json::from_str::<KdfAlgorithm>(r#""argon2id""#).unwrap(),
+            KdfAlgorithm::Argon2id
+        );
+        assert_eq!(
+            serde_json::to_string(&KdfAlgorithm::Argon2id).unwrap(),
+            r#""argon2id""#
+        );
+        for bad in [r#"{"argon2id":null}"#, r#""argon2i""#, r#"0"#, r#"null"#] {
+            assert!(serde_json::from_str::<KdfAlgorithm>(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn json_rejects_bad_shapes() {
         for bad in [
             r#"{"alg":"argon2i","m_kib":19456,"t":2,"p":1}"#,
             r#"{"alg":"Argon2id","m_kib":19456,"t":2,"p":1}"#,
+            // serde's derived enum decoder also took the map form of a unit variant (R1 I2).
+            r#"{"alg":{"argon2id":null},"m_kib":19456,"t":2,"p":1}"#,
+            r#"{"alg":{"argon2id":[]},"m_kib":19456,"t":2,"p":1}"#,
+            r#"{"alg":["argon2id"],"m_kib":19456,"t":2,"p":1}"#,
+            r#"{"alg":null,"m_kib":19456,"t":2,"p":1}"#,
+            r#"{"alg":0,"m_kib":19456,"t":2,"p":1}"#,
             r#"{"alg":"argon2id","m_kib":19456,"t":2}"#,
             r#"{"alg":"argon2id","m_kib":19456,"t":2,"p":1,"x":0}"#,
             r#"{"alg":"argon2id","m_kib":19456,"t":2,"p":1,"p":4}"#,
