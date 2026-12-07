@@ -1,22 +1,27 @@
 //! Unsaid core: types, strict encoding, normalization, KDF, transcript, Schnorr prove/verify.
 //!
-//! S02 provides the wire and storage types and their strict decoders (SPEC §4, §6 parameter
-//! window, §7, §8.3, §8.5). Everything that comes from the network or the database goes through
-//! a decoder here; there is no other way to build a point, scalar or fixed-size value from bytes.
+//! The modules, in the order data flows through a proof (SPEC §5–§8):
 //!
-//! S03 adds RFC 8265 password and username normalization (SPEC §5, §7.1): see
-//! [`normalize_password`] and [`normalize_username`].
+//! 1. **Normalization** (SPEC §5, §7.1): [`normalize_password`] (RFC 8265 OpaqueString) returns a
+//!    [`NormalizedPassword`]; [`normalize_username`] applies UsernameCaseMapped.
+//! 2. **Key derivation** (SPEC §6): [`KdfParams`] are checked against the accepted [`KdfWindow`],
+//!    then [`derive_keypair`] runs Argon2id over [`kdf_salt_input`] and returns `(x, X)` as
+//!    ([`SecretKey`], [`PublicKey`]).
+//! 3. **Transcript** (SPEC §8.1, frozen for v1): [`ProofContext`] holds the public statement:
+//!    [`Purpose`] (carrying the [`NewRecord`] for change/upgrade), realm, username, [`Mode`],
+//!    client binding ([`WEB_UNBOUND`] in plain web mode), [`ChallengeId`] and [`Nonce`].
+//! 4. **Schnorr** (SPEC §8.2, §8.3): [`prove`] uses the hedged nonce and returns a [`Proof`]
+//!    ([`Commitment`] `R`, [`Response`] `s`); [`verify`] checks `s·G == R + c·X`.
 //!
-//! S04 adds Argon2id key derivation (SPEC §6): [`derive_keypair`] turns a normalized password,
-//! the realm, the normalized username, the record salt and checked [`KdfParams`] into `(x, X)`.
+//! Supporting types: [`encoding`] (strict base64url), the fixed-size values ([`Salt`],
+//! [`ChallengeId`], [`Nonce`]), the group types with their strict decoders, [`Timestamp`],
+//! [`SessionToken`] and [`Error`]. Everything that comes from the network or the database goes
+//! through one of these decoders; there is no other way to build a point, scalar or fixed-size
+//! value from bytes.
 //!
-//! S05 adds the frozen v1 transcript (SPEC §8.1) and Schnorr proofs (SPEC §8.2, §8.3):
-//! [`ProofContext`] holds the public statement, [`prove`] uses a hedged nonce, and [`verify`]
-//! checks `s·G == R + c·X`.
-//!
-//! S06 adds the test-only `deterministic-rng` feature ([`deterministic`]) that the SPEC §16 test
-//! vectors (`test-vectors/v1.json`) are generated and checked with. It cannot be compiled into a
-//! build without debug assertions, nor without `--cfg unsaid_test_vectors` (D-038).
+//! Test only: the `deterministic` module (feature `deterministic-rng`) generates and checks the
+//! SPEC §16 vectors (`test-vectors/v1.json`). It cannot be compiled without debug assertions,
+//! nor without `--cfg unsaid_test_vectors` (D-037, D-038).
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 // Rule 5 (CLAUDE.md): no panics on untrusted input. Tests may unwrap.

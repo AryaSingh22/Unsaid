@@ -247,6 +247,7 @@ send (challenge_id, R, s); zeroize x, r
 
 The hedged nonce mixes the secret, the transcript, and fresh randomness, so a broken RNG alone cannot cause nonce reuse.
 `t_clone` is the transcript after `action` and before `commitment` (every field except `commitment`).
+`Scalar::random` reads 64 bytes from `rng` and reduces them modulo ℓ (`from_bytes_mod_order_wide`). If `r = 0`, it is discarded and the next 64 bytes from the same `rng` are drawn (probability 2⁻²⁵²; `r = 0` would make `R` the identity and reveal `x = s/c`).
 
 ### 8.3 Verifier (server)
 
@@ -564,7 +565,7 @@ app.get("/me", requireSession(), handler);
 
 ### 15.3 Rust API (core)
 ```rust
-pub fn normalize_password(s: &str) -> Result<Zeroizing<Vec<u8>>, Error>;
+pub fn normalize_password(s: &str) -> Result<NormalizedPassword, Error>;                // D-034
 pub fn derive_keypair(pw: &NormalizedPassword, realm: &[u8], username_norm: &[u8], salt: &Salt, kdf: &KdfParams, window: &KdfWindow) -> Result<(SecretKey, PublicKey), Error>; // D-035
 pub fn prove(ctx: &ProofContext, sk: &SecretKey, pk: &PublicKey) -> Proof;              // ctx = purpose (carries action), realm, username, mode, binding, challenge_id, nonce (D-036)
 pub fn verify(ctx: &ProofContext, pk: &PublicKey, proof: &Proof) -> Result<(), Error>;
