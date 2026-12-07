@@ -2,15 +2,24 @@
   "name": "@unsaid/client",
   "version": "0.0.0",
   "private": true,
-  "description": "Unsaid browser client (Web Worker).",
+  "description": "Unsaid browser client: Argon2id + Schnorr proof in a Web Worker.",
   "license": "MIT OR Apache-2.0",
   "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
   "scripts": {
-    "test": "vitest run --passWithNoTests",
-    "typecheck": "tsc --noEmit"
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "size": "node scripts/bundle-size.mjs"
+  },
+  "dependencies": {
+    "unsaid-wasm": "link:../../crates/unsaid-wasm/pkg/web"
   },
   "devDependencies": {
+    "esbuild": "^0.28.2",
     "typescript": "^7.0.2",
+    "unsaid-wasm-node": "link:../../crates/unsaid-wasm/pkg/node",
     "vitest": "^5.1.2"
   }
 }

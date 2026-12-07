@@ -1,0 +1,277 @@
+/**
+ * `createUnsaidClient()` (SPEC §15.1): registration and login over the SPEC §8.4 messages.
+ *
+ * The password goes to the Web Worker in the very first step (`prepare`), before any network
+ * request, and the main thread keeps no reference to it afterwards. JavaScript strings cannot
+ * be wiped (D-034 (b)): the caller's copy and the structured-clone copy live until garbage
+ * collection. Inside the worker the password exists only as a WASM handle that is zeroized
+ * right after Argon2 (SPEC §6).
+ */
+
+import { EngineError, type Prepared } from "./engine";
+import { UnsaidClientError, toErrorCode, type UnsaidErrorCode } from "./errors";
+import { WorkerEngine, type WorkerLike } from "./rpc";
+import {
+  decodeLoginFinish,
+  decodeLoginStart,
+  decodeRegister,
+  isObject,
+  toBase64Url,
+  type LoginResult,
+  type RegisterResult,
+} from "./wire";
+
+/** Argon2id parameters (SPEC §6). */
+export interface KdfParams {
+  /** Always `"argon2id"`. */
+  readonly alg: "argon2id";
+  /** Memory in KiB. */
+  readonly m_kib: number;
+  /** Iterations. */
+  readonly t: number;
+  /** Parallelism. */
+  readonly p: number;
+}
+
+/** `kdf_v1`, the default for new records (SPEC §6): the OWASP baseline. */
+export const DEFAULT_KDF: KdfParams = Object.freeze({ alg: "argon2id", m_kib: 19456, t: 2, p: 1 });
+
+/** Options of {@link createUnsaidClient}. */
+export interface UnsaidClientOptions {
+  /** The deployment's permanent `REALM` (SPEC §6, §8.1). Never taken from a server response. */
+  readonly realm: string;
+  /** Base URL of the Unsaid endpoints. Default `"/unsaid"`. */
+  readonly baseUrl?: string;
+  /** KDF parameters for new records. Default {@link DEFAULT_KDF}; must be inside the window. */
+  readonly kdf?: KdfParams;
+  /** `fetch` credentials mode, so the session cookie is stored. Default `"same-origin"`. */
+  readonly credentials?: RequestCredentials;
+  /** The `fetch` to use. Default `globalThis.fetch`. */
+  readonly fetch?: (input: string, init: RequestInit) => Promise<Response>;
+  /**
+   * Creates the Web Worker that runs Argon2 and the proof. Default: this package's own
+   * `worker.ts` as a module worker. Override it only to load the worker from another URL.
+   */
+  readonly worker?: () => WorkerLike;
+}
+
+/** Input of {@link UnsaidClient.register}. */
+export interface RegisterInput {
+  /** As typed; normalized with RFC 8265 UsernameCaseMapped (SPEC §7.1). */
+  readonly username: string;
+  /** Required for verification, reset and unlock (SPEC §9.1, D-025). */
+  readonly email: string;
+  /** As typed; normalized with RFC 8265 OpaqueString (SPEC §5). Never sent. */
+  readonly password: string;
+}
+
+/** Input of {@link UnsaidClient.login}. */
+export interface LoginInput {
+  /** As typed. */
+  readonly username: string;
+  /** As typed. Never sent. */
+  readonly password: string;
+}
+
+/** An Unsaid client. Every method rejects with {@link UnsaidClientError}. */
+export interface UnsaidClient {
+  /**
+   * Registers: picks a fresh salt, derives `X` and posts `register`. Resolves with
+   * `check_email` whether or not the name or address was free (SPEC §10.3).
+   */
+  register(input: RegisterInput): Promise<RegisterResult>;
+  /**
+   * Logs in: `login/start`, derive with the record's salt and KDF, prove, `login/finish`.
+   * On `ok` the server has set the session cookie.
+   */
+  login(input: LoginInput): Promise<LoginResult>;
+  /** Terminates the worker. Later calls start a new one. */
+  close(): void;
+}
+
+function defaultWorker(): WorkerLike {
+  if (typeof Worker === "undefined") {
+    throw new UnsaidClientError("worker_error");
+  }
+  // Written inline so bundlers (Vite, webpack 5, Parcel) emit the worker as its own chunk.
+  return new Worker(new URL("./worker.ts", import.meta.url), { type: "module", name: "unsaid" });
+}
+
+function isPositiveInt(n: unknown): n is number {
+  return typeof n === "number" && Number.isSafeInteger(n) && n > 0;
+}
+
+function checkOptions(o: UnsaidClientOptions): void {
+  const ok =
+    typeof o.realm === "string" &&
+    o.realm.length > 0 &&
+    (o.baseUrl === undefined || typeof o.baseUrl === "string") &&
+    (o.kdf === undefined ||
+      (o.kdf.alg === "argon2id" && isPositiveInt(o.kdf.m_kib) && isPositiveInt(o.kdf.t) && isPositiveInt(o.kdf.p)));
+  if (!ok) {
+    throw new UnsaidClientError("invalid_config");
+  }
+}
+
+/** Maps an engine failure to a client error. `remap` renames codes that mean something else in context. */
+function fromEngine(e: unknown, remap: Readonly<Partial<Record<string, UnsaidErrorCode>>> = {}): UnsaidClientError {
+  if (e instanceof UnsaidClientError) return e;
+  if (e instanceof EngineError) {
+    const { code, field } = e.failure;
+    const mapped = remap[code] ?? toErrorCode(code);
+    return new UnsaidClientError(mapped, field === undefined ? {} : { field });
+  }
+  return new UnsaidClientError("internal_error");
+}
+
+/** In `register`, the KDF parameters and realm are our own options: a refusal is a config error. */
+const REGISTER_REMAP = {
+  kdf_params_out_of_window: "invalid_config",
+  invalid_argument: "invalid_config",
+  empty_string: "invalid_config",
+  too_long: "invalid_config",
+} as const;
+
+/** In `login`, the salt, challenge id, nonce and KDF JSON came from the server. */
+const LOGIN_REMAP = { invalid_encoding: "invalid_response", invalid_argument: "invalid_response" } as const;
+
+function fromStatus(res: Response): UnsaidClientError {
+  const status = res.status;
+  switch (status) {
+    case 400:
+      return new UnsaidClientError("invalid_request", { status });
+    case 401:
+      return new UnsaidClientError("invalid_credentials", { status });
+    case 403:
+      return new UnsaidClientError("forbidden_origin", { status });
+    case 409:
+      return new UnsaidClientError("conflict", { status });
+    case 429: {
+      const header = res.headers.get("Retry-After");
+      return header !== null && /^\d{1,9}$/.test(header)
+        ? new UnsaidClientError("rate_limited", { status, retryAfter: Number(header) })
+        : new UnsaidClientError("rate_limited", { status });
+    }
+    default:
+      return new UnsaidClientError(status >= 500 ? "server_error" : "invalid_response", { status });
+  }
+}
+
+/** Creates a client (SPEC §15.1). Throws `invalid_config` for bad options. */
+export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
+  checkOptions(options);
+  const realm = options.realm;
+  const base = (options.baseUrl ?? "/unsaid").replace(/\/+$/, "");
+  const kdf = options.kdf ?? DEFAULT_KDF;
+  // Rebuilt field by field, so no extra property of the caller's object reaches the wire.
+  const kdfWire: KdfParams = { alg: kdf.alg, m_kib: kdf.m_kib, t: kdf.t, p: kdf.p };
+  const kdfJson = JSON.stringify(kdfWire);
+  const credentials = options.credentials ?? "same-origin";
+  const doFetch = options.fetch ?? ((input: string, init: RequestInit) => globalThis.fetch(input, init));
+  const engine = new WorkerEngine(options.worker ?? defaultWorker);
+
+  /** POSTs `body` and returns the parsed JSON of an `expected`-status answer. */
+  async function post(path: string, body: Record<string, unknown>, expected: number): Promise<unknown> {
+    let res: Response;
+    let text: string;
+    try {
+      res = await doFetch(base + path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        credentials,
+        redirect: "error",
+        cache: "no-store",
+      });
+    } catch {
+      throw new UnsaidClientError("network_error");
+    }
+    if (res.status !== expected) {
+      throw fromStatus(res);
+    }
+    try {
+      text = await res.text();
+    } catch {
+      throw new UnsaidClientError("network_error");
+    }
+    try {
+      return JSON.parse(text) as unknown;
+    } catch {
+      throw new UnsaidClientError("invalid_response");
+    }
+  }
+
+  /**
+   * Sends the password to the worker, which normalizes both inputs and keeps the password as a
+   * WASM handle. Callers do not refer to the password again.
+   */
+  function prepare(username: string, password: string): Promise<Prepared> {
+    return engine.call("prepare", { username, password }).catch((e: unknown) => {
+      throw fromEngine(e);
+    });
+  }
+
+  /** Discards a ticket the flow did not consume; the worker frees it. */
+  function discard(ticket: number): void {
+    engine.call("discard", { ticket }).catch(() => undefined);
+  }
+
+  return {
+    async register(input) {
+      if (!isObject(input) || typeof input.email !== "string") {
+        throw new UnsaidClientError("invalid_config");
+      }
+      const email = input.email;
+      const prepared = await prepare(input.username, input.password);
+      const salt = toBase64Url(crypto.getRandomValues(new Uint8Array(16)));
+      const { publicKey } = await engine
+        .call("register", { ticket: prepared.ticket, realm, salt, kdf: kdfJson })
+        .catch((e: unknown) => {
+          throw fromEngine(e, REGISTER_REMAP);
+        });
+      const body = await post(
+        "/register",
+        { username: prepared.username, email, salt, kdf: kdfWire, public_key: publicKey },
+        202,
+      );
+      return decodeRegister(body);
+    },
+
+    async login(input) {
+      if (!isObject(input)) {
+        throw new UnsaidClientError("invalid_config");
+      }
+      const prepared = await prepare(input.username, input.password);
+      let unconsumed: number | undefined = prepared.ticket;
+      try {
+        const start = decodeLoginStart(await post("/login/start", { username: prepared.username }, 200));
+        // From here the worker owns the ticket: `login` frees it whatever happens.
+        unconsumed = undefined;
+        const proof = await engine
+          .call("login", { ticket: prepared.ticket, challenge: { realm, ...start } })
+          .catch((e: unknown) => {
+            throw fromEngine(e, LOGIN_REMAP);
+          });
+        const body = await post(
+          "/login/finish",
+          {
+            challenge_id: start.challengeId,
+            username: prepared.username,
+            commitment: proof.commitment,
+            response: proof.response,
+          },
+          200,
+        );
+        return decodeLoginFinish(body);
+      } finally {
+        if (unconsumed !== undefined) {
+          discard(unconsumed);
+        }
+      }
+    },
+
+    close() {
+      engine.close();
+    },
+  };
+}

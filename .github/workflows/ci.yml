@@ -139,12 +139,27 @@ jobs:
             echo "::error::WASM bundle exceeds the SPEC §17 budget of 300 KB gzipped"
             exit 1
           fi
+      # @unsaid/client links both builds (S10, D-043): the node job tests against them.
+      - name: Upload wasm-pack output
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsaid-wasm-pkg
+          path: crates/unsaid-wasm/pkg/
+          if-no-files-found: error
+          retention-days: 1
 
   node:
     name: TypeScript (test)
     runs-on: ubuntu-latest
+    # The client package links crates/unsaid-wasm/pkg/{web,node} (gitignored), built by the wasm job.
+    needs: wasm
     steps:
       - uses: actions/checkout@v5
+      - name: Download wasm-pack output
+        uses: actions/download-artifact@v4
+        with:
+          name: unsaid-wasm-pkg
+          path: crates/unsaid-wasm/pkg/
       - uses: pnpm/action-setup@v4 # version from package.json "packageManager"
       - uses: actions/setup-node@v5
         with:
@@ -153,6 +168,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm -r typecheck
       - run: pnpm -r test
+      - name: Bundle size (@unsaid/client)
+        run: pnpm --filter @unsaid/client size
 
   audit:
     name: Dependency audit

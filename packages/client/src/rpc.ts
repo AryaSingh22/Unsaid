@@ -1,0 +1,200 @@
+/**
+ * Message protocol between the main thread and the Web Worker that runs the {@link Engine}.
+ *
+ * Requests carry an `id`; the worker answers each with `{ id, ok: true, value }` or
+ * `{ id, ok: false, error: EngineFailure }`. Only `prepare` carries the password; every other
+ * message and every answer holds public values only.
+ */
+
+import { UnsaidClientError } from "./errors";
+import { EngineError, type Engine, type EngineFailure, type LoginChallenge, type Prepared, type ProofResult } from "./engine";
+
+/** Each operation's arguments and result. */
+export interface EngineOps {
+  prepare: { args: { username: string; password: string }; result: Prepared };
+  register: { args: { ticket: number; realm: string; salt: string; kdf: string }; result: { publicKey: string } };
+  login: { args: { ticket: number; challenge: LoginChallenge }; result: ProofResult };
+  discard: { args: { ticket: number }; result: null };
+}
+
+/** An operation name. */
+export type EngineOp = keyof EngineOps;
+
+type Request = { [K in EngineOp]: { id: number; op: K; args: EngineOps[K]["args"] } }[EngineOp];
+
+type Response =
+  | { id: number; ok: true; value: unknown }
+  | { id: number; ok: false; error: EngineFailure };
+
+/** The worker's side of the channel: `self` inside a Web Worker, or a `MessagePort`. */
+export interface EngineEndpoint {
+  /** Sends an answer. */
+  postMessage(message: unknown): void;
+  /** Receives requests. */
+  addEventListener(type: "message", listener: (event: MessageEvent) => void): void;
+}
+
+/**
+ * The main thread's view of the worker. A DOM `Worker` satisfies it; tests may pass anything
+ * with the same three members.
+ */
+export interface WorkerLike {
+  /** Sends a request (structured clone). */
+  postMessage(message: unknown): void;
+  /** `message` delivers answers; `error` and `messageerror` mean the worker is unusable. */
+  addEventListener(type: "message" | "error" | "messageerror", listener: (event: Event) => void): void;
+  /** Stops the worker; its WASM memory, with any handle still in it, goes away with it. */
+  terminate(): void;
+}
+
+function isObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function run(engine: Engine, req: Request): unknown {
+  switch (req.op) {
+    case "prepare":
+      return engine.prepare(req.args.username, req.args.password);
+    case "register":
+      return engine.register(req.args.ticket, req.args.realm, req.args.salt, req.args.kdf);
+    case "login":
+      return engine.login(req.args.ticket, req.args.challenge);
+    case "discard":
+      engine.discard(req.args.ticket);
+      return null;
+  }
+}
+
+/**
+ * Worker side: answers requests from `endpoint` with `engine` once it is ready. If the engine
+ * fails to load (e.g. the `.wasm` file could not be fetched), every request answers
+ * `worker_error`. Requests are handled in arrival order.
+ */
+export function serveEngine(engine: Promise<Engine>, endpoint: EngineEndpoint): void {
+  const ready: Promise<Engine | undefined> = engine.catch(() => undefined);
+  endpoint.addEventListener("message", (event) => {
+    const data: unknown = event.data;
+    if (!isObject(data) || typeof data["id"] !== "number" || typeof data["op"] !== "string" || !isObject(data["args"])) {
+      return; // Not ours; the main thread only sends well-formed requests.
+    }
+    const req = data as unknown as Request;
+    void ready.then((loaded) => {
+      let res: Response;
+      if (loaded === undefined) {
+        res = { id: req.id, ok: false, error: { code: "worker_error" } };
+      } else {
+        try {
+          res = { id: req.id, ok: true, value: run(loaded, req) };
+        } catch (e) {
+          res = { id: req.id, ok: false, error: e instanceof EngineError ? e.failure : { code: "internal_error" } };
+        }
+      }
+      endpoint.postMessage(res);
+    });
+  });
+}
+
+interface Pending {
+  resolve(value: unknown): void;
+  reject(error: Error): void;
+}
+
+/**
+ * Main-thread side: a lazily started worker. If it crashes, pending calls reject with
+ * `worker_error` and the next call starts a new worker.
+ */
+export class WorkerEngine {
+  readonly #factory: () => WorkerLike;
+  readonly #pending = new Map<number, Pending>();
+  #worker: WorkerLike | undefined;
+  #nextId = 1;
+
+  /** `factory` creates the worker on first use. */
+  constructor(factory: () => WorkerLike) {
+    this.#factory = factory;
+  }
+
+  /**
+   * Runs `op` in the worker. Rejects with {@link EngineError} (the engine's own failure, for
+   * the caller to map) or {@link UnsaidClientError} `worker_error`.
+   */
+  call<K extends EngineOp>(op: K, args: EngineOps[K]["args"]): Promise<EngineOps[K]["result"]> {
+    let worker: WorkerLike;
+    try {
+      worker = this.#start();
+    } catch (e) {
+      return Promise.reject(e instanceof UnsaidClientError ? e : new UnsaidClientError("worker_error"));
+    }
+    const id = this.#nextId++;
+    return new Promise<EngineOps[K]["result"]>((resolve, reject) => {
+      this.#pending.set(id, { resolve: resolve as (value: unknown) => void, reject });
+      try {
+        worker.postMessage({ id, op, args });
+      } catch {
+        this.#pending.delete(id);
+        reject(new UnsaidClientError("worker_error"));
+      }
+    });
+  }
+
+  /** Terminates the worker and rejects pending calls with `worker_error`. */
+  close(): void {
+    const worker = this.#worker;
+    this.#worker = undefined;
+    worker?.terminate();
+    this.#failAll();
+  }
+
+  #start(): WorkerLike {
+    if (this.#worker !== undefined) {
+      return this.#worker;
+    }
+    let worker: WorkerLike;
+    try {
+      worker = this.#factory();
+    } catch {
+      throw new UnsaidClientError("worker_error");
+    }
+    worker.addEventListener("message", (event) => this.#onMessage((event as MessageEvent).data));
+    const crash = (): void => {
+      if (this.#worker === worker) {
+        this.close();
+      }
+    };
+    worker.addEventListener("error", crash);
+    worker.addEventListener("messageerror", crash);
+    this.#worker = worker;
+    return worker;
+  }
+
+  #onMessage(data: unknown): void {
+    if (!isObject(data) || typeof data["id"] !== "number") {
+      return;
+    }
+    const pending = this.#pending.get(data["id"]);
+    if (pending === undefined) {
+      return;
+    }
+    this.#pending.delete(data["id"]);
+    if (data["ok"] === true) {
+      pending.resolve(data["value"]);
+      return;
+    }
+    const error = data["error"];
+    if (isObject(error) && typeof error["code"] === "string") {
+      const field = error["field"];
+      const code = error["code"];
+      pending.reject(new EngineError(field === "username" || field === "password" ? { code, field } : { code }));
+    } else {
+      pending.reject(new EngineError({ code: "internal_error" }));
+    }
+  }
+
+  #failAll(): void {
+    const pending = [...this.#pending.values()];
+    this.#pending.clear();
+    for (const p of pending) {
+      p.reject(new UnsaidClientError("worker_error"));
+    }
+  }
+}
