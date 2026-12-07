@@ -31,6 +31,7 @@ import {
   type UnsaidLogResult,
 } from "./log.js";
 import {
+  SESSION_COOKIE,
   clearedSessionCookie,
   newSessionToken,
   readSessionCookie,
@@ -627,6 +628,11 @@ export function requireSession(router?: UnsaidRouter): RequestHandler {
     const userId = hash === null ? null : await h.sessions.touch(hash, h.now(), h.idleMs);
     if (userId === null) {
       res.setHeader("Cache-Control", "no-store");
+      // A dead cookie (expired, revoked, malformed) is cleared, so the browser stops sending it
+      // and paying a store lookup per request (R2 M5). The body stays the uniform 401.
+      if (req.headers.cookie?.includes(`${SESSION_COOKIE}=`)) {
+        res.append("Set-Cookie", clearedSessionCookie());
+      }
       res.status(401).json({ error: "invalid_credentials" });
       return;
     }

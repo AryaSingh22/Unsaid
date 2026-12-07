@@ -388,6 +388,12 @@ describe("sessions (SPEC §10.5)", () => {
       const r = await h.get("/me", c);
       expect(r.status, String(c)).toBe(401);
       expect(r.text).toBe(UNIFORM_401);
+      // A dead session cookie is cleared (R2 M5); nothing is set when none was sent.
+      expect(r.headers["set-cookie"], String(c)).toEqual(
+        c?.includes("__Host-unsaid_session=")
+          ? ["__Host-unsaid_session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax"]
+          : undefined,
+      );
     }
     expect((await h.get("/me", `other=1; ${cookie}`)).status).toBe(200);
   });
