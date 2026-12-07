@@ -33,9 +33,15 @@ precis-core = "=0.2.0"
 getrandom = { version = "0.2", features = ["js"] }
 
 [features]
-# TEST ONLY (SPEC §16, D-037): deterministic proofs for test-vectors/v1.json. lib.rs refuses to
-# compile it without debug assertions, so it can never reach a release build (CLAUDE.md rule 7).
+# TEST ONLY (SPEC §16, D-037, D-038): deterministic proofs for test-vectors/v1.json. lib.rs refuses
+# to compile it without debug assertions, and without the explicit opt-in
+# RUSTFLAGS="--cfg unsaid_test_vectors", so it can never reach a release build (CLAUDE.md rule 7).
+#   RUSTFLAGS="--cfg unsaid_test_vectors" cargo test -p unsaid-core --features deterministic-rng
 deterministic-rng = []
+
+[lints.rust]
+# The opt-in cfg for `deterministic-rng` (D-038).
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(unsaid_test_vectors)'] }
 
 [dev-dependencies]
 serde_json = "1"
@@ -49,7 +55,7 @@ name = "kdf"
 harness = false
 
 # Writes test-vectors/v1.json (SPEC §16). Run:
-# cargo run -p unsaid-core --example gen_vectors --features deterministic-rng
+# RUSTFLAGS="--cfg unsaid_test_vectors" cargo run -p unsaid-core --example gen_vectors --features deterministic-rng
 [[example]]
 name = "gen_vectors"
 required-features = ["deterministic-rng"]

@@ -16,7 +16,7 @@
 //!
 //! S06 adds the test-only `deterministic-rng` feature ([`deterministic`]) that the SPEC §16 test
 //! vectors (`test-vectors/v1.json`) are generated and checked with. It cannot be compiled into a
-//! build without debug assertions.
+//! build without debug assertions, nor without `--cfg unsaid_test_vectors` (D-038).
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 // Rule 5 (CLAUDE.md): no panics on untrusted input. Tests may unwrap.
@@ -30,10 +30,16 @@
     )
 )]
 
-// CLAUDE.md rule 7: the test-vector feature must never reach a release build (D-037).
+// CLAUDE.md rule 7: the test-vector feature must never reach a release build (D-037, D-038).
+// Two independent guards: debug assertions must be on, and the build must opt in explicitly with
+// `RUSTFLAGS="--cfg unsaid_test_vectors"`. No profile setting can supply the second one.
 #[cfg(all(feature = "deterministic-rng", not(debug_assertions)))]
 compile_error!(
     "the `deterministic-rng` feature is test-only and cannot be built without debug assertions"
+);
+#[cfg(all(feature = "deterministic-rng", not(unsaid_test_vectors)))]
+compile_error!(
+    "the `deterministic-rng` feature is test-only and needs RUSTFLAGS=\"--cfg unsaid_test_vectors\" (D-038)"
 );
 
 #[cfg(feature = "deterministic-rng")]

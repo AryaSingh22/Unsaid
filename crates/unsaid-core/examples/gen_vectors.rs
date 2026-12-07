@@ -1,7 +1,7 @@
 //! Writes `test-vectors/v1.json` (SPEC §16, D-037).
 //!
 //! ```text
-//! cargo run -p unsaid-core --example gen_vectors --features deterministic-rng
+//! RUSTFLAGS="--cfg unsaid_test_vectors" cargo run -p unsaid-core --example gen_vectors --features deterministic-rng
 //! ```
 //!
 //! Every output is computed with the production code path. The only test-only parts are the fixed

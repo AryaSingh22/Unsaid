@@ -2,7 +2,8 @@
 //!
 //! Without features, every public step is recomputed from the inputs (normalization, `salt_in`,
 //! Argon2id → `X`, `x·G == X`, `action`) and every proof must verify. With the test-only feature
-//! `deterministic-rng`, `x` and the proof `(R, s)` must also match byte for byte.
+//! `deterministic-rng` (which also needs `RUSTFLAGS="--cfg unsaid_test_vectors"`, D-038), `x` and
+//! the proof `(R, s)` must also match byte for byte.
 
 mod common {
     pub mod vector_schema;

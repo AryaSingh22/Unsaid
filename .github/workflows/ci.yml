@@ -31,16 +31,41 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: cargo test
         run: cargo test --workspace --locked
-      # SPEC §16 vectors byte for byte (x, R, s) need the test-only feature (D-037).
+      # SPEC §16 vectors byte for byte (x, R, s) need the test-only feature (D-037) and its explicit
+      # opt-in cfg (D-038). The cfg is set here and nowhere else in CI.
       - name: cargo clippy + test (deterministic-rng)
+        env:
+          RUSTFLAGS: -D warnings --cfg unsaid_test_vectors
         run: |
           cargo clippy -p unsaid-core --all-targets --features deterministic-rng --locked -- -D warnings
           cargo test -p unsaid-core --features deterministic-rng --locked
-      # CLAUDE.md rule 7: the test-only feature must not compile into a release build.
+      # CLAUDE.md rule 7: the test-only feature must not compile into a release build (D-038).
+      # Each probe must fail, and fail because of the guard (not a network or unrelated error).
       - name: deterministic-rng is refused in release builds
         run: |
-          if cargo build -p unsaid-core --release --features deterministic-rng --locked; then
-            echo "::error::deterministic-rng compiled in a release build"
+          probe() {
+            local expected="$1"; shift
+            if cargo build -p unsaid-core --release --features deterministic-rng --locked "$@" > probe.log 2>&1; then
+              cat probe.log
+              echo "::error::deterministic-rng compiled in a release build ($*)"
+              exit 1
+            fi
+            if ! grep -qF "$expected" probe.log; then
+              cat probe.log
+              echo "::error::release probe failed for another reason ($*)"
+              exit 1
+            fi
+          }
+          probe "cannot be built without debug assertions"
+          # A release profile with debug assertions on must still be refused (no --cfg opt-in).
+          probe "needs RUSTFLAGS=\"--cfg unsaid_test_vectors\"" --config profile.release.debug-assertions=true
+      # No workspace member may enable the test-only feature outside dev-dependencies.
+      - name: deterministic-rng is not enabled by any normal or build dependency
+        run: |
+          cargo tree --workspace --locked -e normal,build -f '{p} {f}' > tree.txt
+          if grep -q deterministic-rng tree.txt; then
+            grep deterministic-rng tree.txt
+            echo "::error::a workspace member enables deterministic-rng outside dev-dependencies"
             exit 1
           fi
       - name: cargo fmt (fuzz)

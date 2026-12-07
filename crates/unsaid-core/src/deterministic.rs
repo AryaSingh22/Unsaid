@@ -1,7 +1,8 @@
 //! Test-only deterministic proving for the SPEC §16 test vectors (feature `deterministic-rng`).
 //!
 //! **Never in a release build** (CLAUDE.md rule 7): the crate refuses to compile with this feature
-//! unless debug assertions are on, and CI checks that a release build with it fails (D-037).
+//! unless debug assertions are on *and* the build opts in with `RUSTFLAGS="--cfg unsaid_test_vectors"`.
+//! CI checks that release builds with it fail, with the guard's message (D-037, D-038).
 //!
 //! The hedged nonce of SPEC §8.2 is
 //! `t.build_rng().rekey_with_witness_bytes(b"x", x).finalize(outer_rng)`. Merlin's `finalize`
