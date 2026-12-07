@@ -36,8 +36,9 @@ pub use client::{
 };
 pub use error::WasmError;
 pub use server::{
-    LoginFinish, ServerContext, StoredChallenge, backoff_secs, decode_login_finish_request,
-    decode_login_start_request, decode_user_record, lock_after_failures,
+    LoginFinish, ServerContext, StoredChallenge, account_counter_ttl_secs, backoff_secs,
+    decode_login_finish_request, decode_login_start_request, decode_user_record,
+    lock_after_failures,
 };
 
 #[cfg(test)]
@@ -518,6 +519,7 @@ mod tests {
         assert_eq!(backoff_secs(15), 900.0);
         assert_eq!(backoff_secs(u32::MAX), 900.0);
         assert_eq!(lock_after_failures(), 50);
+        assert_eq!(account_counter_ttl_secs(), 2_592_000.0); // 30 days, D-048
     }
 
     #[test]

@@ -181,6 +181,14 @@ pub fn lock_after_failures() -> u32 {
     LOCK_AFTER_FAILURES
 }
 
+/// How long an account counter lives after its last counted attempt, in seconds (30 days,
+/// D-048): an attempt this long after the last one starts from zero, and a store may delete the
+/// counter from then on.
+#[wasm_bindgen(js_name = accountCounterTtlSecs)]
+pub fn account_counter_ttl_secs() -> f64 {
+    unsaid_server::ACCOUNT_COUNTER_TTL_SECS as f64
+}
+
 /// The validated `register` request, normalized, as the transport stores it.
 #[derive(Serialize)]
 struct RegisterOut<'a> {

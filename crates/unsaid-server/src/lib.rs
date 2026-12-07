@@ -52,8 +52,8 @@ mod store;
 pub use config::{ConfigError, DEFAULT_CHALLENGE_TTL_SECS, ServerConfig};
 pub use error::{AuthFault, InternalFault, RequestFault, ServerError};
 pub use limit::{
-    BACKOFF_AFTER_FAILURES, BACKOFF_BASE_SECS, BACKOFF_CAP_SECS, InMemoryRateLimiter, IpEndpoint,
-    IpKey, IpRateConfig, LOCK_AFTER_FAILURES, backoff_secs,
+    ACCOUNT_COUNTER_TTL_SECS, BACKOFF_AFTER_FAILURES, BACKOFF_BASE_SECS, BACKOFF_CAP_SECS,
+    InMemoryRateLimiter, IpEndpoint, IpKey, IpRateConfig, LOCK_AFTER_FAILURES, backoff_secs,
 };
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub use memory::SystemClock;

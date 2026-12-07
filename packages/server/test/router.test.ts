@@ -423,7 +423,7 @@ describe("MongoDB adapters (SPEC §10.7)", () => {
     const h = await harness();
     const ttl = async (name: string) =>
       (await h.db.collection(name).listIndexes().toArray()).find((i) => i["key"]?.expires_at === 1);
-    for (const name of ["unsaid_challenges", "unsaid_sessions", "unsaid_ip_buckets"]) {
+    for (const name of ["unsaid_challenges", "unsaid_sessions", "unsaid_ip_buckets", "unsaid_attempts"]) {
       expect((await ttl(name))?.["expireAfterSeconds"], name).toBe(0);
     }
     const users = await h.db.collection("unsaid_users").listIndexes().toArray();
@@ -462,6 +462,31 @@ describe("MongoDB adapters (SPEC §10.7)", () => {
       expect(col.readConcern?.level, name).toBe("majority");
       expect(col.readPreference?.mode, name).toBe("primary");
     }
+  });
+
+  it("account counters expire 30 days after the last counted attempt (R2 I4, D-048)", async () => {
+    const h = await harness();
+    const limits = h.stores.limits;
+    const t0 = 1_800_000_000;
+    const ttl = 30 * 24 * 3600;
+    for (let i = 0; i < 5; i++) expect((await limits.beginAttempt("ghost", t0 + i)).kind).toBe("verify");
+    const last = t0 + 4;
+    const row = await h.db.collection("unsaid_attempts").findOne({ _id: "ghost" as never });
+    expect(row?.["failures"]).toBe(5);
+    expect(row?.["expires_at"]).toEqual(new Date((last + ttl) * 1000));
+    expect(row).not.toHaveProperty("expired");
+    // In backoff right away (not counted); still counting one second before the 30 days are up.
+    expect(await limits.beginAttempt("ghost", last)).toEqual({ kind: "limited", retryAfterSecs: 1 });
+    expect((await limits.beginAttempt("ghost", last + ttl - 1)).kind).toBe("verify");
+    const kept = await h.db.collection("unsaid_attempts").findOne({ _id: "ghost" as never });
+    expect(kept?.["failures"]).toBe(6);
+    // 30 days after that attempt the counter starts from zero, before the TTL monitor runs.
+    const later = last + ttl - 1 + ttl;
+    expect(await limits.beginAttempt("ghost", later)).toEqual({ kind: "verify", lockIfRejected: false });
+    const reset = await h.db.collection("unsaid_attempts").findOne({ _id: "ghost" as never });
+    expect(reset?.["failures"]).toBe(1);
+    expect(reset?.["last_attempt"]).toBe(later);
+    expect(reset?.["expires_at"]).toEqual(new Date((later + ttl) * 1000));
   });
 
   it("consume is atomic delete-on-read", async () => {

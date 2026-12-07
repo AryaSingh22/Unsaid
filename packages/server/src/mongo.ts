@@ -2,15 +2,15 @@
 //
 // Every state change that must be atomic is one single-document operation: `findOneAndDelete`
 // for challenges, an aggregation-pipeline `findOneAndUpdate` for the account counter and the IP
-// buckets, a filtered `updateOne` for `lock`. Expired challenges, sessions and idle buckets are
-// removed by TTL indexes; the router still checks every deadline against its own clock, because
+// buckets, a filtered `updateOne` for `lock`. Expired challenges, sessions, idle buckets and
+// account counters 30 days after their last counted attempt (D-048) are removed by TTL indexes; the router still checks every deadline against its own clock, because
 // the TTL monitor runs only about once a minute.
 //
 // Those guarantees also need durable writes and fresh reads, so every collection is opened with
 // `COLLECTION_OPTIONS` (R2 I2, D-047) whatever the `MongoClient` or connection string says.
 
 import { MongoServerError, ReadPreference, type Collection, type CollectionOptions, type Db } from "mongodb";
-import { backoffSecs, lockAfterFailures } from "unsaid-wasm";
+import { accountCounterTtlSecs, backoffSecs, lockAfterFailures } from "unsaid-wasm";
 
 import type {
   Admission,
@@ -72,6 +72,8 @@ interface AttemptRow {
   failures: number;
   last_attempt: number;
   allowed: boolean;
+  /** `last_attempt` + 30 days (D-048): the TTL index field. */
+  expires_at: Date;
 }
 
 interface BucketRow {
@@ -106,6 +108,8 @@ const BACKOFF_TABLE: readonly number[] = Array.from({ length: BACKOFF_CAP_INDEX 
   backoffSecs(i),
 );
 const LOCK_AFTER = lockAfterFailures();
+/** An account counter's lifetime after its last counted attempt, seconds (D-048). */
+const COUNTER_TTL_SECS = accountCounterTtlSecs();
 
 /**
  * MongoDB stores for {@link UnsaidStores}. Collections: `users`, `challenges`, `sessions`,
@@ -128,6 +132,7 @@ export function mongoStores(db: Db, options: MongoStoresOptions = {}): MongoStor
     await sessions.createIndex({ expires_at: 1 }, { expireAfterSeconds: 0 });
     await sessions.createIndex({ user_id: 1 });
     await buckets.createIndex({ expires_at: 1 }, { expireAfterSeconds: 0 });
+    await attempts.createIndex({ expires_at: 1 }, { expireAfterSeconds: 0 });
   })();
   // Callers that never await `ready` still see the failure on their first store call.
   ready.catch(() => undefined);
@@ -277,6 +282,16 @@ class MongoRateLimitStore implements RateLimitStore {
           last_attempt: { $ifNull: ["$last_attempt", 0] },
         },
       },
+      // A counter with no counted attempt for 30 days starts from zero (D-048), even before the
+      // TTL monitor deletes it.
+      { $set: { expired: { $gte: [now, { $add: ["$last_attempt", COUNTER_TTL_SECS] }] } } },
+      {
+        $set: {
+          failures: { $cond: ["$expired", 0, "$failures"] },
+          last_attempt: { $cond: ["$expired", 0, "$last_attempt"] },
+        },
+      },
+      { $unset: "expired" },
       { $set: { allowed: { $gte: [now, { $add: ["$last_attempt", wait] }] } } },
       {
         $set: {
@@ -284,6 +299,7 @@ class MongoRateLimitStore implements RateLimitStore {
           last_attempt: { $cond: ["$allowed", { $max: ["$last_attempt", now] }, "$last_attempt"] },
         },
       },
+      { $set: { expires_at: { $toDate: { $multiply: [{ $add: ["$last_attempt", COUNTER_TTL_SECS] }, 1000] } } } },
     ];
     const row = await upsertRetry(() =>
       this.attempts.findOneAndUpdate({ _id: username }, pipeline, {
