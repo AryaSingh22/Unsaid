@@ -8,14 +8,11 @@
 //! wrapper over the same `unsaid-server` function that `Server` itself uses, so the two cannot
 //! drift.
 //!
-//! `login/finish` in the order of D-040 (6):
-//! 1. [`decode_login_finish_request`]: `400` (body, username) or `401` (challenge id);
-//! 2. consume the challenge with `finish.challengeId` (atomic delete-on-read), `401` if absent;
-//! 3. [`ServerContext::check_login_challenge`]: expiry, username, purpose;
-//! 4. count the attempt (`begin_attempt`, D-041), `429` during backoff ([`backoff_secs`]);
-//! 5. load the record, then [`ServerContext::verify_login_proof`]: binding, strict `R`/`s`,
-//!    equal-work verification. On `401`, lock the record if the count reached
-//!    [`lock_after_failures`]; on success, clear the counter.
+//! The order in which a transport calls them for `login/finish` is described once, in the header
+//! comment of `packages/server/src/router.ts` (the normative description, R2 M6). In short:
+//! [`decode_login_finish_request`], consume the challenge,
+//! [`ServerContext::check_login_challenge`], count the attempt,
+//! [`ServerContext::verify_login_proof`], then lock or clear the counter.
 //!
 //! **Equal work across the boundary (SPEC §10.2, R2 I1).** [`ServerContext::login_start_params`]
 //! and [`ServerContext::verify_login_proof`] parse exactly one record on both paths: the stored

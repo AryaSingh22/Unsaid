@@ -1,8 +1,22 @@
 // `unsaidRouter()` and `requireSession()` (SPEC §8.4, §8.5, §10.1, §10.4–10.7, §15.2).
 //
 // Protocol work happens in WASM (`unsaid-wasm`'s stateless server helpers, D-042), storage here.
-// `login/finish` follows D-040 (6) / D-042: decode → consume → challenge checks → count the
-// attempt → load the record → verify with equal work → lock on a counted 401 at the threshold.
+// This is the deployed server; `unsaid-server`'s Rust `Server` is the reference model (fuzzing,
+// timing baseline) and follows the same order.
+//
+// Check order — the single normative description (R2 M6; D-040 (6), D-042 and the WASM module
+// docs point here):
+// - Every POST: Origin in `allowedOrigins` (403) → Content-Type exactly `application/json` (400)
+//   → body ≤ 64 KiB (400). After a WASM trap, every request is a 500 (D-049).
+// - `register`: per-IP bucket (429) → strict decode, normalization, KDF window (400) → one
+//   upsert that writes on both paths (D-046) → counter reset if created → 202 `check_email`.
+// - `login/start`: per-IP bucket (429) → strict decode (400) → one record parse in WASM on both
+//   paths, the record's or the fake template's parameters (D-046) → store the challenge → 200.
+// - `login/finish`: strict decode (400; a malformed challenge id is 401) → consume the challenge
+//   atomically (401) → expiry, username and purpose (401) → count the attempt before verifying
+//   (429 during backoff, D-041) → load the record → client binding, strict `R`/`s`, equal-work
+//   verification (401) → on a counted 401 at the threshold, lock the record → on success, clear
+//   the counter, ask `onPrimaryAuthSuccess`, replace any session → 200.
 
 import { randomBytes } from "node:crypto";
 
