@@ -297,6 +297,24 @@ mod tests {
     }
 
     #[test]
+    fn log_user_ref_is_stable_keyed_and_normalized() {
+        let a = server_ctx(false).log_user_ref("Mallory").unwrap();
+        assert_eq!(a.len(), 43);
+        assert_eq!(a, server_ctx(false).log_user_ref("mallory").unwrap());
+        let other = ServerContext::new(REALM, ORIGIN, false, vec![7; 32], None, None).unwrap();
+        assert_ne!(a, other.log_user_ref("mallory").unwrap());
+        assert_ne!(a, server_ctx(false).log_user_ref("mallorie").unwrap());
+        assert_ne!(
+            &a[..22],
+            server_ctx(false).fake_salt("mallory").unwrap().as_str()
+        );
+        assert_eq!(
+            server_ctx(false).log_user_ref("").unwrap_err().status(),
+            Some(400)
+        );
+    }
+
+    #[test]
     fn client_binding_accept_set() {
         let open = server_ctx(false);
         assert_eq!(

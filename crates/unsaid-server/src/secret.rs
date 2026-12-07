@@ -15,6 +15,7 @@ use crate::error::{InternalFault, ServerError};
 
 const FAKE_SALT_LABEL: &[u8] = b"unsaid/fake-salt/";
 const FAKE_KEY_LABEL: &[u8] = b"unsaid/fake-key/";
+const LOG_USER_LABEL: &[u8] = b"unsaid/log-user/";
 
 /// The 32-byte `server_secret` (SPEC §7.2). Never stored in the user DB.
 ///
@@ -47,6 +48,21 @@ impl ServerSecret {
             .split_first_chunk::<16>()
             .ok_or(ServerError::Internal(InternalFault::Invariant))?;
         Ok(Salt::from_bytes(*head))
+    }
+
+    /// `HMAC-SHA256(server_secret, "unsaid/log-user/" || username_norm)` (SPEC §10.6, D-029):
+    /// the user reference for every pre-auth log event, computed whether or not the user exists,
+    /// so a log reader cannot tell which usernames exist. Without `server_secret` the reference
+    /// cannot be linked to a username, even by guessing names.
+    ///
+    /// # Errors
+    /// [`InternalFault::Invariant`] only if HMAC refuses the key (never, see above).
+    pub fn log_user_ref(&self, username: &NormalizedUsername) -> Result<[u8; 32], ServerError> {
+        let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(self.0.as_slice())
+            .map_err(|_| ServerError::Internal(InternalFault::Invariant))?;
+        mac.update(LOG_USER_LABEL);
+        mac.update(username.as_bytes());
+        Ok(mac.finalize().into_bytes().into())
     }
 
     /// `X_dummy = RistrettoPoint::from_uniform_bytes(HMAC-SHA512(server_secret,
@@ -122,6 +138,30 @@ mod tests {
         assert_ne!(a.dummy_key(&alice).unwrap(), a.dummy_key(&bob).unwrap());
         assert_ne!(a.dummy_key(&alice).unwrap(), b.dummy_key(&alice).unwrap());
         assert_ne!(a.dummy_key(&alice).unwrap(), RistrettoPoint::identity());
+    }
+
+    #[test]
+    fn log_user_ref_matches_spec_formula() {
+        let secret = ServerSecret::from_bytes([9; 32]);
+        let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(&[9; 32]).unwrap();
+        mac.update(b"unsaid/log-user/alice");
+        let full: [u8; 32] = mac.finalize().into_bytes().into();
+        assert_eq!(secret.log_user_ref(&user("Alice")).unwrap(), full);
+        // Domain-separated from the fake salt, and keyed.
+        assert_ne!(
+            &secret.log_user_ref(&user("alice")).unwrap()[..16],
+            secret
+                .fake_salt(&user("alice"))
+                .unwrap()
+                .as_bytes()
+                .as_slice()
+        );
+        assert_ne!(
+            secret.log_user_ref(&user("alice")).unwrap(),
+            ServerSecret::from_bytes([8; 32])
+                .log_user_ref(&user("alice"))
+                .unwrap()
+        );
     }
 
     #[test]

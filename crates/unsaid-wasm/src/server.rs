@@ -251,6 +251,19 @@ impl ServerContext {
         Ok(self.secret.fake_salt(&username)?.to_base64())
     }
 
+    /// The log user reference of `username` (base64url of
+    /// `HMAC-SHA256(server_secret, "unsaid/log-user/" || username_norm)`, SPEC §10.6, D-029).
+    /// Use it for every pre-auth log event, known user or not. Throws `400` if the username
+    /// fails normalization.
+    #[wasm_bindgen(js_name = logUserRef)]
+    pub fn log_user_ref(&self, username: &str) -> Result<String, WasmError> {
+        let username = normalize_username(username)
+            .map_err(|e| ServerError::InvalidRequest(RequestFault::Username(e)))?;
+        Ok(unsaid_core::encoding::encode(
+            &self.secret.log_user_ref(&username)?,
+        ))
+    }
+
     /// The binding text the transcript would use for a request's `client_binding`, or
     /// `undefined` if it is not in the accepted set (SPEC §13.3, D-021).
     #[wasm_bindgen(js_name = acceptClientBinding)]

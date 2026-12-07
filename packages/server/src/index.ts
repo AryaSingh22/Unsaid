@@ -1,2 +1,33 @@
-// @unsaid/server — scaffold only (S00). See SPEC.md §15.
-export {};
+// @unsaid/server — Express router, MongoDB stores and session middleware (SPEC §15.2).
+export {
+  requireSession,
+  unsaidRouter,
+  type AuthenticatedUser,
+  type PrimaryAuthDecision,
+  type UnsaidRouter,
+  type UnsaidRouterOptions,
+  type UnsaidSession,
+} from "./router.js";
+export { mongoStores, type MongoStores, type MongoStoresOptions } from "./mongo.js";
+export {
+  coarseIp,
+  type UnsaidLogEvent,
+  type UnsaidLogEventType,
+  type UnsaidLogResult,
+} from "./log.js";
+export { SESSION_COOKIE } from "./session.js";
+export type {
+  Admission,
+  Attempt,
+  ChallengePurpose,
+  ChallengeStore,
+  IpEndpoint,
+  IpRate,
+  NewSession,
+  RateLimitStore,
+  SessionStore,
+  StoredChallengeDoc,
+  UnsaidStores,
+  UserRecordDoc,
+  UserStore,
+} from "./stores.js";
