@@ -3,18 +3,22 @@
 //! The TypeScript server (S11) keeps users, challenges and rate-limit counters in MongoDB, which
 //! is asynchronous, so it cannot drive [`unsaid_server::Server`] (synchronous traits, D-040 (4)).
 //! Instead it does the storage and calls these helpers for everything protocol-shaped: strict
-//! request and record decoding, the fake salt, the client-binding accept set, the challenge
-//! checks, and the equal-work proof verification. Each helper is a thin wrapper over the same
-//! `unsaid-server` function that `Server` itself uses, so the two cannot drift.
+//! request and record decoding, the fake salt, the challenge checks, and the equal-work proof
+//! verification (which also applies the client-binding accept set). Each helper is a thin
+//! wrapper over the same `unsaid-server` function that `Server` itself uses, so the two cannot
+//! drift.
 //!
-//! `login/finish` in the order of D-040 (6):
-//! 1. [`decode_login_finish_request`]: `400` (body, username) or `401` (challenge id);
-//! 2. consume the challenge with `finish.challengeId` (atomic delete-on-read), `401` if absent;
-//! 3. [`ServerContext::check_login_challenge`]: expiry, username, purpose;
-//! 4. count the attempt (`begin_attempt`, D-041), `429` during backoff ([`backoff_secs`]);
-//! 5. load the record, then [`ServerContext::verify_login_proof`]: binding, strict `R`/`s`,
-//!    equal-work verification. On `401`, lock the record if the count reached
-//!    [`lock_after_failures`]; on success, clear the counter.
+//! The order in which a transport calls them for `login/finish` is described once, in the header
+//! comment of `packages/server/src/router.ts` (the normative description, R2 M6). In short:
+//! [`decode_login_finish_request`], consume the challenge,
+//! [`ServerContext::check_login_challenge`], count the attempt,
+//! [`ServerContext::verify_login_proof`], then lock or clear the counter.
+//!
+//! **Equal work across the boundary (SPEC §10.2, R2 I1).** [`ServerContext::login_start_params`]
+//! and [`ServerContext::verify_login_proof`] parse exactly one record on both paths: the stored
+//! one, or a template record built for an unknown username (fake salt, default KDF, `X_dummy`).
+//! The template is built on both paths too, so a real user costs no more WASM work than an
+//! unknown one.
 //!
 //! Every thrown `UnsaidError` with a `status` maps to that status and the SPEC §8.5 body whose
 //! `error` is the code. One without a `status` is a configuration or programming error: answer
@@ -26,9 +30,9 @@ use unsaid_core::{
 };
 use unsaid_server::{
     AuthFault, Challenge, ChallengePurpose, InternalFault, LOCK_AFTER_FAILURES, LoginFinishRequest,
-    LoginStartRequest, NormalizedEmail, RegisterRequest, RequestFault, ServerConfig, ServerError,
-    ServerSecret, UserRecord, check_challenge, decode_login_proof, decode_request,
-    verify_login_proof,
+    LoginStartRequest, NormalizedEmail, RecordMode, RegisterRequest, RequestFault, ServerConfig,
+    ServerError, ServerSecret, Status, UserId, UserRecord, check_challenge, decode_login_proof,
+    decode_request, verify_login_proof,
 };
 use wasm_bindgen::prelude::wasm_bindgen;
 use zeroize::Zeroizing;
@@ -175,6 +179,14 @@ pub fn lock_after_failures() -> u32 {
     LOCK_AFTER_FAILURES
 }
 
+/// How long an account counter lives after its last counted attempt, in seconds (30 days,
+/// D-048): an attempt this long after the last one starts from zero, and a store may delete the
+/// counter from then on.
+#[wasm_bindgen(js_name = accountCounterTtlSecs)]
+pub fn account_counter_ttl_secs() -> f64 {
+    unsaid_server::ACCOUNT_COUNTER_TTL_SECS as f64
+}
+
 /// The validated `register` request, normalized, as the transport stores it.
 #[derive(Serialize)]
 struct RegisterOut<'a> {
@@ -183,6 +195,22 @@ struct RegisterOut<'a> {
     salt: Salt,
     kdf: KdfParams,
     public_key: PublicKey,
+}
+
+/// What `login/start` answers besides the challenge (SPEC §8.4).
+#[derive(Serialize)]
+struct LoginStartParams {
+    salt: Salt,
+    kdf: KdfParams,
+    mode: RecordMode,
+}
+
+/// The email of the template record. Never stored, never sent: it only gives the template the
+/// shape of a real record (`.invalid` is reserved, RFC 2606).
+const TEMPLATE_EMAIL: &str = "unknown@unsaid.invalid";
+
+fn invariant() -> WasmError {
+    WasmError::from(ServerError::Internal(InternalFault::Invariant))
 }
 
 /// The deployment's configuration and `server_secret`, built once at startup.
@@ -233,6 +261,71 @@ impl ServerContext {
         Ok(Self { config, secret })
     }
 
+    /// The record an unknown `username` is answered and verified against: fake salt, default
+    /// KDF, `X_dummy` (SPEC §10.2), a fixed placeholder for everything else. Never stored.
+    pub(crate) fn template_record(
+        &self,
+        username: &NormalizedUsername,
+    ) -> Result<UserRecord, WasmError> {
+        Ok(UserRecord {
+            record_version: UserRecord::VERSION,
+            mode: RecordMode::SchnorrV1,
+            username: username.clone(),
+            user_id: UserId::from_bytes([0; UserId::LEN]),
+            salt: self.secret.fake_salt(username)?,
+            kdf: *self.config.default_kdf(),
+            public_key: PublicKey::from_point(self.secret.dummy_key(username)?)
+                .map_err(|_| invariant())?,
+            email: NormalizedEmail::parse(TEMPLATE_EMAIL).ok_or_else(invariant)?,
+            status: Status::PendingVerification,
+            record_rev: 0,
+            created_at: Timestamp::UNIX_EPOCH,
+            updated_at: Timestamp::UNIX_EPOCH,
+        })
+    }
+
+    /// Exactly one strict record parse on both paths (module docs): builds and encodes the
+    /// template, then parses `stored` if given, the template otherwise. Returns the record and
+    /// whether it is a stored one. `500` if `stored` does not decode or belongs to another
+    /// username.
+    pub(crate) fn load_record(
+        &self,
+        username: &NormalizedUsername,
+        stored: Option<&str>,
+    ) -> Result<(UserRecord, bool), WasmError> {
+        let template =
+            serde_json::to_string(&self.template_record(username)?).map_err(|_| invariant())?;
+        let exists = stored.is_some();
+        let record = parse_record(stored.unwrap_or(&template))?;
+        if record.username != *username {
+            return Err(invariant());
+        }
+        Ok((record, exists))
+    }
+
+    /// The `salt`, `kdf` and `mode` that `login/start` answers for `username` (SPEC §8.4,
+    /// §10.2), as JSON: the stored `record`'s (its JSON, as read from the database), or the fake
+    /// template's when `record` is `undefined`. Equal work on both paths (module docs).
+    ///
+    /// Throws `400` if the username fails normalization, `500` if `record` does not decode or
+    /// belongs to another username.
+    #[wasm_bindgen(js_name = loginStartParams)]
+    pub fn login_start_params(
+        &self,
+        username: &str,
+        record: Option<String>,
+    ) -> Result<String, WasmError> {
+        let username = normalize_username(username)
+            .map_err(|e| ServerError::InvalidRequest(RequestFault::Username(e)))?;
+        let (record, _) = self.load_record(&username, record.as_deref())?;
+        let out = LoginStartParams {
+            salt: record.salt,
+            kdf: record.kdf,
+            mode: record.mode,
+        };
+        serde_json::to_string(&out).map_err(|_| invariant())
+    }
+
     /// The default KDF parameters (JSON): new records and the unknown-user template of
     /// `login/start` (SPEC §10.2).
     #[wasm_bindgen(getter, js_name = defaultKdf)]
@@ -262,14 +355,6 @@ impl ServerContext {
         Ok(unsaid_core::encoding::encode(
             &self.secret.log_user_ref(&username)?,
         ))
-    }
-
-    /// The binding text the transcript would use for a request's `client_binding`, or
-    /// `undefined` if it is not in the accepted set (SPEC §13.3, D-021).
-    #[wasm_bindgen(js_name = acceptClientBinding)]
-    pub fn accept_client_binding(&self, given: Option<String>) -> Option<String> {
-        let accepted = self.config.accept_client_binding(given.as_deref())?;
-        String::from_utf8(accepted.to_vec()).ok()
     }
 
     /// Validates a `register` body (UTF-8 JSON bytes): strict shape, username and email
@@ -324,6 +409,8 @@ impl ServerContext {
     /// The challenge must have passed [`ServerContext::check_login_challenge`]; its id, username
     /// and purpose are checked again here (expiry is not: the attempt is already counted).
     ///
+    /// The record work is the same for a stored and a missing record (module docs).
+    ///
     /// Throws the uniform `401` for every authentication failure, and `500` if `record` does not
     /// decode or belongs to another username.
     #[wasm_bindgen(js_name = verifyLoginProof)]
@@ -343,13 +430,7 @@ impl ServerContext {
         if challenge.purpose != ChallengePurpose::Login {
             return Err(ServerError::from(AuthFault::PurposeMismatch).into());
         }
-        let record = record.as_deref().map(parse_record).transpose()?;
-        if record
-            .as_ref()
-            .is_some_and(|r| r.username != finish.username)
-        {
-            return Err(ServerError::Internal(InternalFault::Invariant).into());
-        }
+        let (record, exists) = self.load_record(&finish.username, record.as_deref())?;
         let proof = decode_login_proof(&self.config, &finish.req)?;
         let user_id = verify_login_proof(
             &self.config,
@@ -357,7 +438,7 @@ impl ServerContext {
             &finish.username,
             challenge,
             &proof,
-            record.as_ref(),
+            exists.then_some(&record),
         )?;
         Ok(user_id.to_base64())
     }

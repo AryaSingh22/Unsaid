@@ -25,6 +25,14 @@
 //!
 //! Storage is behind traits ([`UserStore`], [`ChallengeStore`], [`Clock`], [`RateLimiter`]) with
 //! in-memory implementations for tests and single-process use ([`InMemoryRateLimiter`]).
+//!
+//! **[`Server`] is the reference model, not the deployed server.** It is what the fuzz targets
+//! drive and what the Rust timing smoke test (`tests/timing.rs`) measures. The deployed flow is
+//! `@unsaid/server` (`packages/server/src/router.ts`), which keeps its state in MongoDB and calls
+//! the free functions above through `unsaid-wasm` (D-042). The router's header comment is the
+//! single normative description of the endpoint check order; [`Server`] follows the same order,
+//! and `packages/server/test/timing.test.ts` measures equal work on the deployed path (R2 I1,
+//! M6).
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 // Rule 5 (CLAUDE.md): no panics on untrusted input. Tests may unwrap.
@@ -52,8 +60,8 @@ mod store;
 pub use config::{ConfigError, DEFAULT_CHALLENGE_TTL_SECS, ServerConfig};
 pub use error::{AuthFault, InternalFault, RequestFault, ServerError};
 pub use limit::{
-    BACKOFF_AFTER_FAILURES, BACKOFF_BASE_SECS, BACKOFF_CAP_SECS, InMemoryRateLimiter, IpEndpoint,
-    IpKey, IpRateConfig, LOCK_AFTER_FAILURES, backoff_secs,
+    ACCOUNT_COUNTER_TTL_SECS, BACKOFF_AFTER_FAILURES, BACKOFF_BASE_SECS, BACKOFF_CAP_SECS,
+    InMemoryRateLimiter, IpEndpoint, IpKey, IpRateConfig, LOCK_AFTER_FAILURES, backoff_secs,
 };
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub use memory::SystemClock;

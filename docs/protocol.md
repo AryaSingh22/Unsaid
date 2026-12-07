@@ -41,7 +41,7 @@
 | `public_key` (`X`) | 32 | 43 | canonical compressed Ristretto255 encoding (RFC 9496 §4.3.2); identity rejected |
 | `commitment` (`R`) | 32 | 43 | canonical compressed Ristretto255 encoding; identity rejected (SPEC §8.3) |
 | `response` (`s`) | 32 | 43 | scalar, 32-byte little-endian, canonical (`s < ℓ`), decoded with `Scalar::from_canonical_bytes` (SPEC §8.3) |
-| `client_binding` | variable | variable | binding bytes defined in SPEC §13.3 (S27); optional |
+| `client_binding` | variable | — | **plain UTF-8 text, not base64url** (`origin:https://…` or `web-unbound`, SPEC §13.3, D-040); its bytes enter the transcript as-is; optional |
 | `policy_proof` | variable | variable | ZK policy proof defined in SPEC §12 (S28–S30); optional |
 | reset `token` | 32 | 43 | random; server stores only `SHA-256(token)` (SPEC §9.4) |
 | session token | 32 | — | random; sent as cookie `__Host-unsaid_session`; server stores only `SHA-256(token)` (SPEC §10.5). Cookie value: base64url, no padding, 43 chars (SPEC §8.5) |
@@ -356,7 +356,7 @@ This reveals that the account exists and is unmigrated, an accepted leak (SPEC �
 | `username` | yes | string |
 | `commitment` | yes | 32 (`R`) |
 | `response` | yes | 32 (`s`) |
-| `client_binding` | no | §13.3; absent means `web-unbound` |
+| `client_binding` | no | plain UTF-8 text (not base64url), §13.3; absent means `web-unbound` |
 
 ```json
 {

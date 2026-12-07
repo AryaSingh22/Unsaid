@@ -23,7 +23,8 @@ export interface UserStore {
   findByUsername(username: string): Promise<UserRecordDoc | null>;
   /**
    * Stores `record` unless its username is taken, as **one** atomic write on both paths
-   * (SPEC §10.3). Resolves `true` if it was stored.
+   * (SPEC §10.3): a taken name must cost a write too (same durability wait, R2 I1) and leave
+   * the record unchanged. Resolves `true` if it was stored.
    */
   insertIfAbsent(record: UserRecordDoc): Promise<boolean>;
   /**
@@ -104,7 +105,9 @@ export interface RateLimitStore {
   /**
    * One atomic step per proof verification of `username`: during backoff, `limited` and no
    * change; otherwise count the attempt as a failure **before** verifying, stamp it `now`
-   * (unix seconds) and say whether a rejection must lock the record.
+   * (unix seconds) and say whether a rejection must lock the record. A counter whose last counted
+   * attempt is 30 days (`accountCounterTtlSecs()`) or more before `now` starts from zero, and the
+   * store may delete it from then on (D-048).
    */
   beginAttempt(username: string, now: number): Promise<Attempt>;
   /** Clears the counter after a success. */

@@ -172,6 +172,36 @@ jobs:
       - name: Bundle size (@unsaid/client)
         run: pnpm --filter @unsaid/client size
 
+  # S12's Playwright suite (register → login → /me → logout, cookie flags, no password on the
+  # wire) against the demo server with an in-memory MongoDB (R2 M1, D-045).
+  e2e:
+    name: E2E (Playwright, Chromium)
+    runs-on: ubuntu-latest
+    needs: wasm
+    steps:
+      - uses: actions/checkout@v5
+      - name: Download wasm-pack output
+        uses: actions/download-artifact@v4
+        with:
+          name: unsaid-wasm-pkg
+          path: crates/unsaid-wasm/pkg/
+      - uses: pnpm/action-setup@v4 # version from package.json "packageManager"
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Install Chromium
+        run: pnpm --filter demo exec playwright install --with-deps chromium
+      - name: Playwright
+        run: pnpm --filter demo exec playwright test
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-results
+          path: apps/demo/test-results/
+
   # SPEC §10.6 / CLAUDE.md rule 3 (S11, D-044): fail on obvious secrets in log calls, Rust and TS.
   # @unsaid/server's tests also check every emitted log event at runtime.
   log-check:
@@ -187,12 +217,14 @@ jobs:
   audit:
     name: Dependency audit
     runs-on: ubuntu-latest
+    env:
+      CARGO_AUDIT_VERSION: 0.23.0
     steps:
       - uses: actions/checkout@v5
       - name: Install pinned toolchain
         run: rustup toolchain install
       - name: Install cargo-audit
-        run: cargo install cargo-audit --locked
+        run: cargo install cargo-audit --version "$CARGO_AUDIT_VERSION" --locked
       - name: cargo audit
         run: cargo audit
       - uses: pnpm/action-setup@v4

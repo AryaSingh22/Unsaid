@@ -1,0 +1,110 @@
+// Equal-work timing smoke test on the deployed path (SPEC §10.2, §10.3, R2 I1): the router over
+// MongoDB, mirroring `crates/unsaid-server/tests/timing.rs`. Real and unknown users (and free
+// and taken names for `register`) run interleaved; their medians must be within 10%.
+//
+// Runs in its own vitest pass (`vitest.timing.config.ts`), after the other files, so Argon2id
+// work in parallel test files does not skew it.
+
+import type { Server } from "node:http";
+import { performance } from "node:perf_hooks";
+
+import request from "supertest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import { KDF, ORIGIN, SALT, WRONG, finishBody, harness, key, startMongo, stopMongo, type Harness } from "./harness.js";
+
+beforeAll(startMongo);
+afterAll(stopMongo);
+
+const RUNS = 400;
+const WARMUP = 40;
+const TOLERANCE = 0.1;
+
+function median(xs: number[]): number {
+  const s = [...xs].sort((a, b) => a - b);
+  const mid = s.length >> 1;
+  return s.length % 2 === 1 ? (s[mid] ?? 0) : ((s[mid - 1] ?? 0) + (s[mid] ?? 0)) / 2;
+}
+
+/** Runs `a` and `b` interleaved (alternating which goes first) and returns both medians. */
+async function compare(
+  a: (i: number) => Promise<number>,
+  b: (i: number) => Promise<number>,
+): Promise<{ a: number; b: number; ratio: number }> {
+  const ta: number[] = [];
+  const tb: number[] = [];
+  for (let i = 0; i < WARMUP + RUNS; i++) {
+    const pair = i % 2 === 0 ? [a, b] : [b, a];
+    const first = await pair[0]!(i);
+    const second = await pair[1]!(i);
+    if (i < WARMUP) continue;
+    (pair[0] === a ? ta : tb).push(first);
+    (pair[0] === a ? tb : ta).push(second);
+  }
+  const ma = median(ta);
+  const mb = median(tb);
+  return { a: ma, b: mb, ratio: Math.max(ma, mb) / Math.min(ma, mb) };
+}
+
+let h: Harness;
+let server: Server;
+
+/** Times one POST against a listening server; asserts the status outside the timed window. */
+async function timed(path: string, body: unknown, status: number): Promise<number> {
+  const t = request(server)
+    .post(`/unsaid${path}`)
+    .set("Origin", ORIGIN)
+    .set("Content-Type", "application/json")
+    .set("X-Forwarded-For", "203.0.113.7");
+  const payload = JSON.stringify(body);
+  const t0 = performance.now();
+  const r = await t.send(payload);
+  const dt = performance.now() - t0;
+  expect(r.status).toBe(status);
+  return dt;
+}
+
+describe("equal work on the deployed path (SPEC §10.2, §10.3)", () => {
+  beforeAll(async () => {
+    h = await harness({ rateLimit: { ip: { capacity: 1_000_000, periodSecs: 1 } } });
+    server = h.app.listen(0);
+    expect((await h.register("taken")).status).toBe(202);
+    await h.activate("taken");
+  });
+  afterAll(() => new Promise<void>((done) => server.close(() => done())));
+
+  it("register: free vs taken name", async () => {
+    const pk = key(WRONG, "taken", SALT).publicKey;
+    const reg = (username: string) => ({ username, email: `${username}@example.com`, salt: SALT, kdf: KDF, public_key: pk });
+    const r = await compare(
+      (i) => timed("/register", reg(`free${i}`), 202),
+      () => timed("/register", reg("taken"), 202),
+    );
+    expect(r.ratio, JSON.stringify(r)).toBeLessThan(1 + TOLERANCE);
+  });
+
+  it("login/start: real vs unknown user", async () => {
+    const r = await compare(
+      () => timed("/login/start", { username: "taken" }, 200),
+      () => timed("/login/start", { username: "ghost" }, 200),
+    );
+    expect(r.ratio, JSON.stringify(r)).toBeLessThan(1 + TOLERANCE);
+  });
+
+  it("login/finish: real vs unknown user (wrong proof, uniform 401)", async () => {
+    const attempts = h.db.collection("unsaid_attempts");
+    const finish = async (username: string) => {
+      // Untimed: a fresh challenge, a proof from the wrong password, a cleared counter (so the
+      // backoff never answers 429 instead of verifying).
+      const s = await h.start(username);
+      const body = finishBody(key(WRONG, username, s.salt, s.kdf), username, s);
+      await attempts.deleteMany({});
+      return timed("/login/finish", body, 401);
+    };
+    const r = await compare(
+      () => finish("taken"),
+      () => finish("ghost"),
+    );
+    expect(r.ratio, JSON.stringify(r)).toBeLessThan(1 + TOLERANCE);
+  });
+});

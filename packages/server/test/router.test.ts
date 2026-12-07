@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
 
 import express from "express";
+import { ReadConcern, type Collection, type CollectionOptions } from "mongodb";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { requireSession } from "../src/index.js";
+import { mongoStores, requireSession } from "../src/index.js";
 import {
   KDF,
   ORIGIN,
@@ -69,6 +70,13 @@ describe("register", () => {
     const rec = await h.db.collection("unsaid_users").findOne({ username: "alice" });
     expect(rec?.["public_key"]).toBe(key(PASSWORD, "alice", SALT).publicKey);
     expect(await h.db.collection("unsaid_users").countDocuments()).toBe(1);
+    // ... except the write both paths make (R2 I1), which reads never return.
+    expect(rec?.["last_register_attempt"]).toBe("2027-01-15T08:00:00Z");
+    h.clock.t += 5_000;
+    await h.register("alice", WRONG);
+    const again = await h.db.collection("unsaid_users").findOne({ username: "alice" });
+    expect(again?.["last_register_attempt"]).toBe("2027-01-15T08:00:05Z");
+    expect(await h.stores.users.findByUsername("alice")).not.toHaveProperty("last_register_attempt");
   });
 
   it("rejects invalid requests with 400 and stores nothing", async () => {
@@ -380,6 +388,12 @@ describe("sessions (SPEC §10.5)", () => {
       const r = await h.get("/me", c);
       expect(r.status, String(c)).toBe(401);
       expect(r.text).toBe(UNIFORM_401);
+      // A dead session cookie is cleared (R2 M5); nothing is set when none was sent.
+      expect(r.headers["set-cookie"], String(c)).toEqual(
+        c?.includes("__Host-unsaid_session=")
+          ? ["__Host-unsaid_session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax"]
+          : undefined,
+      );
     }
     expect((await h.get("/me", `other=1; ${cookie}`)).status).toBe(200);
   });
@@ -415,11 +429,70 @@ describe("MongoDB adapters (SPEC §10.7)", () => {
     const h = await harness();
     const ttl = async (name: string) =>
       (await h.db.collection(name).listIndexes().toArray()).find((i) => i["key"]?.expires_at === 1);
-    for (const name of ["unsaid_challenges", "unsaid_sessions", "unsaid_ip_buckets"]) {
+    for (const name of ["unsaid_challenges", "unsaid_sessions", "unsaid_ip_buckets", "unsaid_attempts"]) {
       expect((await ttl(name))?.["expireAfterSeconds"], name).toBe(0);
     }
     const users = await h.db.collection("unsaid_users").listIndexes().toArray();
     expect(users.find((i) => i["key"]?.username === 1)?.["unique"]).toBe(true);
+  });
+
+  it("opens every collection with majority writes, majority reads and the primary (R2 I2)", async () => {
+    const h = await harness();
+    const opened: { name: string; col: Collection }[] = [];
+    // A client-wide secondaryPreferred / w:1 must not leak into the stores.
+    const loose = h.db.client.db(h.db.databaseName, {
+      readPreference: "secondaryPreferred",
+      writeConcern: { w: 1 },
+      readConcern: new ReadConcern("local"),
+    });
+    const spy = new Proxy(loose, {
+      get(target, prop, receiver) {
+        if (prop !== "collection") return Reflect.get(target, prop, receiver) as unknown;
+        return (name: string, opts?: CollectionOptions) => {
+          const col = target.collection(name, opts);
+          opened.push({ name, col });
+          return col;
+        };
+      },
+    });
+    await mongoStores(spy).ready;
+    expect(opened.map((o) => o.name).sort()).toEqual([
+      "unsaid_attempts",
+      "unsaid_challenges",
+      "unsaid_ip_buckets",
+      "unsaid_sessions",
+      "unsaid_users",
+    ]);
+    for (const { name, col } of opened) {
+      expect(col.writeConcern?.w, name).toBe("majority");
+      expect(col.readConcern?.level, name).toBe("majority");
+      expect(col.readPreference?.mode, name).toBe("primary");
+    }
+  });
+
+  it("account counters expire 30 days after the last counted attempt (R2 I4, D-048)", async () => {
+    const h = await harness();
+    const limits = h.stores.limits;
+    const t0 = 1_800_000_000;
+    const ttl = 30 * 24 * 3600;
+    for (let i = 0; i < 5; i++) expect((await limits.beginAttempt("ghost", t0 + i)).kind).toBe("verify");
+    const last = t0 + 4;
+    const row = await h.db.collection("unsaid_attempts").findOne({ _id: "ghost" as never });
+    expect(row?.["failures"]).toBe(5);
+    expect(row?.["expires_at"]).toEqual(new Date((last + ttl) * 1000));
+    expect(row).not.toHaveProperty("expired");
+    // In backoff right away (not counted); still counting one second before the 30 days are up.
+    expect(await limits.beginAttempt("ghost", last)).toEqual({ kind: "limited", retryAfterSecs: 1 });
+    expect((await limits.beginAttempt("ghost", last + ttl - 1)).kind).toBe("verify");
+    const kept = await h.db.collection("unsaid_attempts").findOne({ _id: "ghost" as never });
+    expect(kept?.["failures"]).toBe(6);
+    // 30 days after that attempt the counter starts from zero, before the TTL monitor runs.
+    const later = last + ttl - 1 + ttl;
+    expect(await limits.beginAttempt("ghost", later)).toEqual({ kind: "verify", lockIfRejected: false });
+    const reset = await h.db.collection("unsaid_attempts").findOne({ _id: "ghost" as never });
+    expect(reset?.["failures"]).toBe(1);
+    expect(reset?.["last_attempt"]).toBe(later);
+    expect(reset?.["expires_at"]).toEqual(new Date((later + ttl) * 1000));
   });
 
   it("consume is atomic delete-on-read", async () => {
@@ -451,5 +524,44 @@ describe("configuration", () => {
     expect(() => unsaidRouter({ ...base, rateLimit: { ip: { capacity: 0, periodSecs: 60 } } })).toThrow();
     expect(() => unsaidRouter({ ...base, sessions: { idleSecs: 1.5 } })).toThrow();
     expect(() => unsaidRouter(base)).not.toThrow();
+  });
+
+  it("rejects unknown option keys and mistyped values at runtime (R2 I3)", async () => {
+    const h = await harness();
+    const base = { realm: "example.com", expectedOrigin: ORIGIN, serverSecret: SECRET, stores: h.stores };
+    const { unsaidRouter } = await import("../src/index.js");
+    // What a plain-JS app or a loosely typed options object can pass.
+    const loose = unsaidRouter as (o: unknown) => unknown;
+    const unknown: [Record<string, unknown>, string][] = [
+      [{ ...base, policy: { requireProof: true } }, "policy"],
+      [{ ...base, mail: {} }, "mail"],
+      [{ ...base, opaqueServerSetup: "x" }, "opaqueServerSetup"],
+      [{ ...base, requireOriginBindings: true }, "requireOriginBindings"],
+      [{ ...base, rateLimit: { ipp: { capacity: 1, periodSecs: 1 } } }, "rateLimit.ipp"],
+      [{ ...base, rateLimit: { ip: { capacity: 1, periodSecs: 1, burst: 2 } } }, "rateLimit.ip.burst"],
+      [{ ...base, sessions: { idleSeconds: 60 } }, "sessions.idleSeconds"],
+    ];
+    for (const [opts, name] of unknown) {
+      expect(() => loose(opts), name).toThrow(new TypeError(`unsaidRouter: unknown option ${name}`));
+    }
+    for (const [i, opts] of [
+      { ...base, requireOriginBinding: "false" },
+      { ...base, requireOriginBinding: 1 },
+      { ...base, onPrimaryAuthSuccess: "done" },
+      { ...base, log: console },
+      { ...base, now: 0 },
+      { ...base, rateLimit: [] },
+      { ...base, sessions: null },
+      { ...base, realm: undefined },
+      { ...base, stores: undefined },
+      { ...base, allowedOrigins: ORIGIN },
+      null,
+      [],
+    ].entries()) {
+      expect(() => loose(opts), `case ${i}`).toThrow(TypeError);
+    }
+    expect(() =>
+      loose({ ...base, requireOriginBinding: true, rateLimit: { ip: { capacity: 5, periodSecs: 60 } }, sessions: { idleSecs: 60 } }),
+    ).not.toThrow();
   });
 });

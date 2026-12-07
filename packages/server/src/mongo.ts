@@ -2,12 +2,15 @@
 //
 // Every state change that must be atomic is one single-document operation: `findOneAndDelete`
 // for challenges, an aggregation-pipeline `findOneAndUpdate` for the account counter and the IP
-// buckets, a filtered `updateOne` for `lock`. Expired challenges, sessions and idle buckets are
-// removed by TTL indexes; the router still checks every deadline against its own clock, because
+// buckets, a filtered `updateOne` for `lock`. Expired challenges, sessions, idle buckets and
+// account counters 30 days after their last counted attempt (D-048) are removed by TTL indexes; the router still checks every deadline against its own clock, because
 // the TTL monitor runs only about once a minute.
+//
+// Those guarantees also need durable writes and fresh reads, so every collection is opened with
+// `COLLECTION_OPTIONS` (R2 I2, D-047) whatever the `MongoClient` or connection string says.
 
-import { MongoServerError, type Collection, type Db } from "mongodb";
-import { backoffSecs, lockAfterFailures } from "unsaid-wasm";
+import { MongoServerError, ReadPreference, type Collection, type CollectionOptions, type Db } from "mongodb";
+import { accountCounterTtlSecs, backoffSecs, lockAfterFailures } from "unsaid-wasm";
 
 import type {
   Admission,
@@ -37,6 +40,15 @@ export interface MongoStores extends UnsaidStores {
   readonly ready: Promise<void>;
 }
 
+/**
+ * A `users` document: the SPEC §7 record plus `last_register_attempt`, which `register` sets on
+ * both paths so a taken name writes (and waits for replication) like a free one (R2 I1). It is
+ * projected out of every read, so the router only ever sees the record.
+ */
+interface UserRow extends UserRecordDoc {
+  last_register_attempt?: string;
+}
+
 interface ChallengeRow {
   _id: string;
   nonce: string;
@@ -60,6 +72,8 @@ interface AttemptRow {
   failures: number;
   last_attempt: number;
   allowed: boolean;
+  /** `last_attempt` + 30 days (D-048): the TTL index field. */
+  expires_at: Date;
 }
 
 interface BucketRow {
@@ -69,6 +83,18 @@ interface BucketRow {
   proceed: boolean;
   expires_at: Date;
 }
+
+/**
+ * Options of every Unsaid collection (D-047). Majority writes: a consumed challenge, a counted
+ * attempt or a `lock` survives a failover instead of being rolled back (a replayable challenge,
+ * a lost count). Majority reads from the primary: an app-wide `secondaryPreferred` cannot hand
+ * `login/finish` a stale `active` record after `lock`, or `login/start` a pre-change salt.
+ */
+export const COLLECTION_OPTIONS: Readonly<CollectionOptions> = Object.freeze<CollectionOptions>({
+  writeConcern: { w: "majority" },
+  readConcern: { level: "majority" },
+  readPreference: ReadPreference.primary,
+});
 
 const DUPLICATE_KEY = 11000;
 
@@ -82,19 +108,23 @@ const BACKOFF_TABLE: readonly number[] = Array.from({ length: BACKOFF_CAP_INDEX 
   backoffSecs(i),
 );
 const LOCK_AFTER = lockAfterFailures();
+/** An account counter's lifetime after its last counted attempt, seconds (D-048). */
+const COUNTER_TTL_SECS = accountCounterTtlSecs();
 
 /**
  * MongoDB stores for {@link UnsaidStores}. Collections: `users`, `challenges`, `sessions`,
- * `attempts`, `ip_buckets` (each with the prefix). Index creation starts immediately; await
- * `ready` at startup to fail fast.
+ * `attempts`, `ip_buckets` (each with the prefix), each opened with {@link COLLECTION_OPTIONS}:
+ * `w: "majority"`, `readConcern: "majority"`, `readPreference: "primary"`, overriding the
+ * client's defaults (D-047). Index creation starts immediately; await `ready` at startup to fail
+ * fast.
  */
 export function mongoStores(db: Db, options: MongoStoresOptions = {}): MongoStores {
   const prefix = options.collectionPrefix ?? "unsaid_";
-  const users = db.collection<UserRecordDoc>(`${prefix}users`);
-  const challenges = db.collection<ChallengeRow>(`${prefix}challenges`);
-  const sessions = db.collection<SessionRow>(`${prefix}sessions`);
-  const attempts = db.collection<AttemptRow>(`${prefix}attempts`);
-  const buckets = db.collection<BucketRow>(`${prefix}ip_buckets`);
+  const users = db.collection<UserRow>(`${prefix}users`, COLLECTION_OPTIONS);
+  const challenges = db.collection<ChallengeRow>(`${prefix}challenges`, COLLECTION_OPTIONS);
+  const sessions = db.collection<SessionRow>(`${prefix}sessions`, COLLECTION_OPTIONS);
+  const attempts = db.collection<AttemptRow>(`${prefix}attempts`, COLLECTION_OPTIONS);
+  const buckets = db.collection<BucketRow>(`${prefix}ip_buckets`, COLLECTION_OPTIONS);
 
   const ready = (async () => {
     await users.createIndex({ username: 1 }, { unique: true });
@@ -102,6 +132,7 @@ export function mongoStores(db: Db, options: MongoStoresOptions = {}): MongoStor
     await sessions.createIndex({ expires_at: 1 }, { expireAfterSeconds: 0 });
     await sessions.createIndex({ user_id: 1 });
     await buckets.createIndex({ expires_at: 1 }, { expireAfterSeconds: 0 });
+    await attempts.createIndex({ expires_at: 1 }, { expireAfterSeconds: 0 });
   })();
   // Callers that never await `ready` still see the failure on their first store call.
   ready.catch(() => undefined);
@@ -117,22 +148,26 @@ export function mongoStores(db: Db, options: MongoStoresOptions = {}): MongoStor
 
 class MongoUserStore implements UserStore {
   constructor(
-    private readonly col: Collection<UserRecordDoc>,
+    private readonly col: Collection<UserRow>,
     private readonly ready: Promise<void>,
   ) {}
 
   async findByUsername(username: string): Promise<UserRecordDoc | null> {
     await this.ready;
-    return this.col.findOne({ username }, { projection: { _id: 0 } });
+    return this.col.findOne<UserRecordDoc>(
+      { username },
+      { projection: { _id: 0, last_register_attempt: 0 } },
+    );
   }
 
   async insertIfAbsent(record: UserRecordDoc): Promise<boolean> {
     await this.ready;
     try {
-      // One upsert on both paths: a taken name matches and changes nothing (SPEC §10.3).
+      // One upsert that writes on both paths (SPEC §10.3, R2 I1): a free name inserts the
+      // record, a taken one only stamps `last_register_attempt`; the record is unchanged.
       const r = await this.col.updateOne(
         { username: record.username },
-        { $setOnInsert: { ...record } },
+        { $setOnInsert: { ...record }, $set: { last_register_attempt: record.created_at } },
         { upsert: true },
       );
       return r.upsertedCount === 1;
@@ -247,6 +282,16 @@ class MongoRateLimitStore implements RateLimitStore {
           last_attempt: { $ifNull: ["$last_attempt", 0] },
         },
       },
+      // A counter with no counted attempt for 30 days starts from zero (D-048), even before the
+      // TTL monitor deletes it.
+      { $set: { expired: { $gte: [now, { $add: ["$last_attempt", COUNTER_TTL_SECS] }] } } },
+      {
+        $set: {
+          failures: { $cond: ["$expired", 0, "$failures"] },
+          last_attempt: { $cond: ["$expired", 0, "$last_attempt"] },
+        },
+      },
+      { $unset: "expired" },
       { $set: { allowed: { $gte: [now, { $add: ["$last_attempt", wait] }] } } },
       {
         $set: {
@@ -254,6 +299,7 @@ class MongoRateLimitStore implements RateLimitStore {
           last_attempt: { $cond: ["$allowed", { $max: ["$last_attempt", now] }, "$last_attempt"] },
         },
       },
+      { $set: { expires_at: { $toDate: { $multiply: [{ $add: ["$last_attempt", COUNTER_TTL_SECS] }, 1000] } } } },
     ];
     const row = await upsertRetry(() =>
       this.attempts.findOneAndUpdate({ _id: username }, pipeline, {

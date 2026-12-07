@@ -1,8 +1,22 @@
 // `unsaidRouter()` and `requireSession()` (SPEC §8.4, §8.5, §10.1, §10.4–10.7, §15.2).
 //
 // Protocol work happens in WASM (`unsaid-wasm`'s stateless server helpers, D-042), storage here.
-// `login/finish` follows D-040 (6) / D-042: decode → consume → challenge checks → count the
-// attempt → load the record → verify with equal work → lock on a counted 401 at the threshold.
+// This is the deployed server; `unsaid-server`'s Rust `Server` is the reference model (fuzzing,
+// timing baseline) and follows the same order.
+//
+// Check order — the single normative description (R2 M6; D-040 (6), D-042 and the WASM module
+// docs point here):
+// - Every POST: Origin in `allowedOrigins` (403) → Content-Type exactly `application/json` (400)
+//   → body ≤ 64 KiB (400). After a WASM trap, every request is a 500 (D-049).
+// - `register`: per-IP bucket (429) → strict decode, normalization, KDF window (400) → one
+//   upsert that writes on both paths (D-046) → counter reset if created → 202 `check_email`.
+// - `login/start`: per-IP bucket (429) → strict decode (400) → one record parse in WASM on both
+//   paths, the record's or the fake template's parameters (D-046) → store the challenge → 200.
+// - `login/finish`: strict decode (400; a malformed challenge id is 401) → consume the challenge
+//   atomically (401) → expiry, username and purpose (401) → count the attempt before verifying
+//   (429 during backoff, D-041) → load the record → client binding, strict `R`/`s`, equal-work
+//   verification (401) → on a counted 401 at the threshold, lock the record → on success, clear
+//   the counter, ask `onPrimaryAuthSuccess`, replace any session → 200.
 
 import { randomBytes } from "node:crypto";
 
@@ -31,6 +45,7 @@ import {
   type UnsaidLogResult,
 } from "./log.js";
 import {
+  SESSION_COOKIE,
   clearedSessionCookie,
   newSessionToken,
   readSessionCookie,
@@ -152,9 +167,45 @@ function asWasmFault(e: unknown): WasmFault | null {
   };
 }
 
+/** Exit code after a WASM trap (EX_SOFTWARE, sysexits.h). */
+export const WASM_TRAP_EXIT_CODE = 70;
+/** Grace period for the trap's own `500` to be written before the process exits anyway. */
+const TRAP_EXIT_GRACE_MS = 1_000;
+
+/**
+ * Set once the WASM module has trapped (R2 I5, D-049). The module instance is shared by every
+ * router in the process, so this is process-wide: after a trap its state (shadow stack, borrow
+ * flags) is undefined, and a verifier must stop rather than keep answering on it.
+ */
+let wasmTrapped = false;
+
+/**
+ * A trap inside the WASM module: a Rust panic (`unreachable` under `panic = "abort"`), an
+ * out-of-bounds access, or OOM all surface as `WebAssembly.RuntimeError`.
+ */
+function isWasmTrap(e: unknown): boolean {
+  const ctor = (globalThis as { WebAssembly?: { RuntimeError?: unknown } }).WebAssembly?.RuntimeError;
+  if (typeof ctor === "function" && e instanceof ctor) return true;
+  return e instanceof Error && e.name === "RuntimeError";
+}
+
+/** Exits the process once `res` is done (or after a grace period): fail closed (D-049). */
+function exitAfter(res: Response): void {
+  let done = false;
+  const exit = (): void => {
+    if (done) return;
+    done = true;
+    process.exit(WASM_TRAP_EXIT_CODE);
+  };
+  res.once("finish", exit);
+  res.once("close", exit);
+  setTimeout(exit, TRAP_EXIT_GRACE_MS).unref();
+}
+
 /** The response and log result of any thrown value. Never echoes the reason (SPEC §8.5). */
 function classify(e: unknown): Fault {
   if (e instanceof Fault) return e;
+  if (isWasmTrap(e)) return new Fault(500, "internal_error", "wasm_trap");
   const w = asWasmFault(e);
   if (w !== null && w.status !== undefined && w.status !== 500) {
     return new Fault(w.status, w.code, w.reason);
@@ -219,6 +270,73 @@ function positiveInt(n: number, what: string, max: number): number {
   return n;
 }
 
+/**
+ * The accepted option keys (R2 I3): TypeScript checks only object literals, so a plain-JS app, a
+ * loosely typed options object or a typo would otherwise start a router that silently ignores a
+ * setting (e.g. `requireOriginBindings`, or `policy` before Phase 7). Later cards that add an
+ * option add it here.
+ */
+const OPTION_KEYS = {
+  top: [
+    "realm",
+    "expectedOrigin",
+    "allowedOrigins",
+    "serverSecret",
+    "stores",
+    "requireOriginBinding",
+    "rateLimit",
+    "sessions",
+    "onPrimaryAuthSuccess",
+    "log",
+    "now",
+  ],
+  rateLimit: ["ip"],
+  "rateLimit.ip": ["capacity", "periodSecs"],
+  sessions: ["absoluteSecs", "idleSecs"],
+} as const satisfies Record<string, readonly string[]>;
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/** Throws a data-free `TypeError` naming the first key of `obj` not in `allowed`. */
+function onlyKnownKeys(obj: unknown, allowed: readonly string[], where: string): void {
+  if (!isPlainObject(obj)) throw new TypeError(`unsaidRouter: ${where} must be an object`);
+  const prefix = where === "options" ? "" : `${where}.`;
+  for (const k of Reflect.ownKeys(obj)) {
+    if (typeof k !== "string" || !allowed.includes(k)) {
+      throw new TypeError(`unsaidRouter: unknown option ${prefix}${String(k)}`);
+    }
+  }
+}
+
+/** Runtime shape check of {@link UnsaidRouterOptions}: unknown keys and wrong types throw. */
+function checkOptionShape(options: unknown): void {
+  onlyKnownKeys(options, OPTION_KEYS.top, "options");
+  const o = options as Record<string, unknown>;
+  if (o["rateLimit"] !== undefined) {
+    onlyKnownKeys(o["rateLimit"], OPTION_KEYS.rateLimit, "rateLimit");
+    const ip = (o["rateLimit"] as Record<string, unknown>)["ip"];
+    if (ip !== undefined) onlyKnownKeys(ip, OPTION_KEYS["rateLimit.ip"], "rateLimit.ip");
+  }
+  if (o["sessions"] !== undefined) onlyKnownKeys(o["sessions"], OPTION_KEYS.sessions, "sessions");
+  for (const k of ["realm", "expectedOrigin"] as const) {
+    if (typeof o[k] !== "string") throw new TypeError(`unsaidRouter: ${k} must be a string`);
+  }
+  if (o["allowedOrigins"] !== undefined && !Array.isArray(o["allowedOrigins"])) {
+    throw new TypeError("unsaidRouter: allowedOrigins must be an array");
+  }
+  if (!isPlainObject(o["stores"])) throw new TypeError("unsaidRouter: stores must be an object");
+  if (o["requireOriginBinding"] !== undefined && typeof o["requireOriginBinding"] !== "boolean") {
+    throw new TypeError("unsaidRouter: requireOriginBinding must be a boolean");
+  }
+  for (const k of ["onPrimaryAuthSuccess", "log", "now"] as const) {
+    if (o[k] !== undefined && typeof o[k] !== "function") {
+      throw new TypeError(`unsaidRouter: ${k} must be a function`);
+    }
+  }
+}
+
 /** Per-request state for the log line. */
 interface Ctx {
   event: UnsaidLogEventType;
@@ -230,8 +348,16 @@ interface Ctx {
  * The Unsaid endpoints of SPEC §8.4 that exist so far (`register`, `login/start`,
  * `login/finish`), as an Express sub-app: `app.use("/unsaid", unsaidRouter({...}))`.
  * Mounting it also lets `requireSession()` (no argument) find its session store.
+ *
+ * After a WASM trap the router fails closed (D-049): it answers that request and every later one
+ * with `500`, and exits the process with code {@link WASM_TRAP_EXIT_CODE} once the response is
+ * sent, so run it under a supervisor that restarts it (systemd, a container runtime, pm2).
+ *
+ * Options are checked at runtime too: an unknown key (at the top level or in `rateLimit`,
+ * `rateLimit.ip`, `sessions`) or a value of the wrong type throws a `TypeError`.
  */
 export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
+  checkOptionShape(options);
   const expectedOrigin = checkOrigin(options.expectedOrigin, "expectedOrigin");
   const allowedOrigins = new Set(
     (options.allowedOrigins ?? [expectedOrigin]).map((o) => checkOrigin(o, "allowedOrigins")),
@@ -283,6 +409,11 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
 
   const fail = (res: Response, c: Ctx, e: unknown): void => {
     const f = classify(e);
+    if (isWasmTrap(e) && !wasmTrapped) {
+      // Fail closed (D-049): this answer, then every request is a 500 until the process exits.
+      wasmTrapped = true;
+      exitAfter(res);
+    }
     if (f.status === 429 && f.retryAfterSecs !== undefined) {
       res.setHeader("Retry-After", String(f.retryAfterSecs));
     }
@@ -314,6 +445,10 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
       res.setHeader("Cache-Control", "no-store");
       res.locals["unsaidCtx"] = { event, ip: req.ip } satisfies Ctx;
       const c = res.locals["unsaidCtx"] as Ctx;
+      if (wasmTrapped) {
+        fail(res, c, new Fault(500, "internal_error", "wasm_trap"));
+        return;
+      }
       const origin = req.headers.origin;
       if (origin === undefined || !allowedOrigins.has(origin)) {
         fail(res, c, new Fault(403, "forbidden_origin", "missing or foreign Origin"));
@@ -345,7 +480,8 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
     });
   };
 
-  // POST /register (SPEC §8.4, §10.3): always 202 check_email; one upsert on both paths.
+  // POST /register (SPEC §8.4, §10.3): always 202 check_email; one upsert that writes on both
+  // paths (R2 I1).
   post("/register", "register", async (body, c, _req, res) => {
     await takeIpToken("register", c);
     const reg = JSON.parse(ctx.decodeRegisterRequest(body)) as Pick<
@@ -381,17 +517,13 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
     await takeIpToken("login_start", c);
     const username = decodeLoginStartRequest(body);
     c.userRef = ctx.logUserRef(username);
-    // Equal work (SPEC §10.2): the fake salt on every start.
-    const fakeSalt = ctx.fakeSalt(username);
+    // Equal work (SPEC §10.2, R2 I1): one stringify and one strict record parse in WASM on both
+    // paths; an unknown name gets the fake template (fake salt, default KDF).
     const stored = await users.findByUsername(username);
-    let salt = fakeSalt;
-    let kdf: unknown = JSON.parse(ctx.defaultKdf) as unknown;
-    let mode = "schnorr-v1";
-    if (stored !== null) {
-      const rec = JSON.parse(decodeUserRecord(JSON.stringify(stored))) as UserRecordDoc;
-      if (rec.username !== username) throw new Fault(500, "internal_error", "record key mismatch");
-      ({ salt, kdf, mode } = rec);
-    }
+    const json = JSON.stringify(stored);
+    const { salt, kdf, mode } = JSON.parse(
+      ctx.loginStartParams(username, stored === null ? undefined : json),
+    ) as { salt: string; kdf: unknown; mode: string };
     const expiresAt = nowSecs() + CHALLENGE_TTL_SECS;
     const challenge = { id: randomB64(16), nonce: randomB64(32), username, purpose: "login" as const, expiresAt };
     await challenges.put(challenge);
@@ -429,12 +561,10 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
       }
       let userId: string;
       try {
+        // One stringify and one record parse on both paths (R2 I1).
         const record = await users.findByUsername(username);
-        userId = ctx.verifyLoginProof(
-          finish,
-          challenge,
-          record === null ? undefined : JSON.stringify(record),
-        );
+        const json = JSON.stringify(record);
+        userId = ctx.verifyLoginProof(finish, challenge, record === null ? undefined : json);
       } catch (e) {
         // A counted rejection at the threshold locks the record, known name or not (D-041).
         if (attempt.lockIfRejected && classify(e).status === 401) {
@@ -512,6 +642,11 @@ export function requireSession(router?: UnsaidRouter): RequestHandler {
     const userId = hash === null ? null : await h.sessions.touch(hash, h.now(), h.idleMs);
     if (userId === null) {
       res.setHeader("Cache-Control", "no-store");
+      // A dead cookie (expired, revoked, malformed) is cleared, so the browser stops sending it
+      // and paying a store lookup per request (R2 M5). The body stays the uniform 401.
+      if (req.headers.cookie?.includes(`${SESSION_COOKIE}=`)) {
+        res.append("Set-Cookie", clearedSessionCookie());
+      }
       res.status(401).json({ error: "invalid_credentials" });
       return;
     }

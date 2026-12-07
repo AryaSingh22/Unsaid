@@ -5,7 +5,10 @@
 //! known ones): after [`BACKOFF_AFTER_FAILURES`] consecutive failures a verification may only run
 //! [`backoff_secs`] after the previous one (1 s, doubling, capped at [`BACKOFF_CAP_SECS`]). A
 //! rejection that brings the count to [`LOCK_AFTER_FAILURES`] or more locks the record. An
-//! attempt refused during backoff is not a verification and does not count (D-041).
+//! attempt refused during backoff is not a verification and does not count (D-041). A counter
+//! with no counted attempt for [`ACCOUNT_COUNTER_TTL_SECS`] (30 days) starts again from zero, so
+//! counters for names nobody tries any more do not pile up (D-048); the lock itself lives on the
+//! user record and does not expire.
 //!
 //! **Per IP**: a token bucket per ([`IpEndpoint`], [`IpKey`]), default 30 per minute
 //! ([`IpRateConfig`]). IPv6 clients are keyed by their /64 (D-041).
@@ -27,6 +30,10 @@ pub const BACKOFF_BASE_SECS: u64 = 1;
 pub const BACKOFF_CAP_SECS: u64 = 15 * 60;
 /// Consecutive failures at which the account is locked (SPEC §10.4; NIST allows at most 100).
 pub const LOCK_AFTER_FAILURES: u32 = 50;
+/// How long an account counter lives after its last counted attempt: 30 days (D-048, amends
+/// D-041 (1)). An attempt this long after the last one finds the counter at zero; a store may
+/// delete the counter from then on (MongoDB: a TTL index).
+pub const ACCOUNT_COUNTER_TTL_SECS: u64 = 30 * 24 * 60 * 60;
 
 /// The wait, in seconds, that `failures` consecutive failures impose before the next
 /// verification: `0` below [`BACKOFF_AFTER_FAILURES`], then 1 s, 2 s, 4 s, … capped at
@@ -147,6 +154,13 @@ struct AccountState {
     last_attempt: u64,
 }
 
+impl AccountState {
+    /// No counted attempt for [`ACCOUNT_COUNTER_TTL_SECS`] (D-048).
+    const fn expired(&self, now: u64) -> bool {
+        now >= self.last_attempt.saturating_add(ACCOUNT_COUNTER_TTL_SECS)
+    }
+}
+
 /// A token bucket. The level is in units of `1 / period_secs` token, so refill is exact integer
 /// arithmetic: `capacity` units per second, `period_secs` units per request, at most
 /// `capacity · period_secs`.
@@ -159,9 +173,11 @@ struct Bucket {
 /// [`RateLimiter`] in mutex-guarded maps: one entry per normalized username and one bucket per
 /// ([`IpEndpoint`], [`IpKey`]). Each operation is one critical section, so it is atomic.
 ///
-/// Account entries are never dropped by time: consecutive failures do not decay (SPEC §10.4).
-/// Full buckets can be dropped with [`InMemoryRateLimiter::purge_full_buckets`], since a missing
-/// bucket is a full one.
+/// Account entries do not decay within [`ACCOUNT_COUNTER_TTL_SECS`] of their last counted
+/// attempt; after that the next attempt starts from zero, and
+/// [`InMemoryRateLimiter::purge_expired_accounts`] can drop them (D-048). Full buckets can be
+/// dropped with [`InMemoryRateLimiter::purge_full_buckets`], since a missing bucket is a full
+/// one.
 #[derive(Debug, Default)]
 pub struct InMemoryRateLimiter {
     ip: IpRateConfig,
@@ -210,6 +226,22 @@ impl InMemoryRateLimiter {
         Ok(before - map.len())
     }
 
+    /// Drops every account counter whose last counted attempt is at least
+    /// [`ACCOUNT_COUNTER_TTL_SECS`] before `now` (D-048). Returns how many were dropped.
+    ///
+    /// # Errors
+    /// [`BackendError::RateLimiter`] if the lock is poisoned.
+    pub fn purge_expired_accounts(&self, now: Timestamp) -> Result<usize, BackendError> {
+        let now = now.unix_seconds();
+        let mut map = self
+            .accounts
+            .lock()
+            .map_err(|_| BackendError::RateLimiter)?;
+        let before = map.len();
+        map.retain(|_, s| !s.expired(now));
+        Ok(before - map.len())
+    }
+
     const fn full_level(&self) -> u64 {
         // Both factors are u32, so the product fits in u64.
         (self.ip.capacity as u64) * (self.ip.period_secs as u64)
@@ -236,6 +268,10 @@ impl RateLimiter for InMemoryRateLimiter {
             .lock()
             .map_err(|_| BackendError::RateLimiter)?;
         let state = map.entry(username.clone()).or_default();
+        if state.expired(now) {
+            // Expired counter (D-048): this attempt starts from zero.
+            *state = AccountState::default();
+        }
         let until = state
             .last_attempt
             .saturating_add(backoff_secs(state.failures));
@@ -411,6 +447,53 @@ mod tests {
         assert!(matches!(take(1_000), Admission::Limited { .. }));
         assert_eq!(l.purge_full_buckets(t(1_000)).unwrap(), 0);
         assert_eq!(l.purge_full_buckets(t(1_010)).unwrap(), 1);
+    }
+
+    #[test]
+    fn account_counter_expires_30_days_after_the_last_counted_attempt() {
+        let l = InMemoryRateLimiter::default();
+        let u = normalize_username("alice").unwrap();
+        for i in 0..BACKOFF_AFTER_FAILURES {
+            assert!(matches!(
+                l.begin_attempt(&u, t(u64::from(i))).unwrap(),
+                Attempt::Verify { .. }
+            ));
+        }
+        let last = u64::from(BACKOFF_AFTER_FAILURES - 1);
+        assert_eq!(l.failures(&u).unwrap(), BACKOFF_AFTER_FAILURES);
+        // One second short: kept, and nothing is purged.
+        assert_eq!(
+            l.purge_expired_accounts(t(last + ACCOUNT_COUNTER_TTL_SECS - 1))
+                .unwrap(),
+            0
+        );
+        assert!(matches!(
+            l.begin_attempt(&u, t(last + ACCOUNT_COUNTER_TTL_SECS - 1))
+                .unwrap(),
+            Attempt::Verify { .. }
+        ));
+        assert_eq!(l.failures(&u).unwrap(), BACKOFF_AFTER_FAILURES + 1);
+        // 30 days after that counted attempt: the next attempt starts from zero ...
+        let last = last + ACCOUNT_COUNTER_TTL_SECS - 1;
+        assert!(matches!(
+            l.begin_attempt(&u, t(last + ACCOUNT_COUNTER_TTL_SECS))
+                .unwrap(),
+            Attempt::Verify {
+                lock_if_rejected: false
+            }
+        ));
+        assert_eq!(l.failures(&u).unwrap(), 1);
+        // ... and an idle counter is purged once it has expired.
+        let last = last + ACCOUNT_COUNTER_TTL_SECS;
+        let v = normalize_username("victor").unwrap();
+        l.begin_attempt(&v, t(last)).unwrap();
+        assert_eq!(
+            l.purge_expired_accounts(t(last + ACCOUNT_COUNTER_TTL_SECS))
+                .unwrap(),
+            2
+        );
+        assert_eq!(l.failures(&u).unwrap(), 0);
+        assert_eq!(l.failures(&v).unwrap(), 0);
     }
 
     #[test]

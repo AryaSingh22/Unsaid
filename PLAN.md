@@ -85,7 +85,7 @@ Next: <next card id>
 | S11 | @unsaid/server (Express + Mongo + sessions) | 2 | ✅ |
 | S12 | Minimal demo + e2e + device benchmark | 2 | 🟨 (all done except the real Android row in docs/benchmarks.md, D-045 (6)) |
 | R2 | Integration + clarity review | 2 | ✅ (findings in docs/reviews/R2.md; base `7f13309`, tag `review-R1` was missing) |
-| R2f | Integration review fixes (I1–I5; trivial M2–M5, M8; M1, M6) | 2 | ⬜ |
+| R2f | Integration review fixes (I1–I5; trivial M2–M5, M8; M1, M6) | 2 | ✅ (D-046…D-049; M7 → S13; tag `review-R1` on `7f13309` and `review-R2` after merge) |
 | S13 | Enumeration-safe registration + email | 3 | ⬜ |
 | S14 | Password change | 3 | ⬜ |
 | S15 | Password reset | 3 | ⬜ |
