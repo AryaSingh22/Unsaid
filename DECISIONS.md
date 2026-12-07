@@ -344,6 +344,15 @@ Consequences: The MongoDB `users` collection holds one non-record field; any new
 
 ---
 
+## D-047 — R2f I2: MongoDB collections pin `w: "majority"`, `readConcern: "majority"`, `readPreference: "primary"`
+Date: 2026-12-08 · Session: R2f · Status: accepted (storage configuration only; no transcript, wire-format or API change; answers D-044's question on failover)
+Context: R2 I2 (and the question D-044 handed to R2): every atomic store operation is one single-document MongoDB operation, but its guarantee also depends on durability and freshness, which `mongoStores` left to the deployment. With `w: 1` (set on the client, in the connection string, or the default with arbiters) a consumed challenge, a counted attempt or a `lock` can be rolled back on failover: the challenge becomes replayable and the counter loses attempts. With an app-wide `readPreference: "secondaryPreferred"` (common for read scaling) `findByUsername` can return a stale `active` record just after `lock` (a correct proof then logs into a locked account, SPEC §10.4) or a pre-change salt to `login/start`.
+Decision: `mongoStores` opens all five collections with the exported `COLLECTION_OPTIONS`: `writeConcern: {w: "majority"}`, `readConcern: {level: "majority"}`, `readPreference: primary`. Collection-level options override the `MongoClient`, database and connection-string defaults, so no deployment setting can weaken them. `mongoStores`' doc comment and the `mongo.ts` header say so. A test opens the stores on a database handle configured with `secondaryPreferred`, `w: 1` and `readConcern: "local"`, and checks that every collection the stores open carries the pinned options (the single-node memory server cannot exercise a failover itself).
+Alternatives: document the requirement and leave it to deployments (the R2 finding: nothing enforces it); `readConcern: "linearizable"` on `findByUsername` (stronger, but much slower, and primary + majority already gives read-your-writes for this process's own majority-acknowledged writes); make the options configurable (a deployment could weaken them again).
+Consequences: Every store write waits for a majority of data-bearing members, so latency grows with replica-set distance; that cost is now the same on all paths (D-046). Deployments with an arbiter-based PSA set whose secondary is down will see writes block until the secondary returns (by MongoDB design); fail-closed is the intended behaviour. Any new collection added by later cards (S13 email verification, S15 reset tokens) must be opened with `COLLECTION_OPTIONS`.
+
+---
+
 ## Open questions (resolve in the session named)
 - ~~Q1 (S03): Does `precis-profiles` cover OpaqueString fully and compile to WASM?~~ Resolved in S03: yes (D-034).
 - Q2 (S12): Do kdf_v1 parameters meet ≤ 1.5 s on a mid-range Android? If not: lower, keep, or offer per-deployment config? *S12 (D-045 (6)): desktop 58 ms median; emulated 4–6× slower CPU 270–323 ms; real-device row still pending in `docs/benchmarks.md`.*

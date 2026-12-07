@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
 
 import express from "express";
+import { ReadConcern, type Collection, type CollectionOptions } from "mongodb";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { requireSession } from "../src/index.js";
+import { mongoStores, requireSession } from "../src/index.js";
 import {
   KDF,
   ORIGIN,
@@ -427,6 +428,40 @@ describe("MongoDB adapters (SPEC §10.7)", () => {
     }
     const users = await h.db.collection("unsaid_users").listIndexes().toArray();
     expect(users.find((i) => i["key"]?.username === 1)?.["unique"]).toBe(true);
+  });
+
+  it("opens every collection with majority writes, majority reads and the primary (R2 I2)", async () => {
+    const h = await harness();
+    const opened: { name: string; col: Collection }[] = [];
+    // A client-wide secondaryPreferred / w:1 must not leak into the stores.
+    const loose = h.db.client.db(h.db.databaseName, {
+      readPreference: "secondaryPreferred",
+      writeConcern: { w: 1 },
+      readConcern: new ReadConcern("local"),
+    });
+    const spy = new Proxy(loose, {
+      get(target, prop, receiver) {
+        if (prop !== "collection") return Reflect.get(target, prop, receiver) as unknown;
+        return (name: string, opts?: CollectionOptions) => {
+          const col = target.collection(name, opts);
+          opened.push({ name, col });
+          return col;
+        };
+      },
+    });
+    await mongoStores(spy).ready;
+    expect(opened.map((o) => o.name).sort()).toEqual([
+      "unsaid_attempts",
+      "unsaid_challenges",
+      "unsaid_ip_buckets",
+      "unsaid_sessions",
+      "unsaid_users",
+    ]);
+    for (const { name, col } of opened) {
+      expect(col.writeConcern?.w, name).toBe("majority");
+      expect(col.readConcern?.level, name).toBe("majority");
+      expect(col.readPreference?.mode, name).toBe("primary");
+    }
   });
 
   it("consume is atomic delete-on-read", async () => {

@@ -5,8 +5,11 @@
 // buckets, a filtered `updateOne` for `lock`. Expired challenges, sessions and idle buckets are
 // removed by TTL indexes; the router still checks every deadline against its own clock, because
 // the TTL monitor runs only about once a minute.
+//
+// Those guarantees also need durable writes and fresh reads, so every collection is opened with
+// `COLLECTION_OPTIONS` (R2 I2, D-047) whatever the `MongoClient` or connection string says.
 
-import { MongoServerError, type Collection, type Db } from "mongodb";
+import { MongoServerError, ReadPreference, type Collection, type CollectionOptions, type Db } from "mongodb";
 import { backoffSecs, lockAfterFailures } from "unsaid-wasm";
 
 import type {
@@ -79,6 +82,18 @@ interface BucketRow {
   expires_at: Date;
 }
 
+/**
+ * Options of every Unsaid collection (D-047). Majority writes: a consumed challenge, a counted
+ * attempt or a `lock` survives a failover instead of being rolled back (a replayable challenge,
+ * a lost count). Majority reads from the primary: an app-wide `secondaryPreferred` cannot hand
+ * `login/finish` a stale `active` record after `lock`, or `login/start` a pre-change salt.
+ */
+export const COLLECTION_OPTIONS: Readonly<CollectionOptions> = Object.freeze<CollectionOptions>({
+  writeConcern: { w: "majority" },
+  readConcern: { level: "majority" },
+  readPreference: ReadPreference.primary,
+});
+
 const DUPLICATE_KEY = 11000;
 
 function isDuplicateKey(e: unknown): boolean {
@@ -94,16 +109,18 @@ const LOCK_AFTER = lockAfterFailures();
 
 /**
  * MongoDB stores for {@link UnsaidStores}. Collections: `users`, `challenges`, `sessions`,
- * `attempts`, `ip_buckets` (each with the prefix). Index creation starts immediately; await
- * `ready` at startup to fail fast.
+ * `attempts`, `ip_buckets` (each with the prefix), each opened with {@link COLLECTION_OPTIONS}:
+ * `w: "majority"`, `readConcern: "majority"`, `readPreference: "primary"`, overriding the
+ * client's defaults (D-047). Index creation starts immediately; await `ready` at startup to fail
+ * fast.
  */
 export function mongoStores(db: Db, options: MongoStoresOptions = {}): MongoStores {
   const prefix = options.collectionPrefix ?? "unsaid_";
-  const users = db.collection<UserRow>(`${prefix}users`);
-  const challenges = db.collection<ChallengeRow>(`${prefix}challenges`);
-  const sessions = db.collection<SessionRow>(`${prefix}sessions`);
-  const attempts = db.collection<AttemptRow>(`${prefix}attempts`);
-  const buckets = db.collection<BucketRow>(`${prefix}ip_buckets`);
+  const users = db.collection<UserRow>(`${prefix}users`, COLLECTION_OPTIONS);
+  const challenges = db.collection<ChallengeRow>(`${prefix}challenges`, COLLECTION_OPTIONS);
+  const sessions = db.collection<SessionRow>(`${prefix}sessions`, COLLECTION_OPTIONS);
+  const attempts = db.collection<AttemptRow>(`${prefix}attempts`, COLLECTION_OPTIONS);
+  const buckets = db.collection<BucketRow>(`${prefix}ip_buckets`, COLLECTION_OPTIONS);
 
   const ready = (async () => {
     await users.createIndex({ username: 1 }, { unique: true });
