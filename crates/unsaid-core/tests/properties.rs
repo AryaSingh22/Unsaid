@@ -6,9 +6,9 @@ use curve25519_dalek::scalar::Scalar;
 use proptest::prelude::*;
 use unsaid_core::encoding::{decode, decode_array, encode};
 use unsaid_core::{
-    ChallengeId, Commitment, KdfParams, KdfWindow, Mode, NewRecord, Nonce, Proof, ProofContext,
-    PublicKey, Purpose, Response, Salt, SecretKey, SessionToken, Timestamp, normalize_password,
-    normalize_username, prove, verify,
+    ChallengeId, Commitment, KdfParams, KdfWindow, Mode, NewRecord, Nonce, NormalizedUsername,
+    Proof, ProofContext, PublicKey, Purpose, Response, Salt, SecretKey, SessionToken, Timestamp,
+    normalize_password, normalize_username, prove, verify,
 };
 
 // ---- strategies ----
@@ -58,11 +58,19 @@ fn mode() -> impl Strategy<Value = Mode> {
     prop_oneof![Just(Mode::SchnorrV1), Just(Mode::SchnorrBcryptWrapV1)]
 }
 
-/// The byte fields of a context: realm, username (≤ 256), client binding; all non-empty.
-fn ctx_bytes() -> impl Strategy<Value = (Vec<u8>, Vec<u8>, Vec<u8>)> {
+/// A normalized username (D-039): identifier characters from several scripts, mixed case,
+/// up to 128 characters (≤ 256 bytes after normalization), kept only if it normalizes.
+fn username() -> impl Strategy<Value = NormalizedUsername> {
+    prop::string::string_regex("[A-Za-z0-9._àÉîõüßΩωЖж-]{1,128}")
+        .unwrap()
+        .prop_filter_map("normalizes", |s| normalize_username(&s).ok())
+}
+
+/// The fields of a context: realm, username, client binding; the byte fields non-empty.
+fn ctx_bytes() -> impl Strategy<Value = (Vec<u8>, NormalizedUsername, Vec<u8>)> {
     (
         prop::collection::vec(any::<u8>(), 1..64),
-        prop::collection::vec(any::<u8>(), 1..=256),
+        username(),
         prop::collection::vec(any::<u8>(), 1..64),
     )
 }
@@ -71,7 +79,7 @@ fn ctx_bytes() -> impl Strategy<Value = (Vec<u8>, Vec<u8>, Vec<u8>)> {
 struct Statement {
     purpose: Purpose,
     realm: Vec<u8>,
-    username: Vec<u8>,
+    username: NormalizedUsername,
     mode: Mode,
     binding: Vec<u8>,
     challenge_id: [u8; 16],
@@ -292,7 +300,7 @@ proptest! {
             prop_assert_eq!(twice.as_bytes(), pw.as_bytes());
         }
         if let Ok(u) = normalize_username(&s) {
-            prop_assert_eq!(normalize_username(&u).unwrap(), u);
+            prop_assert_eq!(normalize_username(u.as_str()).unwrap(), u);
         }
     }
 }

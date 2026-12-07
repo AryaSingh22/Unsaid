@@ -17,7 +17,7 @@ use curve25519_dalek::scalar::Scalar;
 use merlin::Transcript;
 
 use crate::{
-    ChallengeId, Commitment, Error, KdfAlgorithm, KdfParams, MAX_NORMALIZED_LEN, Nonce, PublicKey,
+    ChallengeId, Commitment, Error, KdfAlgorithm, KdfParams, Nonce, NormalizedUsername, PublicKey,
     Salt,
 };
 
@@ -135,7 +135,7 @@ impl Mode {
 pub struct ProofContext<'a> {
     purpose: Purpose,
     realm: &'a [u8],
-    username: &'a [u8],
+    username: &'a NormalizedUsername,
     mode: Mode,
     client_binding: &'a [u8],
     challenge_id: ChallengeId,
@@ -149,31 +149,28 @@ impl<'a> ProofContext<'a> {
     ///
     /// - `realm`: the deployment's `REALM`; the client takes it from its own configuration,
     ///   never from a server response (SPEC §8.1, OQ-4).
-    /// - `username`: the normalized username ([`crate::normalize_username`]).
+    /// - `username`: the normalized username ([`crate::normalize_username`]; never empty and at
+    ///   most [`crate::MAX_NORMALIZED_LEN`] bytes, D-039).
     /// - `client_binding`: §13.3's binding, or [`WEB_UNBOUND`] in plain web mode. An absent
     ///   binding must be mapped to [`WEB_UNBOUND`] by the caller (SPEC §8.3), so empty is refused.
     /// - `challenge_id`, `nonce`: from the server's challenge (SPEC §8.4).
     ///
     /// # Errors
-    /// [`Error::EmptyString`] if `realm`, `username` or `client_binding` is empty;
-    /// [`Error::TooLong`] if `username` exceeds [`MAX_NORMALIZED_LEN`] bytes or `realm` /
-    /// `client_binding` does not fit a `u32` length (Merlin's frame length).
+    /// [`Error::EmptyString`] if `realm` or `client_binding` is empty; [`Error::TooLong`] if
+    /// `realm` or `client_binding` does not fit a `u32` length (Merlin's frame length).
     pub fn new(
         purpose: Purpose,
         realm: &'a [u8],
-        username: &'a [u8],
+        username: &'a NormalizedUsername,
         mode: Mode,
         client_binding: &'a [u8],
         challenge_id: ChallengeId,
         nonce: Nonce,
     ) -> Result<Self, Error> {
-        if realm.is_empty() || username.is_empty() || client_binding.is_empty() {
+        if realm.is_empty() || client_binding.is_empty() {
             return Err(Error::EmptyString);
         }
-        if username.len() > MAX_NORMALIZED_LEN
-            || u32::try_from(realm.len()).is_err()
-            || u32::try_from(client_binding.len()).is_err()
-        {
+        if u32::try_from(realm.len()).is_err() || u32::try_from(client_binding.len()).is_err() {
             return Err(Error::TooLong);
         }
         Ok(Self {
@@ -199,7 +196,7 @@ impl<'a> ProofContext<'a> {
     }
 
     /// The normalized username.
-    pub const fn username(&self) -> &'a [u8] {
+    pub const fn username(&self) -> &'a NormalizedUsername {
         self.username
     }
 
@@ -230,7 +227,7 @@ impl<'a> ProofContext<'a> {
             group: GROUP_NAME,
             generator: RISTRETTO_BASEPOINT_COMPRESSED.as_bytes(),
             realm: self.realm,
-            username: self.username,
+            username: self.username.as_bytes(),
             mode: self.mode.as_bytes(),
             public_key: public_key.as_bytes(),
             client_binding: self.client_binding,
@@ -290,7 +287,12 @@ pub(crate) fn challenge(mut t: Transcript, commitment: &Commitment) -> Scalar {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{MAX_NORMALIZED_LEN, normalize_username};
     use curve25519_dalek::constants::RISTRETTO_BASEPOINT_POINT;
+    use std::sync::LazyLock;
+
+    static ALICE: LazyLock<NormalizedUsername> =
+        LazyLock::new(|| normalize_username("alice").unwrap());
 
     fn pk(n: u64) -> PublicKey {
         PublicKey::from_point(RISTRETTO_BASEPOINT_POINT * Scalar::from(n)).unwrap()
@@ -313,7 +315,7 @@ mod tests {
         ProofContext::new(
             purpose,
             b"example.com",
-            b"alice",
+            &ALICE,
             Mode::SchnorrV1,
             WEB_UNBOUND,
             ChallengeId::from_bytes([1; 16]),
@@ -374,25 +376,17 @@ mod tests {
     fn context_rejects_bad_lengths() {
         let id = ChallengeId::from_bytes([0; 16]);
         let n = Nonce::from_bytes([0; 32]);
-        let make = |realm: &[u8], user: &[u8], binding: &[u8]| {
+        let make = |realm: &[u8], user: &NormalizedUsername, binding: &[u8]| {
             ProofContext::new(Purpose::Login, realm, user, Mode::SchnorrV1, binding, id, n)
                 .map(|_| ())
         };
-        assert_eq!(make(b"", b"alice", WEB_UNBOUND), Err(Error::EmptyString));
-        assert_eq!(
-            make(b"example.com", b"", WEB_UNBOUND),
-            Err(Error::EmptyString)
-        );
-        assert_eq!(make(b"example.com", b"alice", b""), Err(Error::EmptyString));
-        let long = [b'a'; MAX_NORMALIZED_LEN + 1];
-        assert_eq!(
-            make(b"example.com", &long, WEB_UNBOUND),
-            Err(Error::TooLong)
-        );
-        assert_eq!(
-            make(b"example.com", &long[..MAX_NORMALIZED_LEN], WEB_UNBOUND),
-            Ok(())
-        );
+        assert_eq!(make(b"", &ALICE, WEB_UNBOUND), Err(Error::EmptyString));
+        assert_eq!(make(b"example.com", &ALICE, b""), Err(Error::EmptyString));
+        // An empty or over-long username cannot be built (D-039): `normalize_username` refuses
+        // it (normalize.rs tests). The longest one it accepts is accepted here.
+        let longest = normalize_username(&"a".repeat(MAX_NORMALIZED_LEN)).unwrap();
+        assert_eq!(longest.as_bytes().len(), MAX_NORMALIZED_LEN);
+        assert_eq!(make(b"example.com", &longest, WEB_UNBOUND), Ok(()));
     }
 
     #[test]

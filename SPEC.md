@@ -566,8 +566,9 @@ app.get("/me", requireSession(), handler);
 ### 15.3 Rust API (core)
 ```rust
 pub fn normalize_password(s: &str) -> Result<NormalizedPassword, Error>;                // D-034
-pub fn derive_keypair(pw: &NormalizedPassword, realm: &[u8], username_norm: &[u8], salt: &Salt, kdf: &KdfParams, window: &KdfWindow) -> Result<(SecretKey, PublicKey), Error>; // D-035
-pub fn prove(ctx: &ProofContext, sk: &SecretKey, pk: &PublicKey) -> Proof;              // ctx = purpose (carries action), realm, username, mode, binding, challenge_id, nonce (D-036)
+pub fn normalize_username(s: &str) -> Result<NormalizedUsername, Error>;                // D-039
+pub fn derive_keypair(pw: &NormalizedPassword, realm: &[u8], username_norm: &NormalizedUsername, salt: &Salt, kdf: &KdfParams, window: &KdfWindow) -> Result<(SecretKey, PublicKey), Error>; // D-035, D-039
+pub fn prove(ctx: &ProofContext, sk: &SecretKey, pk: &PublicKey) -> Proof;              // ctx = purpose (carries action), realm, username (&NormalizedUsername), mode, binding, challenge_id, nonce (D-036, D-039)
 pub fn verify(ctx: &ProofContext, pk: &PublicKey, proof: &Proof) -> Result<(), Error>;
 ```
 

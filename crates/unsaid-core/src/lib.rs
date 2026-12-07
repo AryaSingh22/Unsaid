@@ -3,7 +3,8 @@
 //! The modules, in the order data flows through a proof (SPEC §5–§8):
 //!
 //! 1. **Normalization** (SPEC §5, §7.1): [`normalize_password`] (RFC 8265 OpaqueString) returns a
-//!    [`NormalizedPassword`]; [`normalize_username`] applies UsernameCaseMapped.
+//!    [`NormalizedPassword`]; [`normalize_username`] (UsernameCaseMapped) returns a
+//!    [`NormalizedUsername`]. The KDF and the transcript accept only these types.
 //! 2. **Key derivation** (SPEC §6): [`KdfParams`] are checked against the accepted [`KdfWindow`],
 //!    then [`derive_keypair`] runs Argon2id over [`kdf_salt_input`] and returns `(x, X)` as
 //!    ([`SecretKey`], [`PublicKey`]).
@@ -67,7 +68,8 @@ pub use group::{Commitment, PublicKey, Response, SecretKey};
 pub use kdf::{KDF_OUTPUT_LEN, derive_keypair, kdf_salt_input};
 pub use kdf_params::{KdfAlgorithm, KdfParams, KdfWindow, kdf_v1};
 pub use normalize::{
-    MAX_INPUT_LEN, MAX_NORMALIZED_LEN, NormalizedPassword, normalize_password, normalize_username,
+    MAX_INPUT_LEN, MAX_NORMALIZED_LEN, NormalizedPassword, NormalizedUsername, normalize_password,
+    normalize_username,
 };
 pub use schnorr::{Proof, prove, verify};
 pub use session::SessionToken;

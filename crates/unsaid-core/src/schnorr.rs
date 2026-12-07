@@ -152,13 +152,15 @@ mod tests {
     use super::*;
     use crate::transcript::NEW_RECORD_LEN;
     use crate::{
-        ChallengeId, KdfParams, KdfWindow, Mode, NewRecord, Nonce, Purpose, Salt, WEB_UNBOUND,
-        derive_keypair, normalize_password,
+        ChallengeId, KdfParams, KdfWindow, Mode, NewRecord, Nonce, NormalizedUsername, Purpose,
+        Salt, WEB_UNBOUND, derive_keypair, normalize_password, normalize_username,
     };
     use curve25519_dalek::constants::{RISTRETTO_BASEPOINT_COMPRESSED, RISTRETTO_BASEPOINT_POINT};
+    use std::sync::LazyLock;
 
     const REALM: &[u8] = b"example.com";
-    const USER: &[u8] = b"alice";
+    static USER: LazyLock<NormalizedUsername> =
+        LazyLock::new(|| normalize_username("alice").unwrap());
 
     /// A broken RNG: always zero.
     struct ZeroRng;
@@ -199,7 +201,7 @@ mod tests {
         ProofContext::new(
             purpose,
             REALM,
-            USER,
+            &USER,
             Mode::SchnorrV1,
             WEB_UNBOUND,
             ChallengeId::from_bytes([1; 16]),
@@ -242,7 +244,7 @@ mod tests {
                 let ctx = ProofContext::new(
                     purpose,
                     REALM,
-                    USER,
+                    &USER,
                     mode,
                     WEB_UNBOUND,
                     ChallengeId::from_bytes([3; 16]),
@@ -262,7 +264,7 @@ mod tests {
         let (sk, pk) = derive_keypair(
             &pw,
             REALM,
-            USER,
+            &USER,
             &Salt::from_bytes([7; 16]),
             &KdfParams::V1,
             &KdfWindow::DEFAULT,
@@ -503,6 +505,7 @@ mod tests {
             *ctx.nonce(),
         );
         let new = new_record(100);
+        let bob = normalize_username("bob").unwrap();
         let variants: [ProofContext<'_>; 8] = [
             // purpose (same action, other purpose)
             ProofContext::new(
@@ -533,7 +536,7 @@ mod tests {
                 base.5,
                 base.6,
             ),
-            ProofContext::new(base.0, base.1, b"bob", base.3, base.4, base.5, base.6),
+            ProofContext::new(base.0, base.1, &bob, base.3, base.4, base.5, base.6),
             ProofContext::new(
                 base.0,
                 base.1,

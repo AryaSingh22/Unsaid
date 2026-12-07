@@ -49,6 +49,29 @@ impl fmt::Debug for NormalizedPassword {
     }
 }
 
+/// A username after RFC 8265 UsernameCaseMapped normalization: the `username_norm` of SPEC §7.1.
+///
+/// Only [`normalize_username`] builds one, so its value is always normalized and 1 to
+/// [`MAX_NORMALIZED_LEN`] bytes long. It enters the KDF salt (SPEC §6) and the transcript
+/// (SPEC §8.1), which take this type rather than raw bytes, so an un-normalized request username
+/// cannot reach them (R1 M3, D-039). A username is public, so `Debug` is derived.
+///
+/// To rebuild one from a stored `username_norm`, normalize it again: normalization is idempotent.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct NormalizedUsername(String);
+
+impl NormalizedUsername {
+    /// The normalized username.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Its UTF-8 bytes, as they enter the KDF salt and the transcript.
+    pub fn as_bytes(&self) -> &[u8] {
+        self.0.as_bytes()
+    }
+}
+
 /// Normalizes a password with the RFC 8265 OpaqueString profile (SPEC §5).
 ///
 /// Non-ASCII spaces become U+0020, the string is put in NFC, and code points that the PRECIS
@@ -77,13 +100,13 @@ pub fn normalize_password(password: &str) -> Result<NormalizedPassword, Error> {
 /// Full-width and half-width forms are mapped to their decompositions, the string is lowercased
 /// and put in NFC, the bidi rule applies, and code points that the PRECIS IdentifierClass
 /// disallows (spaces, symbols, control characters, …) are rejected. The result is
-/// `username_norm`.
+/// `username_norm`, as a [`NormalizedUsername`].
 ///
 /// # Errors
 /// [`Error::EmptyString`], [`Error::TooLong`] (input over [`MAX_INPUT_LEN`] bytes or output over
 /// [`MAX_NORMALIZED_LEN`] bytes), [`Error::DisallowedCodePoint`], or [`Error::InvalidString`]
 /// (for example, a bidi rule failure).
-pub fn normalize_username(username: &str) -> Result<String, Error> {
+pub fn normalize_username(username: &str) -> Result<NormalizedUsername, Error> {
     check_input(username)?;
     let normalized = UsernameCaseMapped::enforce(username)
         .map_err(map_precis_error)?
@@ -95,7 +118,7 @@ pub fn normalize_username(username: &str) -> Result<String, Error> {
     if rechecked != normalized.as_str() {
         return Err(Error::InvalidString);
     }
-    Ok(normalized)
+    Ok(NormalizedUsername(normalized))
 }
 
 /// Rejects the empty string and over-long raw input before any Unicode processing.
@@ -277,13 +300,16 @@ mod tests {
 
     #[test]
     fn username_is_case_mapped() {
-        assert_eq!(normalize_username("Alice").unwrap(), "alice");
-        assert_eq!(normalize_username("ÅSA").unwrap(), "åsa");
+        assert_eq!(normalize_username("Alice").unwrap().as_str(), "alice");
+        assert_eq!(normalize_username("ÅSA").unwrap().as_str(), "åsa");
     }
 
     #[test]
     fn username_width_mapped() {
-        assert_eq!(normalize_username("\u{FF21}lice").unwrap(), "alice");
+        assert_eq!(
+            normalize_username("\u{FF21}lice").unwrap().as_str(),
+            "alice"
+        );
     }
 
     #[test]
@@ -292,7 +318,10 @@ mod tests {
             normalize_username("Jose\u{0301}").unwrap(),
             normalize_username("Jos\u{00C9}").unwrap()
         );
-        assert_eq!(normalize_username("Jos\u{00C9}").unwrap(), "jos\u{00E9}");
+        assert_eq!(
+            normalize_username("Jos\u{00C9}").unwrap().as_str(),
+            "jos\u{00E9}"
+        );
     }
 
     #[test]
@@ -324,7 +353,13 @@ mod tests {
     #[test]
     fn username_empty_and_length() {
         assert_eq!(normalize_username(""), Err(Error::EmptyString));
-        assert_eq!(normalize_username(&"a".repeat(256)).unwrap().len(), 256);
+        assert_eq!(
+            normalize_username(&"a".repeat(256))
+                .unwrap()
+                .as_bytes()
+                .len(),
+            256
+        );
         assert_eq!(normalize_username(&"a".repeat(257)), Err(Error::TooLong));
         // 257 uppercase bytes lowercase to 257 bytes: still too long.
         assert_eq!(normalize_username(&"A".repeat(257)), Err(Error::TooLong));
@@ -347,7 +382,7 @@ mod tests {
     fn username_normalization_is_idempotent() {
         for s in ["Alice", "\u{FF21}lice", "Jose\u{0301}", "\u{05D0}\u{05D1}"] {
             let once = normalize_username(s).unwrap();
-            assert_eq!(normalize_username(&once).unwrap(), once);
+            assert_eq!(normalize_username(once.as_str()).unwrap(), once);
         }
     }
 }

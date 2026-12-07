@@ -1,6 +1,8 @@
 //! Proof decoding and verification (SPEC §8.3, §16).
 //!
 //! Layout of the input: `R (32) ‖ s (32) ‖ nonce (32) ‖ challenge-id (16) ‖ selector (1) ‖ username`.
+//! The username bytes go through `normalize_username` (D-039); if they are not a valid username,
+//! `alice` is used, so the forgery check still runs.
 //! A UTF-8 input of the form `<R base64url>.<s base64url>` is tried as well. Decoding must never
 //! panic, and a proof the fuzzer builds must never verify (that would be a forgery).
 #![no_main]
@@ -9,7 +11,7 @@ use curve25519_dalek::scalar::Scalar;
 use libfuzzer_sys::fuzz_target;
 use unsaid_core::{
     ChallengeId, Commitment, KdfParams, Mode, NewRecord, Nonce, Proof, ProofContext, PublicKey,
-    Purpose, Response, Salt, SecretKey, WEB_UNBOUND, verify,
+    Purpose, Response, Salt, SecretKey, WEB_UNBOUND, normalize_username, verify,
 };
 
 fn key() -> PublicKey {
@@ -30,7 +32,11 @@ fuzz_target!(|data: &[u8]| {
         let nonce = fixed::<32>(data, 64).unwrap_or([0; 32]);
         let challenge_id = fixed::<16>(data, 96).unwrap_or([0; 16]);
         let selector = data.get(112).copied().unwrap_or(0);
-        let username = data.get(113..).unwrap_or(&[]);
+        let username = data
+            .get(113..)
+            .and_then(|u| core::str::from_utf8(u).ok())
+            .and_then(|u| normalize_username(u).ok())
+            .unwrap_or_else(|| normalize_username("alice").expect("valid username"));
         if let (Ok(r), Ok(s)) = (Commitment::from_bytes(&r), Response::from_bytes(&s)) {
             let new = NewRecord {
                 salt: Salt::from_bytes(challenge_id),
@@ -50,7 +56,7 @@ fuzz_target!(|data: &[u8]| {
             if let Ok(ctx) = ProofContext::new(
                 purpose,
                 b"example.com",
-                username,
+                &username,
                 mode,
                 WEB_UNBOUND,
                 ChallengeId::from_bytes(challenge_id),
@@ -68,10 +74,11 @@ fuzz_target!(|data: &[u8]| {
     if let Ok(text) = core::str::from_utf8(data) {
         if let Some((r, s)) = text.split_once('.') {
             if let (Ok(r), Ok(s)) = (Commitment::from_base64(r), Response::from_base64(s)) {
+                let alice = normalize_username("alice").expect("valid username");
                 let ctx = ProofContext::new(
                     Purpose::Login,
                     b"example.com",
-                    b"alice",
+                    &alice,
                     Mode::SchnorrV1,
                     WEB_UNBOUND,
                     ChallengeId::from_bytes([0; 16]),

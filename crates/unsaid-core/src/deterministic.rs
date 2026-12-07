@@ -84,14 +84,21 @@ pub fn expose_secret_key_bytes(sk: &SecretKey) -> Zeroizing<[u8; 32]> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ChallengeId, Mode, Nonce, Purpose, WEB_UNBOUND, verify};
+    use crate::{
+        ChallengeId, Mode, Nonce, NormalizedUsername, Purpose, WEB_UNBOUND, normalize_username,
+        verify,
+    };
     use curve25519_dalek::scalar::Scalar;
+    use std::sync::LazyLock;
+
+    static ALICE: LazyLock<NormalizedUsername> =
+        LazyLock::new(|| normalize_username("alice").unwrap());
 
     fn ctx() -> ProofContext<'static> {
         ProofContext::new(
             Purpose::Login,
             b"example.com",
-            b"alice",
+            &ALICE,
             Mode::SchnorrV1,
             WEB_UNBOUND,
             ChallengeId::from_bytes([1; 16]),

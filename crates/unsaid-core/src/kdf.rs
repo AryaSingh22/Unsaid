@@ -15,7 +15,7 @@ use curve25519_dalek::scalar::Scalar;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
-    Error, KdfAlgorithm, KdfParams, KdfWindow, MAX_NORMALIZED_LEN, NormalizedPassword, PublicKey,
+    Error, KdfAlgorithm, KdfParams, KdfWindow, NormalizedPassword, NormalizedUsername, PublicKey,
     Salt, SecretKey,
 };
 
@@ -30,18 +30,21 @@ const SALT_DOMAIN: &[u8] = b"unsaid/v1/salt";
 /// `"unsaid/v1/salt" ‖ u32_le(len realm) ‖ realm ‖ u32_le(len username_norm) ‖ username_norm ‖ salt`.
 ///
 /// `realm` is the deployment's permanent `REALM` (the same bytes as in the transcript, SPEC §8.1).
-/// `username_norm` must be the output of [`crate::normalize_username`]. The result is not secret;
-/// it is exposed for test vectors (SPEC §16).
+/// `username_norm` comes from [`crate::normalize_username`], so it is never empty and at most
+/// [`crate::MAX_NORMALIZED_LEN`] bytes (D-039). The result is not secret; it is exposed for test
+/// vectors (SPEC §16).
 ///
 /// # Errors
-/// [`Error::EmptyString`] if `realm` or `username_norm` is empty; [`Error::TooLong`] if
-/// `username_norm` exceeds [`MAX_NORMALIZED_LEN`] bytes or `realm` does not fit a `u32` length.
-pub fn kdf_salt_input(realm: &[u8], username_norm: &[u8], salt: &Salt) -> Result<Vec<u8>, Error> {
-    if realm.is_empty() || username_norm.is_empty() {
+/// [`Error::EmptyString`] if `realm` is empty; [`Error::TooLong`] if `realm` does not fit a `u32`
+/// length.
+pub fn kdf_salt_input(
+    realm: &[u8],
+    username_norm: &NormalizedUsername,
+    salt: &Salt,
+) -> Result<Vec<u8>, Error> {
+    let username_norm = username_norm.as_bytes();
+    if realm.is_empty() {
         return Err(Error::EmptyString);
-    }
-    if username_norm.len() > MAX_NORMALIZED_LEN {
-        return Err(Error::TooLong);
     }
     let realm_len = u32::try_from(realm.len()).map_err(|_| Error::TooLong)?;
     let username_len = u32::try_from(username_norm.len()).map_err(|_| Error::TooLong)?;
@@ -87,7 +90,7 @@ pub fn kdf_salt_input(realm: &[u8], username_norm: &[u8], salt: &Salt) -> Result
 pub fn derive_keypair(
     pw: &NormalizedPassword,
     realm: &[u8],
-    username_norm: &[u8],
+    username_norm: &NormalizedUsername,
     salt: &Salt,
     kdf: &KdfParams,
     window: &KdfWindow,
@@ -139,10 +142,16 @@ fn argon2id(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::normalize_password;
+    use crate::{MAX_NORMALIZED_LEN, normalize_password, normalize_username};
+    use std::sync::LazyLock;
 
     const REALM: &[u8] = b"example.com";
-    const USER: &[u8] = b"alice";
+    static USER: LazyLock<NormalizedUsername> =
+        LazyLock::new(|| normalize_username("alice").unwrap());
+
+    fn user(s: &str) -> NormalizedUsername {
+        normalize_username(s).unwrap()
+    }
 
     fn salt(b: u8) -> Salt {
         Salt::from_bytes([b; 16])
@@ -157,7 +166,13 @@ mod tests {
         }
     }
 
-    fn derive(pw: &str, realm: &[u8], user: &[u8], salt: &Salt, kdf: &KdfParams) -> PublicKey {
+    fn derive(
+        pw: &str,
+        realm: &[u8],
+        user: &NormalizedUsername,
+        salt: &Salt,
+        kdf: &KdfParams,
+    ) -> PublicKey {
         let pw = normalize_password(pw).unwrap();
         let (sk, pk) = derive_keypair(&pw, realm, user, salt, kdf, &KdfWindow::DEFAULT).unwrap();
         assert_eq!(sk.public_key(), pk, "X must equal x·G");
@@ -165,7 +180,7 @@ mod tests {
     }
 
     fn baseline() -> PublicKey {
-        derive("correct horse", REALM, USER, &salt(1), &KdfParams::V1)
+        derive("correct horse", REALM, &USER, &salt(1), &KdfParams::V1)
     }
 
     #[test]
@@ -176,27 +191,28 @@ mod tests {
         expected.extend_from_slice(&[5, 0, 0, 0]);
         expected.extend_from_slice(b"alice");
         expected.extend_from_slice(&[0xAB; 16]);
-        assert_eq!(kdf_salt_input(REALM, USER, &salt(0xAB)).unwrap(), expected);
+        assert_eq!(kdf_salt_input(REALM, &USER, &salt(0xAB)).unwrap(), expected);
     }
 
     #[test]
     fn salt_input_is_injective_across_field_boundaries() {
         // Without length prefixes these two would concatenate to the same bytes.
-        let a = kdf_salt_input(b"ab", b"c", &salt(0)).unwrap();
-        let b = kdf_salt_input(b"a", b"bc", &salt(0)).unwrap();
+        let a = kdf_salt_input(b"ab", &user("c"), &salt(0)).unwrap();
+        let b = kdf_salt_input(b"a", &user("bc"), &salt(0)).unwrap();
         assert_ne!(a, b);
     }
 
     #[test]
-    fn salt_input_rejects_bad_realm_or_username() {
-        assert_eq!(kdf_salt_input(b"", USER, &salt(0)), Err(Error::EmptyString));
+    fn salt_input_rejects_bad_realm_and_takes_longest_username() {
         assert_eq!(
-            kdf_salt_input(REALM, b"", &salt(0)),
+            kdf_salt_input(b"", &USER, &salt(0)),
             Err(Error::EmptyString)
         );
-        let long = [b'a'; MAX_NORMALIZED_LEN + 1];
-        assert_eq!(kdf_salt_input(REALM, &long, &salt(0)), Err(Error::TooLong));
-        assert!(kdf_salt_input(REALM, &long[..MAX_NORMALIZED_LEN], &salt(0)).is_ok());
+        // An empty or over-long username cannot be built (D-039): `normalize_username` refuses
+        // it (normalize.rs tests). The longest one it accepts is accepted here.
+        let longest = user(&"a".repeat(MAX_NORMALIZED_LEN));
+        assert_eq!(longest.as_bytes().len(), MAX_NORMALIZED_LEN);
+        assert!(kdf_salt_input(REALM, &longest, &salt(0)).is_ok());
     }
 
     // ---- card S04 "Done when" ----
@@ -208,13 +224,13 @@ mod tests {
 
     #[test]
     fn different_password_different_key() {
-        let other = derive("correct horsf", REALM, USER, &salt(1), &KdfParams::V1);
+        let other = derive("correct horsf", REALM, &USER, &salt(1), &KdfParams::V1);
         assert_ne!(other, baseline());
     }
 
     #[test]
     fn different_salt_different_key() {
-        let other = derive("correct horse", REALM, USER, &salt(2), &KdfParams::V1);
+        let other = derive("correct horse", REALM, &USER, &salt(2), &KdfParams::V1);
         assert_ne!(other, baseline());
     }
 
@@ -226,14 +242,20 @@ mod tests {
             derive(
                 "correct horse",
                 b"example.org",
-                USER,
+                &USER,
                 &salt(1),
                 &KdfParams::V1
             ),
             base
         );
         assert_ne!(
-            derive("correct horse", REALM, b"bob", &salt(1), &KdfParams::V1),
+            derive(
+                "correct horse",
+                REALM,
+                &user("bob"),
+                &salt(1),
+                &KdfParams::V1
+            ),
             base
         );
     }
@@ -247,7 +269,7 @@ mod tests {
             params(19_456, 2, 2),
         ] {
             assert_ne!(
-                derive("correct horse", REALM, USER, &salt(1), &kdf),
+                derive("correct horse", REALM, &USER, &salt(1), &kdf),
                 base,
                 "{kdf:?}"
             );
@@ -260,14 +282,14 @@ mod tests {
         // Below the floor: cheap enough to run, so a missing check would return Ok.
         for kdf in [params(8, 1, 1), params(19_455, 2, 1), params(19_456, 1, 1)] {
             assert!(matches!(
-                derive_keypair(&pw, REALM, USER, &salt(1), &kdf, &KdfWindow::DEFAULT),
+                derive_keypair(&pw, REALM, &USER, &salt(1), &kdf, &KdfWindow::DEFAULT),
                 Err(Error::KdfParamsOutOfWindow)
             ));
         }
         // Above a configured ceiling.
         let window = KdfWindow::with_ceiling(KdfParams::V1).unwrap();
         assert!(matches!(
-            derive_keypair(&pw, REALM, USER, &salt(1), &params(19_456, 3, 1), &window),
+            derive_keypair(&pw, REALM, &USER, &salt(1), &params(19_456, 3, 1), &window),
             Err(Error::KdfParamsOutOfWindow)
         ));
         // Above the default ceiling: rejected without allocating 4 TiB.
@@ -275,7 +297,7 @@ mod tests {
             derive_keypair(
                 &pw,
                 REALM,
-                USER,
+                &USER,
                 &salt(1),
                 &params(u32::MAX, 2, 1),
                 &KdfWindow::DEFAULT
@@ -287,7 +309,7 @@ mod tests {
     #[test]
     fn caller_managed_memory_matches_argon2_default_path() {
         // Our zeroized-memory wrapper must not change the Argon2 output.
-        let salt_in = kdf_salt_input(REALM, USER, &salt(1)).unwrap();
+        let salt_in = kdf_salt_input(REALM, &USER, &salt(1)).unwrap();
         let mut ours = [0u8; KDF_OUTPUT_LEN];
         argon2id(b"correct horse", &salt_in, &KdfParams::V1, &mut ours).unwrap();
         let mut reference = [0u8; KDF_OUTPUT_LEN];
