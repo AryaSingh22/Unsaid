@@ -81,7 +81,7 @@ Next: <next card id>
 | S07 | Server state machine + traits (+ R1 M4, M5) | 2 | ✅ |
 | S08 | Rate limiting + lockout | 2 | ✅ |
 | S09 | WASM bindings (+ R1 M6) | 2 | ✅ |
-| S10 | @unsaid/client | 2 | ⬜ |
+| S10 | @unsaid/client | 2 | ✅ |
 | S11 | @unsaid/server (Express + Mongo + sessions) | 2 | ⬜ |
 | S12 | Minimal demo + e2e + device benchmark | 2 | ⬜ |
 | R2 | Integration + clarity review | 2 | ⬜ |

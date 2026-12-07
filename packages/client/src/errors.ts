@@ -1,0 +1,108 @@
+/**
+ * Every failure of `@unsaid/client` is an {@link UnsaidClientError} with a stable `code`.
+ *
+ * Errors are data-free: no message, code or field ever contains a password, a key, a
+ * username or a server response body (CLAUDE.md rule 3).
+ */
+
+/**
+ * The stable error codes.
+ *
+ * - Server answers (SPEC §8.5): `invalid_request` (400), `invalid_credentials` (401, every
+ *   authentication failure), `forbidden_origin` (403), `conflict` (409), `rate_limited` (429,
+ *   see `retryAfter`), `server_error` (5xx).
+ * - Transport: `network_error` (the request did not complete), `invalid_response` (the server
+ *   answered something that does not decode strictly), `unsupported_mode` (a record mode this
+ *   client version cannot log in to).
+ * - Input, from RFC 8265 normalization (SPEC §5, §7.1); `field` says which input:
+ *   `empty_string`, `disallowed_code_point`, `invalid_string`, `too_long`.
+ * - KDF (SPEC §6): `kdf_params_out_of_window` (the server asked for parameters outside the
+ *   accepted window; nothing was derived or sent), `kdf_failed` (e.g. out of memory).
+ * - Environment: `worker_error` (the Web Worker could not start or crashed),
+ *   `invalid_config` (bad {@link UnsaidClientOptions}), `internal_error` (a bug).
+ */
+export type UnsaidErrorCode =
+  | "invalid_request"
+  | "invalid_credentials"
+  | "forbidden_origin"
+  | "conflict"
+  | "rate_limited"
+  | "server_error"
+  | "network_error"
+  | "invalid_response"
+  | "unsupported_mode"
+  | "empty_string"
+  | "disallowed_code_point"
+  | "invalid_string"
+  | "too_long"
+  | "kdf_params_out_of_window"
+  | "kdf_failed"
+  | "worker_error"
+  | "invalid_config"
+  | "internal_error";
+
+/** The input a normalization error refers to. */
+export type UnsaidErrorField = "username" | "password";
+
+/** Optional details of an {@link UnsaidClientError}. */
+export interface UnsaidClientErrorDetails {
+  /** The input that failed normalization. */
+  readonly field?: UnsaidErrorField;
+  /** The HTTP status, for errors the server answered. */
+  readonly status?: number;
+  /** Seconds to wait, from `Retry-After`, for `rate_limited`. */
+  readonly retryAfter?: number;
+}
+
+/** The error every `@unsaid/client` function rejects with. `message` equals `code`. */
+export class UnsaidClientError extends Error {
+  /** The stable code. */
+  readonly code: UnsaidErrorCode;
+  /** The input that failed normalization, if any. */
+  readonly field: UnsaidErrorField | undefined;
+  /** The HTTP status, for errors the server answered. */
+  readonly status: number | undefined;
+  /** Seconds to wait before retrying, for `rate_limited` when the server sent `Retry-After`. */
+  readonly retryAfter: number | undefined;
+
+  /** Builds an error with `code` as its message. */
+  constructor(code: UnsaidErrorCode, details: UnsaidClientErrorDetails = {}) {
+    super(code);
+    this.name = "UnsaidClientError";
+    this.code = code;
+    this.field = details.field;
+    this.status = details.status;
+    this.retryAfter = details.retryAfter;
+  }
+}
+
+/** Whether `value` is an {@link UnsaidClientError}. */
+export function isUnsaidClientError(value: unknown): value is UnsaidClientError {
+  return value instanceof UnsaidClientError;
+}
+
+const CODES: ReadonlySet<string> = new Set<UnsaidErrorCode>([
+  "invalid_request",
+  "invalid_credentials",
+  "forbidden_origin",
+  "conflict",
+  "rate_limited",
+  "server_error",
+  "network_error",
+  "invalid_response",
+  "unsupported_mode",
+  "empty_string",
+  "disallowed_code_point",
+  "invalid_string",
+  "too_long",
+  "kdf_params_out_of_window",
+  "kdf_failed",
+  "worker_error",
+  "invalid_config",
+  "internal_error",
+]);
+
+/** Narrows a code that crossed the worker boundary; anything unknown is `internal_error`. */
+export function toErrorCode(code: string): UnsaidErrorCode {
+  return CODES.has(code) ? (code as UnsaidErrorCode) : "internal_error";
+}

@@ -1,0 +1,175 @@
+/**
+ * Test harness: a mocked `fetch` backed by a real verifier (the nodejs build of `unsaid-wasm`,
+ * `ServerContext`), and a fake Web Worker that serves the engine over a real `MessageChannel`
+ * (so every message is structured-cloned, as with a real worker).
+ */
+
+import * as wasm from "unsaid-wasm-node";
+import { createEngine, type Engine } from "../src/engine";
+import { serveEngine, type WorkerLike } from "../src/rpc";
+import { toBase64Url } from "../src/wire";
+
+export const REALM = "example.com";
+export const ORIGIN = "https://example.com";
+
+/** One request the mocked `fetch` received. */
+export interface Call {
+  readonly path: string;
+  readonly body: string;
+  readonly init: RequestInit;
+}
+
+/** A handler that may replace the mock server's answer for one path. */
+export type Override = (body: string) => Response | undefined;
+
+function json(status: number, body: unknown, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...headers } });
+}
+
+function rfc3339(unixSecs: number): string {
+  return new Date(unixSecs * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
+function random(n: number): string {
+  return toBase64Url(crypto.getRandomValues(new Uint8Array(n)));
+}
+
+/**
+ * An in-memory Unsaid server following the D-042 helper order. Registered records are made
+ * `active` directly (email verification is S13).
+ */
+export class MockServer {
+  readonly ctx = new wasm.ServerContext(REALM, ORIGIN, false, crypto.getRandomValues(new Uint8Array(32)));
+  readonly records = new Map<string, string>();
+  readonly challenges = new Map<string, { nonce: string; username: string; expiresAt: number }>();
+  readonly calls: Call[] = [];
+  readonly overrides = new Map<string, Override>();
+  now = Math.floor(Date.now() / 1000);
+
+  /** The `fetch` to hand to the client. */
+  readonly fetch = async (input: string, init: RequestInit): Promise<Response> => {
+    const path = input.replace(/^\/unsaid/, "");
+    const body = typeof init.body === "string" ? init.body : "";
+    this.calls.push({ path, body, init });
+    const override = this.overrides.get(path)?.(body);
+    if (override !== undefined) return override;
+    try {
+      return this.#handle(path, new TextEncoder().encode(body));
+    } catch (e) {
+      const status = (e as { status?: number }).status ?? 500;
+      const code = (e as { code?: string }).code ?? "internal_error";
+      return json(status, { error: status === 500 ? "internal_error" : code });
+    }
+  };
+
+  #handle(path: string, body: Uint8Array): Response {
+    switch (path) {
+      case "/register": {
+        const n = JSON.parse(this.ctx.decodeRegisterRequest(body)) as Record<string, unknown>;
+        const username = n["username"] as string;
+        if (!this.records.has(username)) {
+          const record = {
+            record_version: 1,
+            mode: "schnorr-v1",
+            username,
+            user_id: random(16),
+            salt: n["salt"],
+            kdf: n["kdf"],
+            public_key: n["public_key"],
+            email: n["email"],
+            status: "active",
+            record_rev: 0,
+            created_at: rfc3339(this.now),
+            updated_at: rfc3339(this.now),
+          };
+          this.records.set(username, wasm.decodeUserRecord(JSON.stringify(record)));
+        }
+        return json(202, { status: "check_email" });
+      }
+      case "/login/start": {
+        const username = wasm.decodeLoginStartRequest(body);
+        const fakeSalt = this.ctx.fakeSalt(username);
+        const stored = this.records.get(username);
+        const record = stored === undefined ? undefined : (JSON.parse(stored) as Record<string, unknown>);
+        const id = random(16);
+        const nonce = random(32);
+        const expiresAt = this.now + 60;
+        this.challenges.set(id, { nonce, username, expiresAt });
+        return json(200, {
+          challenge_id: id,
+          nonce,
+          salt: record?.["salt"] ?? fakeSalt,
+          kdf: record?.["kdf"] ?? JSON.parse(this.ctx.defaultKdf),
+          mode: "schnorr-v1",
+          expires_at: rfc3339(expiresAt),
+        });
+      }
+      case "/login/finish": {
+        const finish = wasm.decodeLoginFinishRequest(body);
+        const c = this.challenges.get(finish.challengeId);
+        this.challenges.delete(finish.challengeId);
+        if (c === undefined) return json(401, { error: "invalid_credentials" });
+        const stored = new wasm.StoredChallenge(finish.challengeId, c.nonce, c.username, "login", c.expiresAt);
+        this.ctx.checkLoginChallenge(finish, stored, this.now);
+        this.ctx.verifyLoginProof(finish, stored, this.records.get(finish.username));
+        return json(200, { status: "ok" });
+      }
+      default:
+        return json(404, { error: "not_found" });
+    }
+  }
+
+  /** Bodies of every request to `path`, parsed. */
+  bodies(path: string): Record<string, unknown>[] {
+    return this.calls.filter((c) => c.path === path).map((c) => JSON.parse(c.body) as Record<string, unknown>);
+  }
+}
+
+/** A fake worker: the engine (nodejs build) behind a real `MessageChannel`. */
+export class FakeWorker implements WorkerLike {
+  readonly engine: Engine;
+  /** Every request the main thread sent, after structured clone. */
+  readonly received: unknown[] = [];
+  readonly #main: MessagePort;
+  readonly #inner: MessagePort;
+  readonly #listeners = new Map<string, ((event: Event) => void)[]>();
+
+  constructor(engine: Engine = createEngine(wasm)) {
+    this.engine = engine;
+    const channel = new MessageChannel();
+    this.#main = channel.port1;
+    this.#inner = channel.port2;
+    this.#inner.addEventListener("message", (event) => this.received.push(event.data));
+    serveEngine(Promise.resolve(engine), this.#inner);
+    this.#inner.start();
+    this.#main.start();
+  }
+
+  postMessage(message: unknown): void {
+    this.#main.postMessage(message);
+  }
+
+  addEventListener(type: "message" | "error" | "messageerror", listener: (event: Event) => void): void {
+    if (type === "message") {
+      this.#main.addEventListener("message", listener);
+    }
+    const list = this.#listeners.get(type) ?? [];
+    list.push(listener);
+    this.#listeners.set(type, list);
+  }
+
+  /** Simulates a crash (`error` event). */
+  crash(): void {
+    for (const l of this.#listeners.get("error") ?? []) l(new Event("error"));
+  }
+
+  terminated = false;
+
+  terminate(): void {
+    this.terminated = true;
+    this.#main.close();
+    this.#inner.close();
+  }
+}
+
+export { wasm };
