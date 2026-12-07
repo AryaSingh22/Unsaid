@@ -73,7 +73,11 @@ pub(crate) fn prove_with_rng<R: RngCore + CryptoRng>(
     let commitment = Commitment::from_nonzero_nonce(&r);
     let c = challenge(t, &commitment);
     let mut cx = c * x;
-    let response = Response::from_scalar(*r + cx);
+    #[expect(
+        clippy::op_ref,
+        reason = "by reference on purpose: `*r + cx` would copy `r` out of its `Zeroizing` (R1 M1)"
+    )]
+    let response = Response::from_scalar(&*r + &cx);
     cx.zeroize();
     Proof {
         commitment,
@@ -85,6 +89,10 @@ pub(crate) fn prove_with_rng<R: RngCore + CryptoRng>(
 /// `r = Scalar::random(rng)`. `t` is the transcript after `action` (`build_rng` works on a copy
 /// of its state). `r = 0` would make `R` the identity and reveal `x = s/c`, so it is redrawn;
 /// branching on that public, probability-2⁻²⁵² event is allowed (as for `x = 0`, SPEC §6).
+///
+/// `Scalar::random` is inlined as what it is in curve25519-dalek 4 (64 bytes from the RNG, reduced
+/// wide), so the 64-byte buffer, which is as sensitive as `r`, can be zeroized (R1 M1). The
+/// output is byte-identical; the test vectors check it.
 fn hedged_nonce<R: RngCore + CryptoRng>(
     t: &Transcript,
     x: &Scalar,
@@ -95,7 +103,9 @@ fn hedged_nonce<R: RngCore + CryptoRng>(
         .rekey_with_witness_bytes(b"x", x.as_bytes())
         .finalize(rng);
     loop {
-        let r = Zeroizing::new(Scalar::random(&mut nonce_rng));
+        let mut wide = Zeroizing::new([0u8; 64]);
+        nonce_rng.fill_bytes(&mut *wide);
+        let r = Zeroizing::new(Scalar::from_bytes_mod_order_wide(&wide));
         if !bool::from(r.ct_eq(&Scalar::ZERO)) {
             return r;
         }

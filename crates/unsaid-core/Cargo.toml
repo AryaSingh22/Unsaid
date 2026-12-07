@@ -8,8 +8,9 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-# SPEC §4 primitives. Default features include `zeroize` (Scalar: Zeroize); `rand_core` adds
-# `Scalar::random` for the hedged nonce (SPEC §8.2).
+# SPEC §4 primitives. Default features include `zeroize` (Scalar: Zeroize) and the precomputed
+# basepoint table (`mul_base`). `rand_core` adds `Scalar::random`, which the hedged nonce
+# (SPEC §8.2) inlines so that its buffer is zeroized (R1 M1); tests use it directly.
 curve25519-dalek = { version = "4.1", features = ["rand_core"] }
 # Fiat–Shamir transcript, STROBE-128 (SPEC §4, §8.1; D-003). merlin 3 uses rand_core 0.6.
 merlin = "3.0"
