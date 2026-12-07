@@ -1,7 +1,7 @@
 //! Writes `test-vectors/v1.json` (SPEC §16, D-037).
 //!
 //! ```text
-//! cargo run -p unsaid-core --example gen_vectors --features deterministic-rng
+//! RUSTFLAGS="--cfg unsaid_test_vectors" cargo run -p unsaid-core --example gen_vectors --features deterministic-rng
 //! ```
 //!
 //! Every output is computed with the production code path. The only test-only parts are the fixed
@@ -168,11 +168,11 @@ fn build(input: &Input, earlier: &[PublicKey]) -> Result<Vector, Box<dyn std::er
     let pw = normalize_password(input.password)?;
     let username_norm = normalize_username(input.username)?;
     let salt = Salt::from_bytes(seq(input.salt));
-    let salt_in = kdf_salt_input(input.realm.as_bytes(), username_norm.as_bytes(), &salt)?;
+    let salt_in = kdf_salt_input(input.realm.as_bytes(), &username_norm, &salt)?;
     let (sk, pk) = derive_keypair(
         &pw,
         input.realm.as_bytes(),
-        username_norm.as_bytes(),
+        &username_norm,
         &salt,
         &input.kdf,
         &KdfWindow::DEFAULT,
@@ -200,7 +200,7 @@ fn build(input: &Input, earlier: &[PublicKey]) -> Result<Vector, Box<dyn std::er
     let ctx = ProofContext::new(
         purpose,
         input.realm.as_bytes(),
-        username_norm.as_bytes(),
+        &username_norm,
         input.mode,
         input.client_binding.as_bytes(),
         challenge_id,
@@ -230,7 +230,7 @@ fn build(input: &Input, earlier: &[PublicKey]) -> Result<Vector, Box<dyn std::er
         nonce,
         rng_seed: encode(&rng_seed),
         normalized_password: encode(pw.as_bytes()),
-        username_norm,
+        username_norm: username_norm.as_str().to_owned(),
         salt_in: encode(&salt_in),
         x: encode(&*expose_secret_key_bytes(&sk)),
         public_key: pk,

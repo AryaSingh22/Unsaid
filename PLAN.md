@@ -77,7 +77,7 @@ Next: <next card id>
 | S05 | Transcript + Schnorr prove/verify | 1 | ✅ |
 | S06 | Test vectors, property tests, fuzzing | 1 | ✅ |
 | R1 | Crypto core review | 1 | ✅ (findings in docs/reviews/R1.md) |
-| R1f | Crypto core review fixes (I1, I2 + trivial minors) | 1 | ⬜ |
+| R1f | Crypto core review fixes (I1, I2, M1, M2, M3, M7; M4/M5 → S07, M6 → S09) | 1 | ✅ (tag `review-R1` after merge) |
 | S07 | Server state machine + traits | 2 | ⬜ |
 | S08 | Rate limiting + lockout | 2 | ⬜ |
 | S09 | WASM bindings | 2 | ⬜ |
@@ -238,8 +238,9 @@ Next: <next card id>
 
 ### S07 — Server state machine + traits (`crates/unsaid-server`)
 - **Spec:** §8.3, §8.4, §10.1–10.3, §10.7
-- **Read:** unsaid-core public API (lib.rs + docs), SPEC sections
+- **Read:** unsaid-core public API (lib.rs + docs), SPEC sections, docs/reviews/R1.md (*Hand-offs to S07*, M4, M5)
 - **Do:**
+  - R1 carry-over, first: M4 (`KdfWindow::check` requires `m_kib ≥ 8·p`; `with_ceiling` rejects `p > 2²⁴ − 1`) and M5 (`normalize` and `fixed` fuzz targets). Then follow R1's *Hand-offs to S07*. Usernames enter the core only as `NormalizedUsername` (D-039).
   - Traits: `UserStore`, `ChallengeStore` (atomic `consume`), `Clock`, `RateLimiter` (stub until S08).
   - In-memory implementations.
   - `register()`, `login_start()`, `login_finish()` with uniform errors, fake salt + dummy key for unknown users.
@@ -256,6 +257,7 @@ Next: <next card id>
 - **Spec:** §15.3, D-entries on single WASM build
 - **Read:** core + server public APIs
 - **Do:** wasm-bindgen exports for client functions (normalize, derive, prove) and server functions (verify helpers); build for `web` and `nodejs` targets; `getrandom` js feature.
+  - R1 carry-over M6: add `cargo check -p unsaid-core --target wasm32-unknown-unknown --locked` to the CI rust job; pin `cargo-fuzz` (`--version`) and a dated nightly in the fuzz job.
 - **Done when:** `wasm-pack test --node` passes; a Node script verifies a proof created by the web build (same bytes as test vectors).
 
 ### S10 — `@unsaid/client`

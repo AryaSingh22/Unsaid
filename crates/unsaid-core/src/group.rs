@@ -7,7 +7,6 @@
 
 use core::fmt;
 
-use curve25519_dalek::constants::RISTRETTO_BASEPOINT_POINT;
 use curve25519_dalek::ristretto::{CompressedRistretto, RistrettoPoint};
 use curve25519_dalek::scalar::Scalar;
 use curve25519_dalek::traits::IsIdentity;
@@ -121,7 +120,8 @@ impl Commitment {
     /// `R = r·G` for the prover's nonce. The caller guarantees `r ≠ 0`, so `R` is never the
     /// identity in the prime-order group (the same argument as [`SecretKey::public_key`]).
     pub(crate) fn from_nonzero_nonce(r: &Scalar) -> Self {
-        let point = RISTRETTO_BASEPOINT_POINT * r;
+        // Constant-time fixed-base multiply with the precomputed table (R1 M1).
+        let point = RistrettoPoint::mul_base(r);
         Self {
             point,
             bytes: point.compress().to_bytes(),
@@ -231,7 +231,8 @@ impl SecretKey {
 
     /// `X = x·G`. Never the identity: `x ≠ 0` in a prime-order group.
     pub fn public_key(&self) -> PublicKey {
-        let point = RISTRETTO_BASEPOINT_POINT * self.0;
+        // By reference, so `x` is not copied out (R1 M1); constant-time fixed-base multiply.
+        let point = RistrettoPoint::mul_base(&self.0);
         PublicKey {
             point,
             bytes: point.compress().to_bytes(),
@@ -256,6 +257,7 @@ impl fmt::Debug for SecretKey {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use curve25519_dalek::constants::RISTRETTO_BASEPOINT_POINT;
 
     /// ℓ = 2^252 + 27742317777372353535851937790883648493, little-endian.
     const ELL: [u8; 32] = [

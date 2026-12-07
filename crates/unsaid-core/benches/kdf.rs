@@ -6,13 +6,16 @@
 use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use unsaid_core::{KdfWindow, Salt, derive_keypair, kdf_v1, normalize_password};
+use unsaid_core::{
+    KdfWindow, Salt, derive_keypair, kdf_v1, normalize_password, normalize_username,
+};
 
 fn bench_kdf_v1(c: &mut Criterion) {
     let pw = normalize_password("correct horse battery staple").unwrap();
     let salt = Salt::from_bytes([7; 16]);
     let kdf = kdf_v1();
     let window = KdfWindow::DEFAULT;
+    let user = normalize_username("alice").unwrap();
 
     let mut group = c.benchmark_group("kdf");
     // One derivation takes tens of milliseconds; Criterion's minimum sample count keeps the run short.
@@ -22,7 +25,7 @@ fn bench_kdf_v1(c: &mut Criterion) {
             derive_keypair(
                 black_box(&pw),
                 black_box(b"example.com"),
-                black_box(b"alice"),
+                black_box(&user),
                 black_box(&salt),
                 black_box(&kdf),
                 &window,

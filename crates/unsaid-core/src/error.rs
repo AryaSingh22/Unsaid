@@ -41,7 +41,8 @@ pub enum Error {
     /// Not a strict RFC 3339 UTC timestamp of the form `YYYY-MM-DDTHH:MM:SSZ` (SPEC §8.5).
     #[error("invalid timestamp")]
     InvalidTimestamp,
-    /// A password or username is empty (SPEC §5).
+    /// A required string is empty: a password or username (SPEC §5), or a realm or client
+    /// binding given to [`crate::ProofContext::new`] or [`crate::kdf_salt_input`] (SPEC §8.1).
     #[error("empty string")]
     EmptyString,
     /// A password or username contains a code point its PRECIS string class disallows
@@ -52,8 +53,9 @@ pub enum Error {
     /// (for usernames, the bidi rule of RFC 8265 §3.3.3).
     #[error("string rejected by the PRECIS profile")]
     InvalidString,
-    /// A password or username is longer than allowed (SPEC §5: 256 UTF-8 bytes after
-    /// normalization).
+    /// An input is longer than allowed: a password or username over 256 UTF-8 bytes after
+    /// normalization, or over [`crate::MAX_INPUT_LEN`] bytes before it (SPEC §5); or a realm or
+    /// client binding whose length does not fit a `u32` frame length (SPEC §8.1).
     #[error("string too long")]
     TooLong,
     /// A Schnorr proof does not verify: `s·G ≠ R + c·X` for the given context and key

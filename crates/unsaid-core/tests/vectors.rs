@@ -2,7 +2,9 @@
 //!
 //! Without features, every public step is recomputed from the inputs (normalization, `salt_in`,
 //! Argon2id → `X`, `x·G == X`, `action`) and every proof must verify. With the test-only feature
-//! `deterministic-rng`, `x` and the proof `(R, s)` must also match byte for byte.
+//! `deterministic-rng` (which also needs `--cfg unsaid_test_vectors` in `RUSTFLAGS`, and in
+//! `RUSTDOCFLAGS` for the doctests, D-038), `x` and the proof `(R, s)` must also match byte for
+//! byte.
 
 mod common {
     pub mod vector_schema;
@@ -13,8 +15,8 @@ use curve25519_dalek::constants::RISTRETTO_BASEPOINT_POINT;
 use curve25519_dalek::scalar::Scalar;
 use unsaid_core::encoding::{decode, decode_array, encode};
 use unsaid_core::{
-    KdfWindow, Mode, NewRecord, Nonce, Proof, ProofContext, Purpose, derive_keypair,
-    kdf_salt_input, normalize_password, normalize_username, verify,
+    KdfWindow, Mode, NewRecord, Nonce, NormalizedUsername, Proof, ProofContext, Purpose,
+    derive_keypair, kdf_salt_input, normalize_password, normalize_username, verify,
 };
 
 const V1_JSON: &str = include_str!("../../../test-vectors/v1.json");
@@ -47,11 +49,12 @@ fn mode_of(v: &Vector) -> Mode {
     mode
 }
 
-fn ctx_of<'a>(v: &'a Vector) -> ProofContext<'a> {
+/// `username_norm` is `normalize_username(v.username)`, already checked against `v.username_norm`.
+fn ctx_of<'a>(v: &'a Vector, username_norm: &'a NormalizedUsername) -> ProofContext<'a> {
     ProofContext::new(
         purpose_of(v),
         v.realm.as_bytes(),
-        v.username_norm.as_bytes(),
+        username_norm,
         mode_of(v),
         v.client_binding.as_bytes(),
         v.challenge_id,
@@ -107,11 +110,14 @@ fn every_step_matches() {
             "{name}: pw_bytes"
         );
         let username_norm = normalize_username(&v.username).unwrap();
-        assert_eq!(username_norm, v.username_norm, "{name}: username_norm");
+        assert_eq!(
+            username_norm.as_str(),
+            v.username_norm,
+            "{name}: username_norm"
+        );
 
         // SPEC §6: salt_in, then Argon2id → (x, X).
-        let salt_in =
-            kdf_salt_input(v.realm.as_bytes(), username_norm.as_bytes(), &v.salt).unwrap();
+        let salt_in = kdf_salt_input(v.realm.as_bytes(), &username_norm, &v.salt).unwrap();
         assert_eq!(encode(&salt_in), v.salt_in, "{name}: salt_in");
         assert_eq!(
             KdfWindow::DEFAULT.check(&v.kdf),
@@ -121,7 +127,7 @@ fn every_step_matches() {
         let (sk, pk) = derive_keypair(
             &pw,
             v.realm.as_bytes(),
-            username_norm.as_bytes(),
+            &username_norm,
             &v.salt,
             &v.kdf,
             &KdfWindow::DEFAULT,
@@ -151,7 +157,7 @@ fn every_step_matches() {
         );
 
         // SPEC §8.3: the proof verifies, and only in its own context.
-        let ctx = ctx_of(v);
+        let ctx = ctx_of(v, &username_norm);
         let proof = Proof::new(v.commitment, v.response.clone());
         assert_eq!(verify(&ctx, &pk, &proof), Ok(()), "{name}: verify");
         let mut other_nonce = *v.nonce.as_bytes();
@@ -159,7 +165,7 @@ fn every_step_matches() {
         let wrong = ProofContext::new(
             purpose,
             v.realm.as_bytes(),
-            v.username_norm.as_bytes(),
+            &username_norm,
             mode_of(v),
             v.client_binding.as_bytes(),
             v.challenge_id,
