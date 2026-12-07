@@ -1,4 +1,5 @@
 //! Storage, clock and rate-limit traits (SPEC §10.4, §10.7) and the stored challenge.
+//! The in-memory rate limiter is in `limit.rs`.
 //!
 //! The traits are synchronous: the in-memory implementations need nothing more, and the
 //! production stores (MongoDB, S11) live behind the TypeScript server, which calls the verify
@@ -6,6 +7,7 @@
 
 use unsaid_core::{ChallengeId, Nonce, NormalizedUsername, Timestamp};
 
+use crate::limit::{IpEndpoint, IpKey};
 use crate::record::UserRecord;
 
 /// A store, the clock or the RNG failed. Data-free.
@@ -83,6 +85,16 @@ pub trait UserStore {
     /// # Errors
     /// [`BackendError`].
     fn insert_if_absent(&self, record: UserRecord) -> Result<InsertOutcome, BackendError>;
+
+    /// Locks the account after too many failures (SPEC §10.4): if a record for `username`
+    /// exists and is `active`, sets it to `locked`, increments `record_rev` (so an in-flight
+    /// compare-and-swap on the old record fails) and sets `updated_at` to `now`. Otherwise
+    /// changes nothing. One atomic keyed update with the same store work whether or not the
+    /// record exists, so unknown usernames cost the same (SPEC §10.2).
+    ///
+    /// # Errors
+    /// [`BackendError`].
+    fn lock(&self, username: &NormalizedUsername, now: Timestamp) -> Result<(), BackendError>;
 }
 
 /// Challenges (SPEC §10.7).
@@ -110,26 +122,47 @@ pub trait Clock {
     fn now(&self) -> Result<Timestamp, BackendError>;
 }
 
-/// Whether a proof verification may run (SPEC §10.4).
+/// Whether a rate-limited request may go ahead (SPEC §10.4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Admission {
-    /// Verify.
+    /// Go ahead.
     Proceed,
-    /// Do not verify; answer `429` with `Retry-After`.
+    /// Refuse; answer `429` with `Retry-After`.
     Limited {
         /// Seconds for `Retry-After`.
         retry_after_secs: u64,
     },
 }
 
-/// Per-account limits on proof verifications (SPEC §10.4). The interface is a stub that S08
-/// fills in and may extend (per-IP buckets, lockout).
+/// What [`RateLimiter::begin_attempt`] decided about one proof verification (SPEC §10.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Attempt {
+    /// Verify. The attempt is already counted as a failure; a success clears it
+    /// ([`RateLimiter::record_success`]).
+    Verify {
+        /// This attempt brings the consecutive failures to the lock threshold
+        /// ([`crate::LOCK_AFTER_FAILURES`]): if it is rejected, lock the record
+        /// ([`UserStore::lock`]).
+        lock_if_rejected: bool,
+    },
+    /// Backoff is active: do not verify, do not count; answer `429` with `Retry-After`.
+    Limited {
+        /// Seconds for `Retry-After`.
+        retry_after_secs: u64,
+    },
+}
+
+/// Rate limits and lockout (SPEC §10.4).
 ///
-/// Contract: [`RateLimiter::begin_attempt`] counts the attempt **before** verification in one
-/// atomic update that also returns the backoff state; [`RateLimiter::record_success`] resets the
-/// counter. Both are keyed by the normalized username, so unknown usernames are limited too.
+/// Per account, keyed by the normalized username so unknown usernames are limited exactly like
+/// known ones: [`RateLimiter::begin_attempt`] runs **before** verification as one atomic update
+/// that checks the backoff and, if none is active, counts the attempt; [`RateLimiter::
+/// record_success`] clears the counter. Per IP: [`RateLimiter::take_ip_token`], one token bucket
+/// per endpoint and [`IpKey`].
 pub trait RateLimiter {
-    /// Counts one proof attempt for `username` and says whether it may be verified.
+    /// For one proof verification of `username`, atomically: if backoff is active, returns
+    /// [`Attempt::Limited`] and changes nothing; otherwise counts the attempt as a failure,
+    /// stamps it with `now` and returns [`Attempt::Verify`].
     ///
     /// # Errors
     /// [`BackendError::RateLimiter`].
@@ -137,29 +170,34 @@ pub trait RateLimiter {
         &self,
         username: &NormalizedUsername,
         now: Timestamp,
-    ) -> Result<Admission, BackendError>;
+    ) -> Result<Attempt, BackendError>;
 
-    /// Resets the account counter after a successful verification.
+    /// Clears the account counter after a successful verification.
     ///
     /// # Errors
     /// [`BackendError::RateLimiter`].
     fn record_success(&self, username: &NormalizedUsername) -> Result<(), BackendError>;
-}
 
-/// The S07 stub: never limits. Replaced in S08.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct NoRateLimit;
-
-impl RateLimiter for NoRateLimit {
-    fn begin_attempt(
+    /// Called once by every `register`, on the free and the taken path alike, with the same
+    /// store work: clears the counter only when `created` (SPEC §10.4 M14), so nobody can
+    /// pre-lock a name before its owner signs up, and registering a taken name resets nothing.
+    ///
+    /// # Errors
+    /// [`BackendError::RateLimiter`].
+    fn record_registration(
         &self,
-        _username: &NormalizedUsername,
-        _now: Timestamp,
-    ) -> Result<Admission, BackendError> {
-        Ok(Admission::Proceed)
-    }
+        username: &NormalizedUsername,
+        created: bool,
+    ) -> Result<(), BackendError>;
 
-    fn record_success(&self, _username: &NormalizedUsername) -> Result<(), BackendError> {
-        Ok(())
-    }
+    /// Takes one token from the bucket of (`endpoint`, `ip`), refilled up to `now`.
+    ///
+    /// # Errors
+    /// [`BackendError::RateLimiter`].
+    fn take_ip_token(
+        &self,
+        endpoint: IpEndpoint,
+        ip: IpKey,
+        now: Timestamp,
+    ) -> Result<Admission, BackendError>;
 }
