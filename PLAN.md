@@ -83,7 +83,7 @@ Next: <next card id>
 | S09 | WASM bindings (+ R1 M6) | 2 | ✅ |
 | S10 | @unsaid/client | 2 | ✅ |
 | S11 | @unsaid/server (Express + Mongo + sessions) | 2 | ✅ |
-| S12 | Minimal demo + e2e + device benchmark | 2 | ⬜ |
+| S12 | Minimal demo + e2e + device benchmark | 2 | 🟨 (all done except the real Android row in docs/benchmarks.md, D-045 (6)) |
 | R2 | Integration + clarity review | 2 | ⬜ |
 | S13 | Enumeration-safe registration + email | 3 | ⬜ |
 | S14 | Password change | 3 | ⬜ |
