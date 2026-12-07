@@ -11,3 +11,19 @@ publish.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+unsaid-core = { path = "../unsaid-core" }
+unsaid-server = { path = "../unsaid-server" }
+# One WASM build for browser and Node (D-007). Exact pin: the JS glue that wasm-pack generates
+# must come from the same wasm-bindgen-cli version, so an upgrade is always deliberate (D-042).
+wasm-bindgen = "=0.2.129"
+# `Error` and `Reflect` for the thrown `UnsaidError` (D-042). Same release train as wasm-bindgen.
+js-sys = "0.3.106"
+# Strict JSON for KDF parameters, the change/upgrade `new` record and the decoder outputs.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Wipes the owned password and server-secret buffers that cross the JS boundary (rule 4).
+zeroize = "1.8"
+
+[dev-dependencies]
+# Runs tests/node.rs under Node (`wasm-pack test --node`). Test-only (D-042).
+wasm-bindgen-test = "0.3"

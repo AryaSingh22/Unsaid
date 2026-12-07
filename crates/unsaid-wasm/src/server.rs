@@ -1,0 +1,351 @@
+//! Server exports: stateless helpers for a transport that keeps its own storage (D-042).
+//!
+//! The TypeScript server (S11) keeps users, challenges and rate-limit counters in MongoDB, which
+//! is asynchronous, so it cannot drive [`unsaid_server::Server`] (synchronous traits, D-040 (4)).
+//! Instead it does the storage and calls these helpers for everything protocol-shaped: strict
+//! request and record decoding, the fake salt, the client-binding accept set, the challenge
+//! checks, and the equal-work proof verification. Each helper is a thin wrapper over the same
+//! `unsaid-server` function that `Server` itself uses, so the two cannot drift.
+//!
+//! `login/finish` in the order of D-040 (6):
+//! 1. [`decode_login_finish_request`]: `400` (body, username) or `401` (challenge id);
+//! 2. consume the challenge with `finish.challengeId` (atomic delete-on-read), `401` if absent;
+//! 3. [`ServerContext::check_login_challenge`]: expiry, username, purpose;
+//! 4. count the attempt (`begin_attempt`, D-041), `429` during backoff ([`backoff_secs`]);
+//! 5. load the record, then [`ServerContext::verify_login_proof`]: binding, strict `R`/`s`,
+//!    equal-work verification. On `401`, lock the record if the count reached
+//!    [`lock_after_failures`]; on success, clear the counter.
+//!
+//! Every thrown `UnsaidError` with a `status` maps to that status and the SPEC §8.5 body whose
+//! `error` is the code. One without a `status` is a configuration or programming error: answer
+//! `500`.
+
+use serde::Serialize;
+use unsaid_core::{
+    ChallengeId, KdfParams, NormalizedUsername, PublicKey, Salt, Timestamp, normalize_username,
+};
+use unsaid_server::{
+    AuthFault, Challenge, ChallengePurpose, InternalFault, LOCK_AFTER_FAILURES, LoginFinishRequest,
+    LoginStartRequest, NormalizedEmail, RegisterRequest, RequestFault, ServerConfig, ServerError,
+    ServerSecret, UserRecord, check_challenge, decode_login_proof, decode_request,
+    verify_login_proof,
+};
+use wasm_bindgen::prelude::wasm_bindgen;
+use zeroize::Zeroizing;
+
+use crate::client::{kdf_window, parse_kdf};
+use crate::error::WasmError;
+
+/// A unix time in whole seconds from JS (`Math.floor(Date.now() / 1000)`), strictly: finite,
+/// integral, within [`Timestamp`]'s range.
+fn timestamp(secs: f64) -> Result<Timestamp, WasmError> {
+    let max = Timestamp::MAX.unix_seconds() as f64;
+    if !secs.is_finite() || secs < 0.0 || secs.fract() != 0.0 || secs > max {
+        return Err(WasmError::invalid_argument(
+            "time is not a whole number of unix seconds in range",
+        ));
+    }
+    Ok(Timestamp::from_unix_seconds(secs as u64)?)
+}
+
+/// A username that must already be normalized (a stored value).
+fn stored_username(username: &str) -> Result<NormalizedUsername, WasmError> {
+    match normalize_username(username) {
+        Ok(u) if u.as_str() == username => Ok(u),
+        _ => Err(WasmError::invalid_argument(
+            "stored username is not in normalized form",
+        )),
+    }
+}
+
+/// `"login"`, `"change-password"` or `"upgrade"` (the transcript names, SPEC §8.1).
+fn parse_challenge_purpose(purpose: &str) -> Result<ChallengePurpose, WasmError> {
+    match purpose {
+        "login" => Ok(ChallengePurpose::Login),
+        "change-password" => Ok(ChallengePurpose::ChangePassword),
+        "upgrade" => Ok(ChallengePurpose::Upgrade),
+        _ => Err(WasmError::invalid_argument("unknown challenge purpose")),
+    }
+}
+
+/// A challenge as the transport stored it at `login/start` (SPEC §8.4).
+#[wasm_bindgen]
+pub struct StoredChallenge(Challenge);
+
+#[wasm_bindgen]
+impl StoredChallenge {
+    /// Rebuilds a stored challenge: `id` (base64url, 16 bytes), `nonce` (base64url, 32 bytes),
+    /// the normalized `username` it was issued for, its `purpose` (`"login"`,
+    /// `"change-password"`, `"upgrade"`) and `expires_at` in unix seconds.
+    ///
+    /// Throws `UnsaidError` (no `status`: the stored value is broken) if any field fails its
+    /// strict decoder or the username is not normalized.
+    #[wasm_bindgen(constructor)]
+    pub fn new(
+        id: &str,
+        nonce: &str,
+        username: &str,
+        purpose: &str,
+        expires_at: f64,
+    ) -> Result<StoredChallenge, WasmError> {
+        Ok(Self(Challenge {
+            id: ChallengeId::from_base64(id)?,
+            nonce: unsaid_core::Nonce::from_base64(nonce)?,
+            username: stored_username(username)?,
+            purpose: parse_challenge_purpose(purpose)?,
+            expires_at: timestamp(expires_at)?,
+        }))
+    }
+}
+
+/// A strictly decoded `login/finish` body (SPEC §8.4) with its normalized username and decoded
+/// challenge id. The proof fields stay inside; [`ServerContext::verify_login_proof`] decodes
+/// them.
+#[wasm_bindgen]
+pub struct LoginFinish {
+    req: LoginFinishRequest,
+    username: NormalizedUsername,
+    challenge_id: ChallengeId,
+}
+
+#[wasm_bindgen]
+impl LoginFinish {
+    /// The normalized username (the rate-limit and record key).
+    #[wasm_bindgen(getter)]
+    pub fn username(&self) -> String {
+        self.username.as_str().to_owned()
+    }
+
+    /// The canonical base64url challenge id to consume.
+    #[wasm_bindgen(getter, js_name = challengeId)]
+    pub fn challenge_id(&self) -> String {
+        self.challenge_id.to_base64()
+    }
+}
+
+/// Decodes a `login/finish` body (UTF-8 JSON bytes) in the order of `Server::login_finish`:
+/// strict body, then username normalization (both `400`), then the challenge id (`401`,
+/// SPEC §8.5 exception).
+#[wasm_bindgen(js_name = decodeLoginFinishRequest)]
+pub fn decode_login_finish_request(body: &[u8]) -> Result<LoginFinish, WasmError> {
+    let req: LoginFinishRequest = decode_request(body)?;
+    let username = normalize_username(&req.username)
+        .map_err(|e| ServerError::InvalidRequest(RequestFault::Username(e)))?;
+    let challenge_id = ChallengeId::from_base64(&req.challenge_id)
+        .map_err(|_| ServerError::from(AuthFault::MalformedChallengeId))?;
+    Ok(LoginFinish {
+        req,
+        username,
+        challenge_id,
+    })
+}
+
+/// Decodes a `login/start` body (UTF-8 JSON bytes) and returns the normalized username.
+/// Throws `400` for a malformed body or a username that fails normalization.
+#[wasm_bindgen(js_name = decodeLoginStartRequest)]
+pub fn decode_login_start_request(body: &[u8]) -> Result<String, WasmError> {
+    let req: LoginStartRequest = decode_request(body)?;
+    let username = normalize_username(&req.username)
+        .map_err(|e| ServerError::InvalidRequest(RequestFault::Username(e)))?;
+    Ok(username.as_str().to_owned())
+}
+
+/// Decodes a stored user record (JSON, SPEC §7) strictly and returns its canonical JSON. Use it
+/// on every record read from or written to the database. Throws `500` if it does not decode.
+#[wasm_bindgen(js_name = decodeUserRecord)]
+pub fn decode_user_record(json: &str) -> Result<String, WasmError> {
+    let record = parse_record(json)?;
+    serde_json::to_string(&record).map_err(|_| WasmError::invalid_record())
+}
+
+fn parse_record(json: &str) -> Result<UserRecord, WasmError> {
+    serde_json::from_str(json).map_err(|_| WasmError::invalid_record())
+}
+
+/// The per-account wait in seconds after `failures` consecutive failures (SPEC §10.4, D-041):
+/// `0` below 5, then 1, 2, 4 … capped at 900.
+#[wasm_bindgen(js_name = backoffSecs)]
+pub fn backoff_secs(failures: u32) -> f64 {
+    unsaid_server::backoff_secs(failures) as f64
+}
+
+/// The failure count at which a rejected attempt locks the record (SPEC §10.4, D-041).
+#[wasm_bindgen(js_name = lockAfterFailures)]
+pub fn lock_after_failures() -> u32 {
+    LOCK_AFTER_FAILURES
+}
+
+/// The validated `register` request, normalized, as the transport stores it.
+#[derive(Serialize)]
+struct RegisterOut<'a> {
+    username: &'a str,
+    email: &'a str,
+    salt: Salt,
+    kdf: KdfParams,
+    public_key: PublicKey,
+}
+
+/// The deployment's configuration and `server_secret`, built once at startup.
+#[wasm_bindgen]
+pub struct ServerContext {
+    config: ServerConfig,
+    secret: ServerSecret,
+}
+
+#[wasm_bindgen]
+impl ServerContext {
+    /// Builds the context.
+    ///
+    /// - `realm`: the deployment's permanent `REALM` (UTF-8, SPEC §8.1).
+    /// - `expected_origin`: e.g. `https://example.com` (SPEC §13.3).
+    /// - `require_origin_binding`: refuse `web-unbound` proofs (SPEC §13.3).
+    /// - `server_secret`: exactly 32 bytes (SPEC §7.2). The WASM copy is wiped here; the caller
+    ///   should wipe its own `Uint8Array`.
+    /// - `kdf_ceiling`, `default_kdf`: optional JSON KDF parameters (SPEC §6, §10.2).
+    ///
+    /// Throws `UnsaidError` with code `invalid_config`, `invalid_kdf_window` or
+    /// `invalid_argument`.
+    #[wasm_bindgen(constructor)]
+    pub fn new(
+        realm: &str,
+        expected_origin: &str,
+        require_origin_binding: bool,
+        server_secret: Vec<u8>,
+        kdf_ceiling: Option<String>,
+        default_kdf: Option<String>,
+    ) -> Result<ServerContext, WasmError> {
+        let server_secret = Zeroizing::new(server_secret);
+        let mut bytes = Zeroizing::new([0u8; ServerSecret::LEN]);
+        if server_secret.len() != ServerSecret::LEN {
+            return Err(WasmError::invalid_argument(
+                "server secret must be 32 bytes",
+            ));
+        }
+        bytes.copy_from_slice(&server_secret);
+        let secret = ServerSecret::from_bytes(*bytes);
+
+        let mut config = ServerConfig::new(realm.as_bytes(), expected_origin)?
+            .with_require_origin_binding(require_origin_binding)
+            .with_kdf_window(kdf_window(kdf_ceiling)?)?;
+        if let Some(json) = default_kdf {
+            config = config.with_default_kdf(parse_kdf(&json)?)?;
+        }
+        Ok(Self { config, secret })
+    }
+
+    /// The default KDF parameters (JSON): new records and the unknown-user template of
+    /// `login/start` (SPEC §10.2).
+    #[wasm_bindgen(getter, js_name = defaultKdf)]
+    pub fn default_kdf(&self) -> Result<String, WasmError> {
+        serde_json::to_string(self.config.default_kdf())
+            .map_err(|_| WasmError::from(ServerError::Internal(InternalFault::Invariant)))
+    }
+
+    /// The fake salt of `username` (base64url, SPEC §10.2). Compute it on **every**
+    /// `login/start`, known user or not (equal work), and answer with it for an unknown one.
+    /// Throws `400` if the username fails normalization.
+    #[wasm_bindgen(js_name = fakeSalt)]
+    pub fn fake_salt(&self, username: &str) -> Result<String, WasmError> {
+        let username = normalize_username(username)
+            .map_err(|e| ServerError::InvalidRequest(RequestFault::Username(e)))?;
+        Ok(self.secret.fake_salt(&username)?.to_base64())
+    }
+
+    /// The binding text the transcript would use for a request's `client_binding`, or
+    /// `undefined` if it is not in the accepted set (SPEC §13.3, D-021).
+    #[wasm_bindgen(js_name = acceptClientBinding)]
+    pub fn accept_client_binding(&self, given: Option<String>) -> Option<String> {
+        let accepted = self.config.accept_client_binding(given.as_deref())?;
+        String::from_utf8(accepted.to_vec()).ok()
+    }
+
+    /// Validates a `register` body (UTF-8 JSON bytes): strict shape, username and email
+    /// normalization, KDF window (SPEC §8.4, §10.3). Returns the normalized
+    /// `{"username","email","salt","kdf","public_key"}` JSON for the new
+    /// `pending_verification` record. Throws `400` for any invalid request.
+    #[wasm_bindgen(js_name = decodeRegisterRequest)]
+    pub fn decode_register_request(&self, body: &[u8]) -> Result<String, WasmError> {
+        let req: RegisterRequest = decode_request(body)?;
+        let username = normalize_username(&req.username)
+            .map_err(|e| ServerError::InvalidRequest(RequestFault::Username(e)))?;
+        let email = NormalizedEmail::parse(&req.email)
+            .ok_or(ServerError::InvalidRequest(RequestFault::Email))?;
+        self.config
+            .kdf_window()
+            .check(&req.kdf)
+            .map_err(|_| ServerError::InvalidRequest(RequestFault::KdfOutOfWindow))?;
+        let out = RegisterOut {
+            username: username.as_str(),
+            email: email.as_str(),
+            salt: req.salt,
+            kdf: req.kdf,
+            public_key: req.public_key,
+        };
+        serde_json::to_string(&out)
+            .map_err(|_| WasmError::from(ServerError::Internal(InternalFault::Invariant)))
+    }
+
+    /// Step 3 of `login/finish` (module docs): `challenge` must be the one consumed with
+    /// `finish.challengeId`; checks expiry against `now` (unix seconds), username and purpose
+    /// (SPEC §8.3). Run before counting the attempt. Throws the uniform `401`.
+    #[wasm_bindgen(js_name = checkLoginChallenge)]
+    pub fn check_login_challenge(
+        &self,
+        finish: &LoginFinish,
+        challenge: &StoredChallenge,
+        now: f64,
+    ) -> Result<(), WasmError> {
+        let now = timestamp(now)?;
+        if challenge.0.id != finish.challenge_id {
+            return Err(ServerError::from(AuthFault::UnknownChallenge).into());
+        }
+        check_challenge(&challenge.0, &finish.username, ChallengePurpose::Login, now)?;
+        Ok(())
+    }
+
+    /// Step 5 of `login/finish` (module docs): checks the client binding, decodes `R` and `s`
+    /// strictly, and verifies the proof against `record` (the stored record JSON, or
+    /// `undefined` for an unknown username) with equal work (SPEC §8.3, §10.2, D-040 (7)).
+    /// Returns the user id (base64url) on success.
+    ///
+    /// The challenge must have passed [`ServerContext::check_login_challenge`]; its id, username
+    /// and purpose are checked again here (expiry is not: the attempt is already counted).
+    ///
+    /// Throws the uniform `401` for every authentication failure, and `500` if `record` does not
+    /// decode or belongs to another username.
+    #[wasm_bindgen(js_name = verifyLoginProof)]
+    pub fn verify_login_proof(
+        &self,
+        finish: &LoginFinish,
+        challenge: &StoredChallenge,
+        record: Option<String>,
+    ) -> Result<String, WasmError> {
+        let challenge = &challenge.0;
+        if challenge.id != finish.challenge_id {
+            return Err(ServerError::from(AuthFault::UnknownChallenge).into());
+        }
+        if challenge.username != finish.username {
+            return Err(ServerError::from(AuthFault::UsernameMismatch).into());
+        }
+        if challenge.purpose != ChallengePurpose::Login {
+            return Err(ServerError::from(AuthFault::PurposeMismatch).into());
+        }
+        let record = record.as_deref().map(parse_record).transpose()?;
+        if record
+            .as_ref()
+            .is_some_and(|r| r.username != finish.username)
+        {
+            return Err(ServerError::Internal(InternalFault::Invariant).into());
+        }
+        let proof = decode_login_proof(&self.config, &finish.req)?;
+        let user_id = verify_login_proof(
+            &self.config,
+            &self.secret,
+            &finish.username,
+            challenge,
+            &proof,
+            record.as_ref(),
+        )?;
+        Ok(user_id.to_base64())
+    }
+}

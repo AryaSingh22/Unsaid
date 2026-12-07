@@ -31,6 +31,12 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: cargo test
         run: cargo test --workspace --locked
+      # R1 M6: the core and the bindings must keep building for the browser target. A dependency
+      # change once broke the wasm32 build of unsaid-core without any test noticing (D-036).
+      - name: cargo check (wasm32-unknown-unknown)
+        run: |
+          cargo check -p unsaid-core --target wasm32-unknown-unknown --locked
+          cargo check -p unsaid-wasm --target wasm32-unknown-unknown --locked
       # SPEC §16 vectors byte for byte (x, R, s) need the test-only feature (D-037) and its explicit
       # opt-in cfg (D-038). The cfg is set here and nowhere else in CI.
       - name: cargo clippy + test (deterministic-rng)
@@ -76,18 +82,23 @@ jobs:
   fuzz:
     name: Fuzz (nightly, 60 s per target)
     runs-on: ubuntu-latest
+    # R1 M6: a dated nightly and a pinned cargo-fuzz, so a fuzz failure is never a toolchain drift.
+    # Bump both deliberately, together (D-042).
+    env:
+      FUZZ_TOOLCHAIN: nightly-2026-10-11
+      CARGO_FUZZ_VERSION: 0.13.2
     steps:
       - uses: actions/checkout@v5
-      - name: Install nightly toolchain
-        run: rustup toolchain install nightly --profile minimal
+      - name: Install pinned nightly toolchain
+        run: rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal
       - name: Install cargo-fuzz
-        run: cargo +nightly install cargo-fuzz --locked
+        run: cargo +"$FUZZ_TOOLCHAIN" install cargo-fuzz --version "$CARGO_FUZZ_VERSION" --locked
       - name: Run each target for 60 s
         run: |
-          for target in $(cargo +nightly fuzz list); do
+          for target in $(cargo +"$FUZZ_TOOLCHAIN" fuzz list); do
             mkdir -p "fuzz/corpus/$target"
             cp fuzz/seeds/"$target"/* "fuzz/corpus/$target/"
-            cargo +nightly fuzz run "$target" -- -max_total_time=60
+            cargo +"$FUZZ_TOOLCHAIN" fuzz run "$target" -- -max_total_time=60
           done
       - name: Upload crash artifacts
         if: failure()
@@ -95,6 +106,39 @@ jobs:
         with:
           name: fuzz-artifacts
           path: fuzz/artifacts/
+
+  wasm:
+    name: WASM (wasm-pack test, web → nodejs cross-check)
+    runs-on: ubuntu-latest
+    env:
+      WASM_PACK_VERSION: 0.15.1
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install pinned toolchain
+        run: rustup toolchain install
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Install wasm-pack
+        run: cargo install wasm-pack --version "$WASM_PACK_VERSION" --locked
+      # S09 Done when (D-042): the bindings' tests run inside Node ...
+      - name: wasm-pack test (node)
+        run: wasm-pack test --node crates/unsaid-wasm --locked
+      # ... and proofs from the browser build verify in the Node build, with the vector bytes.
+      - name: Build web and nodejs targets
+        run: |
+          wasm-pack build crates/unsaid-wasm --target web --out-dir pkg/web -- --locked
+          wasm-pack build crates/unsaid-wasm --target nodejs --out-dir pkg/node -- --locked
+      - name: Cross-check (web build proves, nodejs build verifies)
+        run: node crates/unsaid-wasm/scripts/cross_check.mjs
+      - name: WASM size (SPEC §17 budget 300 KB gzipped)
+        run: |
+          size=$(gzip -9c crates/unsaid-wasm/pkg/web/unsaid_wasm_bg.wasm | wc -c)
+          echo "unsaid_wasm_bg.wasm gzipped: $size bytes"
+          if [ "$size" -gt 307200 ]; then
+            echo "::error::WASM bundle exceeds the SPEC §17 budget of 300 KB gzipped"
+            exit 1
+          fi
 
   node:
     name: TypeScript (test)
