@@ -114,19 +114,23 @@ describe("CI log-field check (tools/check-log-fields.mjs)", () => {
         "emit(c, 'ok', {\n  serverSecret,\n});",
         "log({ event: 'fine', user_ref });",
         "console.info(tok); // log-check: allow (fixture)",
+        "process.stdout.write(`${JSON.stringify({ token })}\\n`);",
       ].join("\n"),
     );
     writeFileSync(
       join(dir, "src", "bad.rs"),
-      'fn f() {\n    println!("{x}");\n    eprintln!("{:?}", s);\n    tracing::info!(pw_bytes = ?p);\n    println!("{}", user);\n}\n',
+      'fn f() {\n    println!("{x}");\n    eprintln!("{:?}", s);\n    tracing::info!(pw_bytes = ?p);\n    println!("{}", user);\n    writeln!(out, "{:?}", secret_key);\n    panic!("bad {r}");\n}\n',
     );
     expect(scan([dir]).map((f) => f.rule).sort()).toEqual([
       "bare x/r/s (argument)",
       "bare x/r/s (format arg)",
+      "bare x/r/s (format arg)", // panic!
       "password",
       "pw_bytes",
+      "secret key", // writeln!
       "server_secret",
       "token",
+      "token", // process.stdout.write
     ]);
   });
 });

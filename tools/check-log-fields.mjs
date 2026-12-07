@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // CI check for SPEC §10.6 / CLAUDE.md rule 3: fails on *obvious* logging of secrets.
 //
-// It finds logging calls in source files (TS/JS: `console.*(`, `log(`, `emit(`, `logger.*(`;
-// Rust: `println!` and friends, `dbg!`, `log::`/`tracing::` macros) and fails if the call's text
+// It finds logging calls in source files (TS/JS: `console.*(`, `process.stdout/stderr.write(`,
+// `log(`, `emit(`, `logger.*(`; Rust: `println!` and friends, `dbg!`, `write!`/`writeln!` (into a
+// logger or formatter), `panic!`, `log::`/`tracing::` macros) and fails if the call's text
 // names a forbidden value: password / pw_bytes, secret keys, `server_secret`, KDF output, any
 // token, OPAQUE `ServerSetup`, or (Rust) a bare `x`, `r`, `s` argument. It is a grep, not a
 // proof: the runtime tests in packages/server check the real log output too.
@@ -21,9 +22,10 @@ const SKIP_DIRS = new Set(["node_modules", "target", "pkg", "dist", ".git", "cov
 const JS_EXT = new Set([".ts", ".tsx", ".js", ".mjs", ".cjs", ".jsx"]);
 const RS_EXT = new Set([".rs"]);
 
-const JS_SINKS = /\b(?:console\.(?:log|info|warn|error|debug|trace)|logger\.\w+|log|emit)\s*\(/g;
+const JS_SINKS =
+  /\b(?:console\.(?:log|info|warn|error|debug|trace)|process\.(?:stdout|stderr)\.write|logger\.\w+|log|emit)\s*\(/g;
 const RS_SINKS =
-  /\b(?:(?:log|tracing)::\w+!|(?:println|print|eprintln|eprint|dbg|trace|debug|info|warn|error)!)\s*\(/g;
+  /\b(?:(?:log|tracing)::\w+!|(?:println|print|eprintln|eprint|dbg|write|writeln|panic|trace|debug|info|warn|error)!)\s*\(/g;
 
 const FORBIDDEN = [
   ["password", /pass(?:word|wd)/i],
