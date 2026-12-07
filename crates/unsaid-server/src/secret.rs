@@ -1,0 +1,156 @@
+//! `server_secret` and what is derived from it (SPEC §7.2, §10.2).
+
+use core::fmt;
+
+use curve25519_dalek::constants::RISTRETTO_BASEPOINT_POINT;
+use curve25519_dalek::ristretto::RistrettoPoint;
+use curve25519_dalek::traits::Identity;
+use hmac::{Hmac, KeyInit, Mac};
+use sha2::{Sha256, Sha512};
+use subtle::{ConditionallySelectable, ConstantTimeEq};
+use unsaid_core::{NormalizedUsername, Salt};
+use zeroize::Zeroizing;
+
+use crate::error::{InternalFault, ServerError};
+
+const FAKE_SALT_LABEL: &[u8] = b"unsaid/fake-salt/";
+const FAKE_KEY_LABEL: &[u8] = b"unsaid/fake-key/";
+
+/// The 32-byte `server_secret` (SPEC §7.2). Never stored in the user DB.
+///
+/// Zeroized on drop; no `Clone`, no serde, redacted `Debug`, no accessor (CLAUDE.md rules 3–4).
+pub struct ServerSecret(Zeroizing<[u8; 32]>);
+
+impl ServerSecret {
+    /// Length in bytes.
+    pub const LEN: usize = 32;
+
+    /// Takes ownership of the secret bytes (loaded from the environment, a secret file or a KMS).
+    /// The caller should wipe its own copy.
+    pub fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(Zeroizing::new(bytes))
+    }
+
+    /// `HMAC-SHA256(server_secret, "unsaid/fake-salt/" || username_norm)[0..16]` (SPEC §10.2):
+    /// the stable fake salt of an unknown username.
+    ///
+    /// # Errors
+    /// [`InternalFault::Invariant`] only if HMAC refuses the key, which it never does for a
+    /// 32-byte key.
+    pub fn fake_salt(&self, username: &NormalizedUsername) -> Result<Salt, ServerError> {
+        let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(self.0.as_slice())
+            .map_err(|_| ServerError::Internal(InternalFault::Invariant))?;
+        mac.update(FAKE_SALT_LABEL);
+        mac.update(username.as_bytes());
+        let out: [u8; 32] = mac.finalize().into_bytes().into();
+        let (head, _) = out
+            .split_first_chunk::<16>()
+            .ok_or(ServerError::Internal(InternalFault::Invariant))?;
+        Ok(Salt::from_bytes(*head))
+    }
+
+    /// `X_dummy = RistrettoPoint::from_uniform_bytes(HMAC-SHA512(server_secret,
+    /// "unsaid/fake-key/" || username_norm))` (SPEC §10.2): the key an unknown username's proof
+    /// is verified against. Nobody, including holders of `server_secret`, knows its discrete log.
+    ///
+    /// The identity (probability 2⁻²⁵²) is replaced by the base point with a constant-time
+    /// select, so the result is always a valid key and no input takes a different path
+    /// (R1 hand-off). The unknown-user path always fails anyway (SPEC §10.2).
+    ///
+    /// # Errors
+    /// [`InternalFault::Invariant`] only if HMAC refuses the key (never, see above).
+    pub fn dummy_key(&self, username: &NormalizedUsername) -> Result<RistrettoPoint, ServerError> {
+        let mut mac = <Hmac<Sha512> as KeyInit>::new_from_slice(self.0.as_slice())
+            .map_err(|_| ServerError::Internal(InternalFault::Invariant))?;
+        mac.update(FAKE_KEY_LABEL);
+        mac.update(username.as_bytes());
+        let wide: [u8; 64] = mac.finalize().into_bytes().into();
+        Ok(non_identity(RistrettoPoint::from_uniform_bytes(&wide)))
+    }
+}
+
+/// `p`, or the base point if `p` is the identity; constant time.
+fn non_identity(p: RistrettoPoint) -> RistrettoPoint {
+    let is_identity = p.ct_eq(&RistrettoPoint::identity());
+    RistrettoPoint::conditional_select(&p, &RISTRETTO_BASEPOINT_POINT, is_identity)
+}
+
+impl fmt::Debug for ServerSecret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ServerSecret(<redacted>)")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use unsaid_core::normalize_username;
+
+    fn user(s: &str) -> NormalizedUsername {
+        normalize_username(s).unwrap()
+    }
+
+    #[test]
+    fn fake_salt_matches_spec_formula() {
+        let secret = ServerSecret::from_bytes([7; 32]);
+        let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(&[7; 32]).unwrap();
+        mac.update(b"unsaid/fake-salt/alice");
+        let full = mac.finalize().into_bytes();
+        assert_eq!(
+            secret
+                .fake_salt(&user("alice"))
+                .unwrap()
+                .as_bytes()
+                .as_slice(),
+            &full[..16]
+        );
+    }
+
+    #[test]
+    fn derivations_are_stable_and_separated() {
+        let a = ServerSecret::from_bytes([1; 32]);
+        let b = ServerSecret::from_bytes([2; 32]);
+        let (alice, bob) = (user("alice"), user("bob"));
+        assert_eq!(a.fake_salt(&alice).unwrap(), a.fake_salt(&alice).unwrap());
+        assert_eq!(
+            a.fake_salt(&user("ALICE")).unwrap(),
+            a.fake_salt(&alice).unwrap()
+        );
+        assert_ne!(a.fake_salt(&alice).unwrap(), a.fake_salt(&bob).unwrap());
+        assert_ne!(a.fake_salt(&alice).unwrap(), b.fake_salt(&alice).unwrap());
+        assert_eq!(a.dummy_key(&alice).unwrap(), a.dummy_key(&alice).unwrap());
+        assert_ne!(a.dummy_key(&alice).unwrap(), a.dummy_key(&bob).unwrap());
+        assert_ne!(a.dummy_key(&alice).unwrap(), b.dummy_key(&alice).unwrap());
+        assert_ne!(a.dummy_key(&alice).unwrap(), RistrettoPoint::identity());
+    }
+
+    #[test]
+    fn dummy_key_matches_spec_formula() {
+        let secret = ServerSecret::from_bytes([3; 32]);
+        let mut mac = <Hmac<Sha512> as KeyInit>::new_from_slice(&[3; 32]).unwrap();
+        mac.update(b"unsaid/fake-key/alice");
+        let wide: [u8; 64] = mac.finalize().into_bytes().into();
+        assert_eq!(
+            secret.dummy_key(&user("alice")).unwrap(),
+            RistrettoPoint::from_uniform_bytes(&wide)
+        );
+    }
+
+    #[test]
+    fn identity_is_replaced_by_the_base_point() {
+        assert_eq!(
+            non_identity(RistrettoPoint::identity()),
+            RISTRETTO_BASEPOINT_POINT
+        );
+        let p = RISTRETTO_BASEPOINT_POINT + RISTRETTO_BASEPOINT_POINT;
+        assert_eq!(non_identity(p), p);
+    }
+
+    #[test]
+    fn debug_is_redacted() {
+        assert_eq!(
+            format!("{:?}", ServerSecret::from_bytes([0xAB; 32])),
+            "ServerSecret(<redacted>)"
+        );
+    }
+}

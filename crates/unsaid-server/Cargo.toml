@@ -8,3 +8,23 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+unsaid-core = { path = "../unsaid-core" }
+# SPEC §4 primitives, already pinned by unsaid-core. dalek: `from_uniform_bytes` for X_dummy and
+# `ConditionallySelectable` for the key choice (SPEC §10.2).
+curve25519-dalek = "4.1"
+subtle = "2.6"
+zeroize = "1.8"
+# `OsRng` for challenge ids, nonces and user ids (SPEC §4 "Randomness", §8.4). Same major as core.
+rand_core = { version = "0.6", features = ["getrandom"] }
+# HMAC-SHA256 (fake salt) and HMAC-SHA512 (dummy key), named by SPEC §10.2 (D-040). Same
+# `digest` 0.11 line that argon2 0.6 already pulls in through blake2.
+hmac = "0.13"
+# `zeroize` wipes the hash states on drop, so the HMAC inner/outer states keyed with
+# `server_secret` do not stay in memory (CLAUDE.md rule 4).
+sha2 = { version = "0.11", default-features = false, features = ["zeroize"] }
+# Strict JSON for §8.4 messages and §7 records (D-032, D-040).
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[dev-dependencies]

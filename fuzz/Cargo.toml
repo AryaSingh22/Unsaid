@@ -1,4 +1,4 @@
-# cargo-fuzz targets for the unsaid-core decoders (SPEC §16, card S06, D-037).
+# cargo-fuzz targets for the unsaid-core and unsaid-server decoders (SPEC §16, card S06, D-037).
 # Own workspace (not a member of the root one), built only by `cargo +nightly fuzz`.
 #
 #   cargo +nightly fuzz run <target> -- -max_total_time=60
@@ -14,6 +14,11 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 unsaid-core = { path = "../crates/unsaid-core" }
+# S07: the stored record and the §8.4 messages (record, message targets).
+unsaid-server = { path = "../crates/unsaid-server" }
+# Oracle for the normalize target (R1 M5): the same exact pins as unsaid-core (D-034).
+precis-core = "=0.2.0"
+precis-profiles = "=0.2.0"
 # Already in unsaid-core's tree; used here only as oracles (canonical scalar check, JSON records).
 curve25519-dalek = "4.1"
 serde = { version = "1", features = ["derive"] }
@@ -49,6 +54,27 @@ bench = false
 [[bin]]
 name = "record"
 path = "fuzz_targets/record.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "normalize"
+path = "fuzz_targets/normalize.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fixed"
+path = "fuzz_targets/fixed.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "message"
+path = "fuzz_targets/message.rs"
 test = false
 doc = false
 bench = false

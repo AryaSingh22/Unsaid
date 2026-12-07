@@ -1,0 +1,173 @@
+//! Shared helpers for the unsaid-server integration tests: an in-memory server on a manual
+//! clock, and a client that derives real keys (Argon2id, kdf_v1) and proves like the SDK will.
+#![allow(dead_code)] // Each test binary uses a different subset.
+
+use std::sync::LazyLock;
+
+use unsaid_core::{
+    KdfParams, KdfWindow, NormalizedUsername, ProofContext, PublicKey, Purpose, Salt, SecretKey,
+    Timestamp, WEB_UNBOUND, derive_keypair, kdf_v1, normalize_password, normalize_username, prove,
+};
+use unsaid_server::{
+    InMemoryChallengeStore, InMemoryUserStore, LoginFinishRequest, LoginStartRequest,
+    LoginStartResponse, ManualClock, NoRateLimit, RateLimiter, RegisterRequest, Server,
+    ServerConfig, ServerSecret, Status,
+};
+
+pub const REALM: &[u8] = b"example.com";
+pub const ORIGIN: &str = "https://example.com";
+pub const T0: u64 = 1_800_000_000;
+
+pub type TestServer<L = NoRateLimit> =
+    Server<InMemoryUserStore, InMemoryChallengeStore, ManualClock, L>;
+
+pub fn config() -> ServerConfig {
+    ServerConfig::new(REALM, ORIGIN).unwrap()
+}
+
+pub fn server() -> TestServer {
+    server_with(config(), NoRateLimit)
+}
+
+pub fn server_with<L: RateLimiter>(config: ServerConfig, limiter: L) -> TestServer<L> {
+    Server::new(
+        config,
+        ServerSecret::from_bytes([0x42; 32]),
+        InMemoryUserStore::new(),
+        InMemoryChallengeStore::new(),
+        ManualClock::new(Timestamp::from_unix_seconds(T0).unwrap()),
+        limiter,
+    )
+}
+
+/// A user's client-side state: the key derived from the password with the record's salt.
+pub struct Client {
+    pub typed_username: &'static str,
+    pub username: NormalizedUsername,
+    pub email: &'static str,
+    pub salt: Salt,
+    pub kdf: KdfParams,
+    pub sk: SecretKey,
+    pub pk: PublicKey,
+}
+
+fn client(typed: &'static str, email: &'static str, password: &str, salt: u8) -> Client {
+    let username = normalize_username(typed).unwrap();
+    let salt = Salt::from_bytes([salt; 16]);
+    let kdf = kdf_v1();
+    let pw = normalize_password(password).unwrap();
+    let (sk, pk) = derive_keypair(&pw, REALM, &username, &salt, &kdf, &KdfWindow::DEFAULT).unwrap();
+    Client {
+        typed_username: typed,
+        username,
+        email,
+        salt,
+        kdf,
+        sk,
+        pk,
+    }
+}
+
+/// Alice; the typed username differs from the normalized one on purpose.
+pub static ALICE: LazyLock<Client> = LazyLock::new(|| {
+    client(
+        "Alice",
+        "alice@example.com",
+        "correct horse battery staple",
+        1,
+    )
+});
+pub static BOB: LazyLock<Client> =
+    LazyLock::new(|| client("bob", "bob@example.com", "hunter2 but longer", 2));
+/// Alice's username with a wrong password.
+pub static ALICE_WRONG_PASSWORD: LazyLock<Client> = LazyLock::new(|| {
+    client(
+        "Alice",
+        "alice@example.com",
+        "correct horse battery stapler",
+        1,
+    )
+});
+
+impl Client {
+    pub fn register_request(&self) -> RegisterRequest {
+        RegisterRequest {
+            username: self.typed_username.to_owned(),
+            email: self.email.to_owned(),
+            salt: self.salt,
+            kdf: self.kdf,
+            public_key: self.pk,
+        }
+    }
+
+    pub fn start_request(&self) -> LoginStartRequest {
+        LoginStartRequest {
+            username: self.typed_username.to_owned(),
+        }
+    }
+
+    /// A login proof for `start` with `binding` (`None` = absent = web-unbound).
+    pub fn finish_request(
+        &self,
+        start: &LoginStartResponse,
+        binding: Option<&str>,
+    ) -> LoginFinishRequest {
+        let transcript_binding = binding.map_or(WEB_UNBOUND, str::as_bytes);
+        let ctx = ProofContext::new(
+            Purpose::Login,
+            REALM,
+            &self.username,
+            start.mode.proof_mode(),
+            transcript_binding,
+            start.challenge_id,
+            start.nonce,
+        )
+        .unwrap();
+        let proof = prove(&ctx, &self.sk, &self.pk);
+        LoginFinishRequest {
+            challenge_id: start.challenge_id.to_base64(),
+            username: self.typed_username.to_owned(),
+            commitment: proof.commitment().to_base64(),
+            response: proof.response().to_base64(),
+            client_binding: binding.map(str::to_owned),
+        }
+    }
+}
+
+/// Registers `client` and activates the record (email verification arrives in S13).
+pub fn register_active<L: RateLimiter>(server: &TestServer<L>, client: &Client) {
+    let reg = server.register(&client.register_request()).unwrap();
+    assert!(reg.created.is_some(), "username was free");
+    assert!(
+        server
+            .users()
+            .set_status(&client.username, Status::Active)
+            .unwrap()
+    );
+}
+
+/// A proof for an unknown username, made with a random key (an attacker guessing a password
+/// would derive some key from the fake salt; any key is equivalent).
+pub fn unknown_finish_request(typed: &str, start: &LoginStartResponse) -> LoginFinishRequest {
+    let username = normalize_username(typed).unwrap();
+    let sk = SecretKey::from_scalar(curve25519_dalek::Scalar::from(0xC0FFEE_u64)).unwrap();
+    let pk = sk.public_key();
+    let ctx = ProofContext::new(
+        Purpose::Login,
+        REALM,
+        &username,
+        start.mode.proof_mode(),
+        WEB_UNBOUND,
+        start.challenge_id,
+        start.nonce,
+    )
+    .unwrap();
+    let proof = prove(&ctx, &sk, &pk);
+    LoginFinishRequest {
+        challenge_id: start.challenge_id.to_base64(),
+        username: typed.to_owned(),
+        commitment: proof.commitment().to_base64(),
+        response: proof.response().to_base64(),
+        client_binding: None,
+    }
+}

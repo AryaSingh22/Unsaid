@@ -171,9 +171,13 @@ impl KdfWindow {
         ceiling: Self::DEFAULT_CEILING,
     };
 
-    /// A window with a configured ceiling. Fails if any ceiling cost is below the floor.
+    /// Argon2's largest parallelism, `2²⁴ − 1` lanes (RFC 9106 §3.1).
+    pub const MAX_P: u32 = (1 << 24) - 1;
+
+    /// A window with a configured ceiling. Fails if any ceiling cost is below the floor, or if
+    /// the ceiling's `p` is above Argon2's maximum ([`Self::MAX_P`]) (R1 M4).
     pub const fn with_ceiling(ceiling: KdfParams) -> Result<Self, Error> {
-        if !ceiling.all_at_least(&Self::FLOOR) {
+        if !ceiling.all_at_least(&Self::FLOOR) || ceiling.p > Self::MAX_P {
             return Err(Error::InvalidKdfWindow);
         }
         Ok(Self { ceiling })
@@ -184,13 +188,17 @@ impl KdfWindow {
         &self.ceiling
     }
 
-    /// Accepts `params` iff `alg` is Argon2id and every cost lies within `[FLOOR, ceiling]`.
+    /// Accepts `params` iff `alg` is Argon2id, every cost lies within `[FLOOR, ceiling]`, and
+    /// Argon2 can run them: `m_kib ≥ 8·p` (RFC 9106 §3.1; R1 M4). Without the last rule a
+    /// configured ceiling with a large `p` would admit records that fail every later login.
     pub const fn check(&self, params: &KdfParams) -> Result<(), Error> {
         // `alg` has one variant today; the match keeps this check honest when one is added.
         match params.alg {
             KdfAlgorithm::Argon2id => {}
         }
-        if params.all_at_least(&Self::FLOOR) && self.ceiling.all_at_least(params) {
+        // In u64, so `8·p` cannot overflow.
+        let runnable = params.m_kib as u64 >= 8 * params.p as u64;
+        if runnable && params.all_at_least(&Self::FLOOR) && self.ceiling.all_at_least(params) {
             Ok(())
         } else {
             Err(Error::KdfParamsOutOfWindow)
@@ -258,6 +266,44 @@ mod tests {
         ] {
             assert_eq!(KdfWindow::with_ceiling(bad), Err(Error::InvalidKdfWindow));
         }
+    }
+
+    // R1 M4: Argon2 needs m_kib ≥ 8·p, and p ≤ 2²⁴ − 1.
+    #[test]
+    fn window_rejects_parameters_argon2_cannot_run() {
+        let max_p = KdfWindow::MAX_P;
+        assert_eq!(max_p, 16_777_215);
+        let wide = KdfWindow::with_ceiling(params(u32::MAX, 10, max_p)).unwrap();
+        // 8 · 2432 = 19456: the edge.
+        assert_eq!(wide.check(&params(19_456, 2, 2_432)), Ok(()));
+        assert_eq!(
+            wide.check(&params(19_456, 2, 2_433)),
+            Err(Error::KdfParamsOutOfWindow)
+        );
+        assert_eq!(
+            wide.check(&params(19_456, 2, 4_096)),
+            Err(Error::KdfParamsOutOfWindow)
+        );
+        let m = 8 * max_p;
+        assert_eq!(wide.check(&params(m, 2, max_p)), Ok(()));
+        assert_eq!(
+            wide.check(&params(m - 1, 2, max_p)),
+            Err(Error::KdfParamsOutOfWindow)
+        );
+        assert_eq!(
+            wide.check(&params(u32::MAX, 2, max_p)),
+            Ok(()),
+            "u32::MAX ≥ 8·(2²⁴ − 1), computed without overflow"
+        );
+        // The ceiling's p is capped at Argon2's maximum.
+        assert_eq!(
+            KdfWindow::with_ceiling(params(u32::MAX, 10, max_p + 1)),
+            Err(Error::InvalidKdfWindow)
+        );
+        assert_eq!(
+            KdfWindow::with_ceiling(params(u32::MAX, 10, u32::MAX)),
+            Err(Error::InvalidKdfWindow)
+        );
     }
 
     #[test]

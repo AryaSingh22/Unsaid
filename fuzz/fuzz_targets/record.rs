@@ -1,51 +1,41 @@
-//! Record decoding (SPEC §7, §16): the `{salt, kdf, public_key}` object that a stored record and a
-//! change/upgrade `new` payload share, decoded with the strict core types.
+//! Record decoding (SPEC §7, §16): the stored `schnorr-v1` `UserRecord` of `unsaid-server` (S07,
+//! D-037 (a)), plus the `KdfParams` and `Timestamp` field decoders on their own.
 //!
-//! The stored-record type itself (with its id, username, timestamps and version) arrives with the
-//! server in S07, which must extend this target (D-037). Decoding must never panic; anything
-//! accepted must re-encode to an object that decodes to the same value, and the KDF window and the
-//! `NEW_RECORD` encoder must accept any decoded value without panicking.
+//! Decoding must never panic; anything accepted must re-encode to JSON that decodes to the same
+//! value, and the KDF window and the `NEW_RECORD` encoder must accept any decoded value without
+//! panicking.
 //!
 //! Text oracle (R1 I2): anything accepted must be the *canonical* JSON of its value, i.e.
 //! `to_value(decoded)` equals the input parsed as a plain `serde_json::Value`. A decoder that
-//! accepts a second shape for one value (such as `"alg":{"argon2id":null}`) fails it. (Whitespace,
-//! key order and string escapes are JSON syntax, not value encodings, and `Value` ignores them.)
+//! accepts a second shape for one value (`"alg":{"argon2id":null}`, a JSON array of the record's
+//! fields, `"status":{"active":null}`, a username or email not in normalized form) fails it.
+//! (Whitespace, key order and string escapes are JSON syntax, not value encodings, and `Value`
+//! ignores them.)
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use unsaid_core::{KdfParams, KdfWindow, NewRecord, PublicKey, Salt, Timestamp};
-
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Record {
-    salt: Salt,
-    kdf: KdfParams,
-    public_key: PublicKey,
-}
+use unsaid_core::{KdfParams, KdfWindow, NewRecord, Timestamp};
+use unsaid_server::UserRecord;
 
 fuzz_target!(|data: &[u8]| {
     let Ok(text) = core::str::from_utf8(data) else {
         return;
     };
     let as_value = serde_json::from_str::<Value>(text).ok();
-    if let Ok(record) = serde_json::from_str::<Record>(text) {
-        // The stand-in `Record` uses serde's derived `Deserialize`, which also accepts a JSON array
-        // of the fields. That is this harness's shortcut, not a core decoder, so the text oracle
-        // checks object inputs only. S07's real record type must be map-only and drop this `if`.
-        if let Some(input @ Value::Object(_)) = &as_value {
-            assert_eq!(
-                &serde_json::to_value(&record).expect("to value"),
-                input,
-                "a record was accepted in a non-canonical shape"
-            );
-        }
+    if let Ok(record) = serde_json::from_str::<UserRecord>(text) {
+        // The real record type is map-only (no array shortcut), so the oracle is unconditional.
+        assert_eq!(
+            Some(serde_json::to_value(&record).expect("to value")),
+            as_value,
+            "a record was accepted in a non-canonical shape"
+        );
         let json = serde_json::to_string(&record).expect("serializes");
         assert_eq!(
-            serde_json::from_str::<Record>(&json).expect("re-decodes"),
+            serde_json::from_str::<UserRecord>(&json).expect("re-decodes"),
             record
         );
+        assert_eq!(record.record_version, UserRecord::VERSION);
         let _ = KdfWindow::DEFAULT.check(&record.kdf);
         let bytes = NewRecord {
             salt: record.salt,
