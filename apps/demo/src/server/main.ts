@@ -11,11 +11,15 @@
  *
  * Environment (all optional):
  * - `PORT` (default 5173), `HOST` (default `localhost`; `0.0.0.0` to reach `/bench` from a phone).
+ *   In development `0.0.0.0` also exposes Vite's dev server, which may serve any file under the
+ *   repository root (`server.fs.allow`), to the whole LAN: use it only on a network you trust.
  * - `UNSAID_ORIGIN`: the origin browsers use (default `http://localhost:<PORT>`).
  * - `MONGO_URL`: a MongoDB to use. Without it an in-memory MongoDB starts (data is lost on exit).
  * - `UNSAID_SERVER_SECRET`: base64url of 32 bytes. Required with `MONGO_URL`; otherwise a fresh
  *   random secret per run.
- * - `UNSAID_DEMO_AUTO_ACTIVATE=0`: keep new records `pending_verification` (see D-045).
+ * - `UNSAID_DEMO_AUTO_ACTIVATE`: `1` activates new records at once, `0` keeps them
+ *   `pending_verification` (D-045). Default: on only for the throwaway in-memory database in
+ *   development; with `MONGO_URL` or `NODE_ENV=production` it must be set to `1` explicitly (R2 M3).
  */
 
 import { randomBytes } from "node:crypto";
@@ -74,7 +78,15 @@ const mongo = await connectMongo();
 const stores = mongoStores(mongo.client.db(env["MONGO_DB"] ?? "unsaid_demo"));
 await stores.ready;
 
-const activate = env["UNSAID_DEMO_AUTO_ACTIVATE"] !== "0";
+/** Auto-activation (D-045): on by default only where the data is thrown away anyway (R2 M3). */
+function autoActivateSetting(): boolean {
+  const v = env["UNSAID_DEMO_AUTO_ACTIVATE"];
+  if (v === undefined) return env["MONGO_URL"] === undefined && !production;
+  if (v !== "0" && v !== "1") throw new Error("UNSAID_DEMO_AUTO_ACTIVATE must be 0 or 1");
+  return v === "1";
+}
+
+const activate = autoActivateSetting();
 const users: UserStore = activate ? autoActivate(stores.users) : stores.users;
 if (activate) {
   process.stdout.write(
