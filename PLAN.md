@@ -92,7 +92,7 @@ Next: <next card id>
 | S16 | Record versioning + upgrade flow | 3 | ✅ (D-053) |
 | S17 | bcrypt lazy migration | 3 | ✅ (D-054) |
 | S18 | bcrypt instant wrapping | 3 | ✅ (D-055) |
-| R3 | Lifecycle security review | 3 | ⬜ |
+| R3 | Lifecycle security review | 3 | ✅ (findings in docs/reviews/R3.md; base `17c9ed9`, tags `review-R1`/`review-R2` were missing) |
 | S19 | unsaid-opaque crate | 4 | ⬜ |
 | S20 | OPAQUE through WASM + packages | 4 | ⬜ |
 | S21 | Mutual auth check + benchmarks | 4 | ⬜ |
