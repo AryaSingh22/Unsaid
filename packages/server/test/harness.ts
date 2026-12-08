@@ -28,6 +28,7 @@ export const PASSWORD = "correct horse battery staple";
 export const WRONG = "incorrect horse battery staple";
 export const T0 = 1_800_000_000_000;
 export const VERIFY_URL = `${ORIGIN}/verify`;
+export const RESET_URL = `${ORIGIN}/reset`;
 
 let client: MongoClient | undefined;
 let dbCounter = 0;
@@ -114,6 +115,7 @@ export async function harness(opts: Partial<UnsaidRouterOptions> = {}): Promise<
     stores,
     mail: {
       verifyUrl: VERIFY_URL,
+      resetUrl: RESET_URL,
       send: async (m) => {
         mails.push(m);
       },

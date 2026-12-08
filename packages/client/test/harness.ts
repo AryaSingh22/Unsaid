@@ -48,6 +48,10 @@ export class MockServer {
   >();
   /** The logged-in user, or `undefined`. */
   session: string | undefined;
+  /** Live reset tokens: SHA-256 (base64url) → username. */
+  readonly resets = new Map<string, string>();
+  /** The fragment of the last reset link "mailed" (`t=<token>&u=<username>`), if any. */
+  lastResetLink: string | undefined;
   readonly calls: Call[] = [];
   readonly overrides = new Map<string, Override>();
   now = Math.floor(Date.now() / 1000);
@@ -159,6 +163,37 @@ export class MockServer {
             JSON.stringify({ ...record, ...next, record_rev: (record["record_rev"] as number) + 1 }),
           ),
         );
+        return json(200, { status: "ok" });
+      }
+      case "/password/reset/request": {
+        const email = wasm.decodeResetRequest(body);
+        for (const stored of this.records.values()) {
+          const record = JSON.parse(stored) as Record<string, unknown>;
+          if (record["email"] !== email) continue;
+          const bytes = crypto.getRandomValues(new Uint8Array(32));
+          const token = toBase64Url(bytes);
+          // The token's SHA-256, through the same construction the server's decoders use.
+          const hash = wasm.decodeVerifyRequest(new TextEncoder().encode(JSON.stringify({ token })));
+          this.resets.set(hash, record["username"] as string);
+          this.lastResetLink = `t=${token}&u=${encodeURIComponent(record["username"] as string)}`;
+        }
+        return json(202, { status: "check_email" });
+      }
+      case "/password/reset/complete": {
+        const reset = this.ctx.decodeResetCompleteRequest(body);
+        const username = this.resets.get(reset.tokenHash);
+        this.resets.delete(reset.tokenHash);
+        const current = username === undefined ? undefined : this.records.get(username);
+        if (username === undefined || current === undefined) return json(401, { error: "invalid_credentials" });
+        const record = JSON.parse(current) as Record<string, unknown>;
+        const next = JSON.parse(reset.newRecord) as Record<string, unknown>;
+        this.records.set(
+          username,
+          wasm.decodeUserRecord(
+            JSON.stringify({ ...record, ...next, status: "active", record_rev: (record["record_rev"] as number) + 1 }),
+          ),
+        );
+        this.session = undefined;
         return json(200, { status: "ok" });
       }
       default:

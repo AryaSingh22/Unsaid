@@ -1,7 +1,8 @@
 //! Timing smoke test (S07 "Done when"; SPEC §10.2, §10.3): 1 000 runs each, medians within 10%.
 //!
 //! - `login/start` and `login/finish` for a real user (valid proof) vs an unknown user;
-//! - `register` with a free username and email vs a taken email, and vs a taken username (D-050).
+//! - `register` with a free username and email vs a taken email, and vs a taken username (D-050);
+//! - `password/reset/request` for an account's address vs an unknown address (SPEC §10.3, D-052).
 //!
 //! Both run with the real [`InMemoryRateLimiter`] (S08): a per-IP rate too large to trip, and the
 //! clock moved past the backoff cap every iteration. So the unknown user's counter keeps growing
@@ -19,8 +20,8 @@ use std::time::Instant;
 
 use common::*;
 use unsaid_server::{
-    BACKOFF_CAP_SECS, Clock, InMemoryRateLimiter, IpRateConfig, LoginStartRequest, RateLimiter,
-    Status,
+    BACKOFF_CAP_SECS, Clock, InMemoryRateLimiter, IpRateConfig, LoginStartRequest,
+    PasswordResetRequest, RESET_MAIL_WINDOW_SECS, RateLimiter, Status,
 };
 
 const RUNS: usize = 1_000;
@@ -58,6 +59,7 @@ fn timed<T>(f: impl FnOnce() -> T) -> (T, u128) {
 fn timing_smoke_test() {
     login_real_vs_unknown();
     register_free_vs_taken();
+    reset_request_known_vs_unknown();
 }
 
 fn login_real_vs_unknown() {
@@ -173,4 +175,45 @@ fn register_free_vs_taken() {
     assert_eq!(server.limiter().failures(&taken_norm).unwrap(), 1);
     check("register", "free", free_t.clone(), "email taken", email_t);
     check("register", "free", free_t, "username taken", name_t);
+}
+
+fn reset_request_known_vs_unknown() {
+    let server = limited_server();
+    register_active(&server, &ALICE);
+    // Same length and the same normalization work as Alice's address.
+    let known = PasswordResetRequest {
+        email: "Alice@example.com".into(),
+    };
+    let unknown = PasswordResetRequest {
+        email: "Carol@example.com".into(),
+    };
+    let mut known_t = Vec::with_capacity(RUNS);
+    let mut unknown_t = Vec::with_capacity(RUNS);
+    for i in 0..WARMUP + RUNS {
+        // A fresh mail window every iteration, so the known address is never capped.
+        server.clock().advance(RESET_MAIL_WINDOW_SECS);
+        let run = |req: &PasswordResetRequest, mailed: bool| {
+            let (r, t) = timed(|| server.reset_request(IP, req).unwrap());
+            assert_eq!(r.mail.is_some(), mailed);
+            t
+        };
+        let (k, u) = if i % 2 == 0 {
+            let k = run(&known, true);
+            (k, run(&unknown, false))
+        } else {
+            let u = run(&unknown, false);
+            (run(&known, true), u)
+        };
+        if i >= WARMUP {
+            known_t.push(k);
+            unknown_t.push(u);
+        }
+    }
+    check(
+        "password/reset/request",
+        "known",
+        known_t,
+        "unknown",
+        unknown_t,
+    );
 }

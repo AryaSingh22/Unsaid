@@ -1,14 +1,15 @@
 /**
- * The demo pages: register, login, `/me` (with logout), `/bench`, and `/verify` (the landing
- * page of the emailed verification link, SPEC §9.1; not in the nav). A tiny history-API router
- * keeps the dependency list short.
+ * The demo pages: register, login, `/me` (with logout), `/bench`, `/verify` (the landing page of
+ * the emailed verification link, SPEC §9.1) and `/reset` (request a reset link, and its landing
+ * page, SPEC §9.4); the last two are not in the nav. A tiny history-API router keeps the
+ * dependency list short.
  *
  * Passwords are read from the form on submit and never put in React state; the form is reset
  * right after `@unsaid/client` has taken them (it hands them to its Web Worker at once).
  */
 
 import { useCallback, useEffect, useState, type FormEvent, type MouseEvent, type ReactNode } from "react";
-import { createUnsaidClient, isUnsaidClientError } from "@unsaid/client";
+import { createUnsaidClient, isUnsaidClientError, parseResetLink, type ResetLink } from "@unsaid/client";
 
 import { DEMO_REALM, UNSAID_BASE } from "../shared/config";
 import { Bench } from "./Bench";
@@ -184,6 +185,11 @@ function Login({ navigate }: { navigate: Navigate }): ReactNode {
         </button>
       </form>
       <StatusLine status={status} />
+      <p>
+        <Link to="/reset" path="" navigate={navigate}>
+          Forgot your password?
+        </Link>
+      </p>
       <p className="note">The server receives a zero-knowledge proof, not the password.</p>
     </section>
   );
@@ -245,6 +251,104 @@ function Verify({ navigate }: { navigate: Navigate }): ReactNode {
           </Link>
         </p>
       )}
+    </section>
+  );
+}
+
+/** Reads the reset link (`#t=<token>&u=<username>`) once, then removes it from the address bar. */
+function takeResetLink(): ResetLink | null {
+  const link = parseResetLink(window.location.hash);
+  if (window.location.hash !== "") {
+    window.history.replaceState(null, "", window.location.pathname);
+  }
+  return link;
+}
+
+/**
+ * `/reset` (SPEC §9.4): without a link, a form that asks for a reset mail; as the landing page of
+ * the emailed link (`/reset#t=<token>&u=<username>`), a form for the new password. The fragment
+ * never reaches the server, and nothing is posted until the user submits, so a mail scanner
+ * that opens the link cannot use it.
+ */
+function Reset({ navigate }: { navigate: Navigate }): ReactNode {
+  const [link] = useState(takeResetLink);
+  const [status, setStatus] = useState<Status>({ kind: "idle" });
+
+  const onRequest = async (e: FormEvent<HTMLFormElement>): Promise<void> => {
+    e.preventDefault();
+    const pending = unsaid.requestReset({ email: field(e.currentTarget, "email") });
+    setStatus({ kind: "busy", text: "Sending…" });
+    try {
+      await pending;
+      setStatus({
+        kind: "ok",
+        text: "If an account uses this address, a reset link is on its way (open it in Mailpit). It works for 15 minutes.",
+      });
+    } catch (err) {
+      setStatus({ kind: "error", text: describe(err) });
+    }
+  };
+
+  const onComplete = async (e: FormEvent<HTMLFormElement>): Promise<void> => {
+    e.preventDefault();
+    if (link === null) return;
+    const form = e.currentTarget;
+    const pending = unsaid.completeReset({ ...link, newPassword: field(form, "password") });
+    form.reset();
+    setStatus({ kind: "busy", text: "Deriving your new key (Argon2id in a Web Worker)…" });
+    try {
+      await pending;
+      setStatus({ kind: "ok", text: "Password changed and every session ended. Log in with the new password." });
+    } catch (err) {
+      const code = isUnsaidClientError(err) ? err.code : undefined;
+      setStatus({
+        kind: "error",
+        text:
+          code === "invalid_credentials"
+            ? "This link is invalid, already used, or expired. Request a new one."
+            : code === "conflict"
+              ? "The account changed meanwhile. Request a new link."
+              : describe(err),
+      });
+    }
+  };
+
+  return (
+    <section>
+      <h1>Reset your password</h1>
+      {link === null ? (
+        <form onSubmit={(e) => void onRequest(e)}>
+          <label>
+            Email
+            <input name="email" type="email" autoComplete="email" required />
+          </label>
+          <button type="submit" disabled={status.kind === "busy"}>
+            Send me a reset link
+          </button>
+        </form>
+      ) : (
+        <form onSubmit={(e) => void onComplete(e)}>
+          <p>
+            New password for <strong>{link.username}</strong>
+          </p>
+          <label>
+            New password
+            <input name="password" type="password" autoComplete="new-password" required />
+          </label>
+          <button type="submit" disabled={status.kind === "busy" || status.kind === "ok"}>
+            Set the new password
+          </button>
+        </form>
+      )}
+      <StatusLine status={status} />
+      {status.kind === "ok" && link !== null && (
+        <p>
+          <Link to="/login" path="" navigate={navigate}>
+            Log in
+          </Link>
+        </p>
+      )}
+      <p className="note">The new password never leaves this page; only its public key is sent.</p>
     </section>
   );
 }
@@ -361,6 +465,7 @@ const PAGES: Readonly<Record<string, (p: { navigate: Navigate }) => ReactNode>> 
 /** Pages reached from links, not from the nav. */
 const HIDDEN_PAGES: Readonly<Record<string, (p: { navigate: Navigate }) => ReactNode>> = {
   "/verify": Verify,
+  "/reset": Reset,
 };
 
 /** The demo app. */

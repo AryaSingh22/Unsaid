@@ -332,7 +332,7 @@ Authenticated session required. One request:
 
 ### 9.4 Password reset
 1. `POST /password/reset/request {email}` → always `202`.
-2. Server creates a 32-byte random token, stores **SHA-256(token)**, TTL 15 min, single use, emails the link. The token goes in the URL fragment and is posted by the landing page, as for verification (§9.1).
+2. Server creates a 32-byte random token, stores **SHA-256(token)**, TTL 15 min, single use, emails the link. The token goes in the URL fragment and is posted by the landing page, as for verification (§9.1). The fragment also carries the account's normalized username, `https://app/reset#t=<token>&u=<username>`, because the client needs it to derive the new key (§6) and no reset response names it (D-052). At most 3 reset mails per address per hour (§10.4); every path does the same store work (§10.3). Using one link ends every other link of the address.
 3. `POST /password/reset/complete {token, new: {...registration payload}}` → validates `new` (invalid → `400`, token **not** consumed), then atomically consumes the token, replaces the record (compare-and-swap on `record_rev`; lost → `409`), revokes all sessions.
    - Token malformed, unknown, used or expired → `401 invalid_credentials` (OQ-21).
    - Reset is the "email flow" that unlocks accounts (§10.4): it sets `status = active` (clearing `locked` and `pending_verification`, §9.1), resets the failure counter, sets `mode = "schnorr-v1"`, deletes any `legacy_hash`/`bcrypt` fields, and does **not** log the user in (OQ-22).
@@ -548,7 +548,9 @@ const unsaid = createUnsaidClient({ baseUrl: "/unsaid", realm: "example.com" });
 await unsaid.register({ username, email, password, policyProof: true });
 await unsaid.login({ username, password });            // handles upgrade automatically
 await unsaid.changePassword({ oldPassword, newPassword });
-await unsaid.completeReset({ token, newPassword });
+await unsaid.requestReset({ email });
+const { token, username } = parseResetLink(location.hash);  // on the reset page (D-052)
+await unsaid.completeReset({ token, username, newPassword });
 ```
 
 ### 15.2 Server API (Express)

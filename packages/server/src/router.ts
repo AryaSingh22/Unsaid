@@ -1,4 +1,5 @@
-// `unsaidRouter()` and `requireSession()` (SPEC §8.4, §8.5, §9.1, §9.3, §10.1, §10.3–10.7, §15.2).
+// `unsaidRouter()` and `requireSession()` (SPEC §8.4, §8.5, §9.1, §9.3, §9.4, §10.1, §10.3–10.7,
+// §15.2).
 //
 // Protocol work happens in WASM (`unsaid-wasm`'s stateless server helpers, D-042), storage here.
 // This is the deployed server; `unsaid-server`'s Rust `Server` is the reference model (fuzzing,
@@ -35,6 +36,17 @@
 //   the new record as `ACTION` (401) → on a counted 401 at the threshold, lock → clear the
 //   counter → compare-and-swap on the `record_rev` just verified (409 if lost) → revoke every
 //   session of the user, then a new session for this browser → 200 + new cookie (SPEC §9.3).
+// - `password/reset/request`: per-IP bucket (429) → strict decode, email normalization (400) → a
+//   fresh reset token on every path → one `issueReset` (one record read and one upsert of the
+//   address's reset entry on every path; 3 mails per address per hour; D-052) → queue the reset
+//   mail only if a token was issued → 202 `check_email`. Whether the address has an account
+//   never changes the answer, its headers or the log line.
+// - `password/reset/complete`: strict decode with `new` validated first, KDF window included
+//   (400, token not consumed) → the token, strictly decoded and hashed in WASM (a bad token is
+//   401) → one atomic `consumeReset` (401 for an unknown, used or expired token; every other link
+//   of the address dies too) → the token's record by user id (401 if gone) → compare-and-swap on
+//   its `record_rev`, setting `active` (409 if lost; the token stays consumed) → clear the
+//   counter → revoke every session of the user → 200 `ok`, no session (SPEC §9.4, OQ-22).
 
 import { randomBytes } from "node:crypto";
 
@@ -52,10 +64,13 @@ import {
   decodeLoginFinishRequest,
   decodeLoginStartRequest,
   decodePasswordChangeStartRequest,
+  decodeResetRequest,
   decodeUserRecord,
   decodeVerifyRequest,
   pendingTtlSecs,
+  resetTtlSecs,
   type PasswordChange,
+  type ResetComplete,
 } from "unsaid-wasm";
 
 import {
@@ -66,7 +81,14 @@ import {
   type UnsaidLogEventType,
   type UnsaidLogResult,
 } from "./log.js";
-import { checkVerifyUrl, mailQueue, newVerificationToken, type UnsaidMail, type UnsaidMailer } from "./mail.js";
+import {
+  checkMailUrl,
+  mailQueue,
+  newVerificationToken,
+  resetFragment,
+  type UnsaidMail,
+  type UnsaidMailer,
+} from "./mail.js";
 import {
   SESSION_COOKIE,
   clearedSessionCookie,
@@ -112,13 +134,16 @@ export interface UnsaidRouterOptions {
   /** Storage, e.g. `mongoStores(db)`. */
   stores: UnsaidStores;
   /**
-   * Registration mail (SPEC §9.1, D-050): where verification links point and how mail is sent.
-   * Required: without it no account could ever be verified.
+   * Account mail (SPEC §9.1, §9.4, D-050, D-052): where verification and reset links point and
+   * how mail is sent. Required: without it no account could ever be verified or reset.
    */
   mail: UnsaidMailer;
   /** Refuse `web-unbound` proofs (SPEC §13.3). Default `false`. */
   requireOriginBinding?: boolean;
-  /** Per-IP buckets on `register` and `login/start` (SPEC §10.4). Default 30 per 60 s. */
+  /**
+   * Per-IP buckets on `register`, `login/start` and `password/reset/request` (SPEC §10.4), one
+   * bucket per endpoint. Default 30 per 60 s.
+   */
   rateLimit?: { ip?: IpRate };
   /** Session lifetimes (SPEC §10.5). Defaults: absolute 24 h, idle 2 h. */
   sessions?: { absoluteSecs?: number; idleSecs?: number };
@@ -158,6 +183,8 @@ export interface UnsaidRouter extends Express {
 const CHALLENGE_TTL_SECS = 60;
 /** Pending record and verification token lifetime (SPEC §9.1: 24 h), from `unsaid-server`. */
 const PENDING_TTL_SECS = pendingTtlSecs();
+/** Reset token lifetime (SPEC §9.4: 15 min), from `unsaid-server`. */
+const RESET_TTL_SECS = resetTtlSecs();
 /** Request bodies (SPEC §8.5). `policy_proof`'s 256 KiB arrives with the circuit (Phase 7). */
 const BODY_LIMIT_BYTES = 64 * 1024;
 const DEFAULT_IP_RATE: IpRate = { capacity: 30, periodSecs: 60 };
@@ -350,7 +377,7 @@ const OPTION_KEYS = {
     "log",
     "now",
   ],
-  mail: ["verifyUrl", "send"],
+  mail: ["verifyUrl", "resetUrl", "send"],
   rateLimit: ["ip"],
   "rateLimit.ip": ["capacity", "periodSecs"],
   sessions: ["absoluteSecs", "idleSecs"],
@@ -391,6 +418,7 @@ function checkOptionShape(options: unknown): void {
   onlyKnownKeys(o["mail"], OPTION_KEYS.mail, "mail");
   const mail = o["mail"] as Record<string, unknown>;
   if (typeof mail["verifyUrl"] !== "string") throw new TypeError("unsaidRouter: mail.verifyUrl must be a string");
+  if (typeof mail["resetUrl"] !== "string") throw new TypeError("unsaidRouter: mail.resetUrl must be a string");
   if (typeof mail["send"] !== "function") throw new TypeError("unsaidRouter: mail.send must be a function");
   if (o["requireOriginBinding"] !== undefined && typeof o["requireOriginBinding"] !== "boolean") {
     throw new TypeError("unsaidRouter: requireOriginBinding must be a boolean");
@@ -413,7 +441,8 @@ interface Ctx {
 
 /**
  * The Unsaid endpoints of SPEC §8.4 that exist so far (`register`, `verify`, `login/start`,
- * `login/finish`, `password/change/start`, `password/change`), as an Express sub-app:
+ * `login/finish`, `password/change/start`, `password/change`, `password/reset/request`,
+ * `password/reset/complete`), as an Express sub-app:
  * `app.use("/unsaid", unsaidRouter({...}))`.
  * Mounting it also lets `requireSession()` (no argument) find its session store.
  *
@@ -447,7 +476,8 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
   const now = options.now ?? Date.now;
   const log = options.log ?? defaultLog;
   const onPrimaryAuthSuccess = options.onPrimaryAuthSuccess ?? (async () => "done" as const);
-  const verifyUrl = checkVerifyUrl(options.mail.verifyUrl, allowedOrigins);
+  const verifyUrl = checkMailUrl(options.mail.verifyUrl, "verifyUrl", allowedOrigins);
+  const resetUrl = checkMailUrl(options.mail.resetUrl, "resetUrl", allowedOrigins);
   const send = options.mail.send.bind(options.mail);
 
   const secret = decodeSecret(options.serverSecret);
@@ -798,6 +828,58 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
     } finally {
       challenge?.free();
       change.free();
+    }
+  });
+
+  // POST /password/reset/request (SPEC §8.4, §9.4, §10.3, §10.4): always 202 check_email; the
+  // same work on every path; a mail only when a token was issued (D-052).
+  post("/password/reset/request", "reset_request", async (body, c, _req, res) => {
+    await takeIpToken("reset_request", c);
+    const email = decodeResetRequest(body);
+    c.userRef = ctx.logEmailRef(email);
+    const t = nowSecs();
+    const expiresAt = rfc3339(t + RESET_TTL_SECS);
+    // Drawn on every path (equal work); only an issued token is ever mailed.
+    const token = newVerificationToken();
+    const issue = await users.issueReset(email, { tokenHash: token.hash, expiresAt }, rfc3339(t));
+    if (issue.kind === "issued") {
+      mails.push({
+        kind: "reset_password",
+        to: email,
+        username: issue.username,
+        link: `${resetUrl}#${resetFragment(token.value, issue.username)}`,
+        expiresAt,
+      });
+    }
+    emit(c, "check_email");
+    res.status(202).json({ status: "check_email" });
+  });
+
+  // POST /password/reset/complete (SPEC §8.4, §9.4, OQ-21, OQ-22): replaces the record, makes it
+  // active, revokes every session; no session is created.
+  post("/password/reset/complete", "reset_complete", async (body, c, req, res) => {
+    // `new` first: an invalid one is a 400 that does not consume the token (SPEC §8.5).
+    const reset: ResetComplete = ctx.decodeResetCompleteRequest(body);
+    try {
+      const at = rfc3339(nowSecs());
+      const userId = await users.consumeReset(reset.tokenHash, at);
+      if (userId === null) throw new Fault(401, "invalid_credentials", "unknown, used or expired reset token");
+      const record = await users.findByUserId(userId);
+      if (record === null) throw new Fault(401, "invalid_credentials", "reset token's account no longer exists");
+      const next = JSON.parse(reset.newRecord) as NewCredentials;
+      if (!(await users.resetCredentials(userId, record.record_rev, next, at))) {
+        throw new Fault(409, "conflict", "record changed since the token was consumed");
+      }
+      // Reset is the email flow that unlocks the account (SPEC §10.4).
+      await limits.recordSuccess(record.username);
+      await sessions.revokeAllForUser(userId);
+      // No `user_id`: this is not an authentication (SPEC §10.6), as for `verify`.
+      emit(c, "ok");
+      // This browser's session (if any) was just revoked: clear its cookie too (R2 M5).
+      if (readSessionCookie(req.headers.cookie) !== null) res.append("Set-Cookie", clearedSessionCookie());
+      res.status(200).json({ status: "ok" });
+    } finally {
+      reset.free();
     }
   });
 

@@ -113,3 +113,44 @@ export function decodeRegister(body: unknown): RegisterResult {
   if (body["status"] !== "check_email") throw invalid();
   return { status: "check_email" };
 }
+
+/** The outcome of `password/reset/request` (SPEC §9.4, §10.3): always the same, known address or not. */
+export type RequestResetResult = { readonly status: "check_email" };
+
+/** Decodes `202 {"status":"check_email"}` of `password/reset/request`. */
+export function decodeRequestReset(body: unknown): RequestResetResult {
+  return decodeRegister(body);
+}
+
+/** The outcome of a successful `password/reset/complete` (SPEC §8.5, §9.4). */
+export type CompleteResetResult = { readonly status: "ok" };
+
+/** Decodes `200 {"status":"ok"}` of `password/reset/complete`. */
+export function decodeCompleteReset(body: unknown): CompleteResetResult {
+  return decodeChangePassword(body);
+}
+
+/** What a reset link's fragment carries (D-052). */
+export interface ResetLink {
+  /** The reset token (base64url, 32 bytes). */
+  readonly token: string;
+  /** The account's normalized username. */
+  readonly username: string;
+}
+
+/**
+ * Reads the token and username from a reset link's fragment, `#t=<token>&u=<username>` (D-052).
+ * Accepts the fragment with or without `#`, or a whole URL. Returns `null` if either is missing
+ * or the token is not 43 base64url characters.
+ */
+export function parseResetLink(link: string): ResetLink | null {
+  if (typeof link !== "string") return null;
+  const hash = link.includes("#") ? link.slice(link.indexOf("#") + 1) : link;
+  const p = new URLSearchParams(hash);
+  const token = p.get("t");
+  const username = p.get("u");
+  if (token === null || username === null || username === "" || !/^[A-Za-z0-9_-]{43}$/.test(token)) {
+    return null;
+  }
+  return { token, username };
+}

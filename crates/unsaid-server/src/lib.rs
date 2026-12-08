@@ -22,15 +22,22 @@
 //!   counted, the proof verified with the new record as `ACTION`, and one compare-and-swap on
 //!   `record_rev` ([`UserStore::swap_credentials`]; a lost swap is `409`,
 //!   [`ServerError::Conflict`]). The transport then revokes every session and issues a new one.
-//! - The storage-free steps of `login/finish`, `password/change` and `verify` are public free
+//! - [`Server::reset_request`] and [`Server::reset_complete`] (SPEC §9.4, D-052): a 32-byte
+//!   token stored only as SHA-256, 15 min ([`RESET_TTL_SECS`]), single use, at most
+//!   [`RESET_MAILS_PER_WINDOW`] per address per hour, with one [`UserStore::issue_reset`] on
+//!   every path; then `new` validated first, the token consumed atomically
+//!   ([`UserStore::consume_reset`]) and the record replaced and made `active` with one
+//!   compare-and-swap ([`UserStore::reset_credentials`]). The transport revokes every session.
+//! - The storage-free steps of `login/finish`, `password/change`, `verify` and
+//!   `password/reset/complete` are public free
 //!   functions, [`check_challenge`], [`decode_login_proof`], [`verify_login_proof`],
-//!   [`check_new_record`], [`decode_change_proof`], [`verify_change_proof`] and
-//!   [`decode_verify_token`], for transports that keep their own
+//!   [`check_new_record`], [`decode_change_proof`], [`verify_change_proof`],
+//!   [`decode_verify_token`] and [`decode_reset_token`], for transports that keep their own
 //!   storage (the TypeScript server through `unsaid-wasm`, D-042). [`Server`] calls the same
 //!   functions, so the two paths cannot drift.
 //!
-//! - Rate limiting and lockout (SPEC §10.4): a per-IP token bucket on `register` and
-//!   `login/start`; per-account backoff checked and counted atomically before every proof
+//! - Rate limiting and lockout (SPEC §10.4): a per-IP token bucket on `register`,
+//!   `login/start` and `password/reset/request`; per-account backoff checked and counted atomically before every proof
 //!   verification, for unknown usernames too; a lock at [`LOCK_AFTER_FAILURES`]; a reset on
 //!   success and on registration of a new record.
 //!
@@ -63,6 +70,7 @@ mod limit;
 mod memory;
 mod messages;
 mod record;
+mod reset;
 mod secret;
 mod serde_util;
 mod server;
@@ -80,18 +88,20 @@ pub use memory::SystemClock;
 pub use memory::{InMemoryChallengeStore, InMemoryUserStore, ManualClock};
 pub use messages::{
     ErrorBody, LoginFinishRequest, LoginStartRequest, LoginStartResponse, NewRecordPayload,
-    PasswordChangeRequest, PasswordChangeStartRequest, RegisterRequest, StatusBody, VerifyRequest,
-    decode_request,
+    PasswordChangeRequest, PasswordChangeStartRequest, PasswordResetCompleteRequest,
+    PasswordResetRequest, RegisterRequest, StatusBody, VerifyRequest, decode_request,
 };
 pub use record::{NormalizedEmail, RecordMode, Status, UserId, UserRecord};
+pub use reset::{RESET_MAIL_WINDOW_SECS, RESET_MAILS_PER_WINDOW, RESET_TTL_SECS, ResetMail};
 pub use secret::ServerSecret;
 pub use server::{
-    ChangeVerified, LoginProof, LoginSuccess, PasswordChanged, Registration, Server, Verified,
-    check_challenge, check_new_record, decode_change_proof, decode_login_proof,
-    decode_verify_token, verify_change_proof, verify_login_proof,
+    ChangeVerified, LoginProof, LoginSuccess, PasswordChanged, PasswordReset, Registration,
+    ResetRequested, Server, Verified, check_challenge, check_new_record, decode_change_proof,
+    decode_login_proof, decode_reset_token, decode_verify_token, verify_change_proof,
+    verify_login_proof,
 };
 pub use store::{
     Admission, Attempt, BackendError, Challenge, ChallengePurpose, ChallengeStore, Clock,
-    PendingVerification, RateLimiter, RegisterOutcome, UserStore,
+    PendingReset, PendingVerification, RateLimiter, RegisterOutcome, ResetIssue, UserStore,
 };
 pub use verify::{PENDING_TTL_SECS, RegistrationMail, VerificationToken, VerificationTokenHash};

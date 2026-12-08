@@ -5,9 +5,9 @@
 //!   [`normalize_email`], [`derive_keypair`], [`prove`]. Secrets stay in WASM behind opaque handles
 //!   ([`NormalizedPassword`], [`KeyPair`]); `free()` zeroizes them.
 //! - **Server** ([`server`]): stateless helpers for a transport that keeps its own storage
-//!   (the TypeScript server, S11): strict decoders, the fake salt, the client-binding accept set,
-//!   the challenge checks and the equal-work proof verification, all thin wrappers over
-//!   `unsaid-server`.
+//!   (the TypeScript server, S11): strict decoders (reset requests included, S15), the fake salt,
+//!   the log references, the client-binding accept set, the challenge checks and the equal-work
+//!   proof verification, all thin wrappers over `unsaid-server`.
 //!
 //! Every export throws a JS `Error` named `UnsaidError` with a stable `code`, an HTTP `status`
 //! for server-side errors, and a data-free `reason` for logs ([`WasmError`]).
@@ -36,10 +36,11 @@ pub use client::{
 };
 pub use error::WasmError;
 pub use server::{
-    LoginFinish, PasswordChange, ServerContext, StoredChallenge, account_counter_ttl_secs,
-    backoff_secs, decode_login_finish_request, decode_login_start_request,
-    decode_password_change_start_request, decode_user_record, decode_verify_request,
-    lock_after_failures, pending_ttl_secs,
+    LoginFinish, PasswordChange, ResetComplete, ServerContext, StoredChallenge,
+    account_counter_ttl_secs, backoff_secs, decode_login_finish_request,
+    decode_login_start_request, decode_password_change_start_request, decode_reset_request,
+    decode_user_record, decode_verify_request, lock_after_failures, pending_ttl_secs,
+    reset_mail_window_secs, reset_mails_per_window, reset_ttl_secs,
 };
 
 #[cfg(test)]
@@ -677,6 +678,85 @@ mod tests {
             assert!(!e.reason().contains(&b64));
         }
         assert_eq!(pending_ttl_secs(), 86_400.0);
+    }
+
+    #[test]
+    fn reset_requests_decode_strictly() {
+        assert_eq!(
+            decode_reset_request(br#"{"email":" Alice@Example.COM "}"#).unwrap(),
+            "alice@example.com"
+        );
+        for bad in [
+            &br#"{"email":"nope"}"#[..],
+            br#"{"email":1}"#,
+            br#"{"email":"a@b","x":1}"#,
+            b"{}",
+        ] {
+            let e = decode_reset_request(bad).unwrap_err();
+            assert_eq!(auth_status(&e), (Some(400), "invalid_request"));
+        }
+        assert_eq!(reset_ttl_secs(), 900.0);
+        assert_eq!(reset_mails_per_window(), 3);
+        assert_eq!(reset_mail_window_secs(), 3600.0);
+
+        let ctx = server_ctx(false);
+        let token = unsaid_server::VerificationToken::from_bytes([9u8; 32]);
+        let b64 = token.to_base64().to_string();
+        let new = new_record_json();
+        let body = format!(r#"{{"token":"{b64}","new":{new}}}"#);
+        let r = ctx.decode_reset_complete_request(body.as_bytes()).unwrap();
+        assert_eq!(r.token_hash(), token.hash().to_base64());
+        assert_eq!(r.new_record().unwrap(), new);
+        // `new` first: out of window or malformed is 400, even with a bad token.
+        for bad in [
+            body.replace(r#""m_kib":19456"#, r#""m_kib":1024"#),
+            body.replace(r#""m_kib":19456"#, r#""m_kib":1024"#)
+                .replace(&b64, "x"),
+            body.replace("CoXyL66j", "AAAAAAAA"),
+            body.replace(r#""token""#, r#""username":"alice","token""#),
+        ] {
+            let e = ctx
+                .decode_reset_complete_request(bad.as_bytes())
+                .err()
+                .unwrap();
+            assert_eq!(auth_status(&e), (Some(400), "invalid_request"), "{bad}");
+        }
+        // A bad token with a good `new` is the uniform 401; its reason never quotes it.
+        for bad_token in ["x", &format!("{b64}="), &b64[..42]] {
+            let e = ctx
+                .decode_reset_complete_request(body.replace(&b64, bad_token).as_bytes())
+                .err()
+                .unwrap();
+            assert_eq!(auth_status(&e), (Some(401), "invalid_credentials"));
+            assert!(!e.reason().contains(&b64));
+        }
+    }
+
+    #[test]
+    fn log_email_ref_is_keyed_and_normalized() {
+        let a = server_ctx(false)
+            .log_email_ref("Alice@Example.com")
+            .unwrap();
+        assert_eq!(a.len(), 43);
+        assert_eq!(
+            a,
+            server_ctx(false)
+                .log_email_ref("alice@example.com")
+                .unwrap()
+        );
+        assert_ne!(
+            a,
+            server_ctx(false).log_email_ref("bob@example.com").unwrap()
+        );
+        let other = ServerContext::new(REALM, ORIGIN, false, vec![7; 32], None, None).unwrap();
+        assert_ne!(a, other.log_email_ref("alice@example.com").unwrap());
+        assert_eq!(
+            server_ctx(false)
+                .log_email_ref("nope")
+                .unwrap_err()
+                .status(),
+            Some(400)
+        );
     }
 
     #[test]

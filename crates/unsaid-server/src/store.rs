@@ -8,7 +8,7 @@
 use unsaid_core::{ChallengeId, NewRecord, Nonce, NormalizedUsername, Timestamp};
 
 use crate::limit::{IpEndpoint, IpKey};
-use crate::record::{UserId, UserRecord};
+use crate::record::{NormalizedEmail, UserId, UserRecord};
 use crate::verify::VerificationTokenHash;
 
 /// A store, the clock or the RNG failed. Data-free.
@@ -82,6 +82,34 @@ pub enum RegisterOutcome {
     UsernameTaken,
 }
 
+/// A reset token as stored (SPEC §9.4): its hash and deadline. The account it belongs to is
+/// the one [`UserStore::issue_reset`] found for the address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PendingReset {
+    /// SHA-256 of the emailed token; the token itself is never stored.
+    pub token_hash: VerificationTokenHash,
+    /// The token is dead from this instant on ([`crate::RESET_TTL_SECS`] after the request).
+    pub expires_at: Timestamp,
+}
+
+/// Result of [`UserStore::issue_reset`] (D-052). It decides whether a mail is queued; it must
+/// never change the response.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResetIssue {
+    /// The token was stored for this account: mail the link.
+    Issued {
+        /// The account's normalized username (the client needs it to derive the new key).
+        username: NormalizedUsername,
+        /// The account's id.
+        user_id: UserId,
+    },
+    /// The address belongs to an account, but [`crate::RESET_MAILS_PER_WINDOW`] tokens were
+    /// already issued to it in the current window. Nothing was stored; send nothing.
+    Capped,
+    /// No present account has the address. Nothing was stored; send nothing.
+    Unknown,
+}
+
 /// User records, keyed by normalized username, with a unique normalized email (SPEC §7, §9.1).
 pub trait UserStore {
     /// The record for `username`, if any.
@@ -92,6 +120,12 @@ pub trait UserStore {
         &self,
         username: &NormalizedUsername,
     ) -> Result<Option<UserRecord>, BackendError>;
+
+    /// The record whose `user_id` is `user_id`, if any.
+    ///
+    /// # Errors
+    /// [`BackendError`].
+    fn find_by_user_id(&self, user_id: &UserId) -> Result<Option<UserRecord>, BackendError>;
 
     /// Registers `record` (a `pending_verification` record) with its `pending` verification
     /// state, atomically, following SPEC §9.1 (D-050). A pending record whose `expires_at` is at
@@ -153,6 +187,66 @@ pub trait UserStore {
     fn swap_credentials(
         &self,
         username: &NormalizedUsername,
+        expected_rev: u64,
+        new: &NewRecord,
+        now: Timestamp,
+    ) -> Result<bool, BackendError>;
+
+    /// `password/reset/request` (SPEC §9.4, §10.3, §10.4, D-052), one call on every path. A
+    /// pending record past its deadline counts as absent. Keeps one reset entry per `email`
+    /// (whether or not an account has it) and, atomically for that entry:
+    ///
+    /// 1. starts a new mail window if none is open (the window lasts
+    ///    [`crate::RESET_MAIL_WINDOW_SECS`] from its first request), and drops tokens dead at
+    ///    `now`;
+    /// 2. if a present record (active, locked or pending) has `email` and fewer than
+    ///    [`crate::RESET_MAILS_PER_WINDOW`] tokens were issued in the window, stores `pending` for
+    ///    that record's `user_id`, counts it, and returns [`ResetIssue::Issued`]. Earlier live
+    ///    tokens stay valid;
+    /// 3. otherwise returns [`ResetIssue::Capped`] (a present record) or [`ResetIssue::Unknown`]
+    ///    and stores no usable token.
+    ///
+    /// Equal work (SPEC §10.3): every outcome costs the same kind and number of store operations
+    /// (one record lookup and one write of the address's entry). An implementation may store the
+    /// token of a non-issuing request as a *dead* token (bound to no account, so
+    /// [`UserStore::consume_reset`] never accepts it) to make that write the same, and must then
+    /// keep dead tokens bounded (the in-memory and MongoDB stores keep only the newest).
+    ///
+    /// # Errors
+    /// [`BackendError`].
+    fn issue_reset(
+        &self,
+        email: &NormalizedEmail,
+        pending: PendingReset,
+        now: Timestamp,
+    ) -> Result<ResetIssue, BackendError>;
+
+    /// Consumes a reset token (SPEC §9.4), one atomic step: if a token with `token_hash` is live
+    /// at `now` and bound to an account, removes it **and every other token of the same address** (a completed reset
+    /// ends every outstanding link), and returns the `user_id` it was issued for. Otherwise
+    /// changes nothing and returns `None`.
+    ///
+    /// # Errors
+    /// [`BackendError`].
+    fn consume_reset(
+        &self,
+        token_hash: &VerificationTokenHash,
+        now: Timestamp,
+    ) -> Result<Option<UserId>, BackendError>;
+
+    /// The password-reset replacement (SPEC §9.4), one atomic compare-and-swap: if the record of
+    /// `user_id` exists, is not a pending record past its deadline, and its `record_rev` is still
+    /// `expected_rev`, sets `salt`, `kdf` and `public_key` from `new`, `mode = schnorr-v1`,
+    /// `record_version` = [`UserRecord::VERSION`], **`status = active`** (from any status),
+    /// increments `record_rev`, sets `updated_at` to `now`, drops any pending verification state
+    /// and legacy (bcrypt) data, and returns `true`. Otherwise changes nothing and returns
+    /// `false` (the caller answers `409 conflict`).
+    ///
+    /// # Errors
+    /// [`BackendError`].
+    fn reset_credentials(
+        &self,
+        user_id: &UserId,
         expected_rev: u64,
         new: &NewRecord,
         now: Timestamp,

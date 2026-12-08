@@ -1,5 +1,6 @@
 //! The server state machine: `register`, `verify`, `login/start`, `login/finish`,
-//! `password/change/start`, `password/change` (SPEC §8.3, §8.4, §9.1, §9.3, §10).
+//! `password/change/start`, `password/change`, `password/reset/request`,
+//! `password/reset/complete` (SPEC §8.3, §8.4, §9.1, §9.3, §9.4, §10).
 
 use std::net::IpAddr;
 
@@ -16,13 +17,15 @@ use crate::error::{AuthFault, InternalFault, RequestFault, ServerError};
 use crate::limit::{IpEndpoint, IpKey};
 use crate::messages::{
     LoginFinishRequest, LoginStartRequest, LoginStartResponse, NewRecordPayload,
-    PasswordChangeRequest, PasswordChangeStartRequest, RegisterRequest, StatusBody, VerifyRequest,
+    PasswordChangeRequest, PasswordChangeStartRequest, PasswordResetCompleteRequest,
+    PasswordResetRequest, RegisterRequest, StatusBody, VerifyRequest,
 };
 use crate::record::{NormalizedEmail, RecordMode, Status, UserId, UserRecord};
+use crate::reset::{RESET_TTL_SECS, ResetMail};
 use crate::secret::ServerSecret;
 use crate::store::{
     Admission, Attempt, BackendError, Challenge, ChallengePurpose, ChallengeStore, Clock,
-    PendingVerification, RateLimiter, RegisterOutcome, UserStore,
+    PendingReset, PendingVerification, RateLimiter, RegisterOutcome, ResetIssue, UserStore,
 };
 use crate::verify::{PENDING_TTL_SECS, RegistrationMail, VerificationToken, VerificationTokenHash};
 use zeroize::Zeroize;
@@ -88,6 +91,41 @@ pub struct PasswordChanged {
 }
 
 impl PasswordChanged {
+    /// `200 {"status":"ok"}`.
+    pub const fn response(&self) -> StatusBody {
+        StatusBody::OK
+    }
+}
+
+/// Result of [`Server::reset_request`] (SPEC §9.4).
+///
+/// The wire answer is always `202 {"status":"check_email"}` ([`ResetRequested::response`]).
+/// [`ResetRequested::mail`] is for the transport's mail queue only and must never change the
+/// response, its headers, its timing or the log (SPEC §10.3).
+#[derive(Debug)]
+pub struct ResetRequested {
+    /// The mail to queue, or `None` (unknown address, or the address's mail cap is reached).
+    pub mail: Option<ResetMail>,
+}
+
+impl ResetRequested {
+    /// `202 {"status":"check_email"}`, for every outcome.
+    pub const fn response(&self) -> StatusBody {
+        StatusBody::CHECK_EMAIL
+    }
+}
+
+/// Result of a successful [`Server::reset_complete`] (SPEC §9.4).
+///
+/// The record is already replaced and `active`. The transport must now revoke **every** session
+/// of [`PasswordReset::user_id`]; it creates none (OQ-22: a reset does not log the user in).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PasswordReset {
+    /// The user whose credentials were replaced.
+    pub user_id: UserId,
+}
+
+impl PasswordReset {
     /// `200 {"status":"ok"}`.
     pub const fn response(&self) -> StatusBody {
         StatusBody::OK
@@ -474,6 +512,90 @@ where
         )
     }
 
+    /// `POST /password/reset/request` (SPEC §8.4, §9.4, §10.3, §10.4, D-052).
+    ///
+    /// Takes a token from `client`'s `password/reset/request` bucket first. Then normalizes the
+    /// email (`400`), draws a reset token, and makes **one** [`UserStore::issue_reset`] call, on
+    /// every path. Every path returns `Ok` with the same response; a mail is queued only when a
+    /// token was issued (a present account of any status, under the mail cap).
+    ///
+    /// # Errors
+    /// `429` when `client`'s bucket is empty; `400` for an invalid request; `500` for a backend
+    /// failure.
+    pub fn reset_request(
+        &self,
+        client: IpAddr,
+        req: &PasswordResetRequest,
+    ) -> Result<ResetRequested, ServerError> {
+        self.admit_ip(IpEndpoint::ResetRequest, client)?;
+        let email = NormalizedEmail::parse(&req.email).ok_or(RequestFault::Email)?;
+        let now = self.clock.now()?;
+        // Drawn and hashed on every path (equal work); dropped (wiped) unless it is mailed.
+        let token = {
+            let mut bytes = random_bytes::<{ VerificationToken::LEN }>()?;
+            let token = VerificationToken::from_bytes(bytes);
+            bytes.zeroize();
+            token
+        };
+        let pending = PendingReset {
+            token_hash: token.hash(),
+            expires_at: now
+                .unix_seconds()
+                .checked_add(RESET_TTL_SECS)
+                .and_then(|t| Timestamp::from_unix_seconds(t).ok())
+                .ok_or(ServerError::Internal(InternalFault::Invariant))?,
+        };
+        let mail = match self.users.issue_reset(&email, pending, now)? {
+            ResetIssue::Issued { username, .. } => Some(ResetMail {
+                to: email,
+                username,
+                token,
+            }),
+            ResetIssue::Capped | ResetIssue::Unknown => None,
+        };
+        Ok(ResetRequested { mail })
+    }
+
+    /// `POST /password/reset/complete` (SPEC §8.4, §9.4, OQ-21, OQ-22, D-052).
+    ///
+    /// Order: the `new` payload first ([`check_new_record`], `400` without touching the token,
+    /// SPEC §8.5); the token, strictly decoded and hashed ([`decode_reset_token`], `401`);
+    /// **consume** it ([`UserStore::consume_reset`], `401` if unknown, used or expired); read the
+    /// account by the token's `user_id` (`401` if it is gone); one compare-and-swap on that
+    /// read's `record_rev` ([`UserStore::reset_credentials`]: new credentials, `status = active`;
+    /// `409` if lost, the token stays consumed); clear the account's failure counter. The
+    /// transport then revokes every session of the user and creates none ([`PasswordReset`]).
+    ///
+    /// # Errors
+    /// `400` for an invalid `new`; the uniform `401` for a bad, unknown, used or expired token;
+    /// `409` ([`ServerError::Conflict`]) if the record changed between the read and the swap;
+    /// `500` for a backend failure.
+    pub fn reset_complete(
+        &self,
+        req: &PasswordResetCompleteRequest,
+    ) -> Result<PasswordReset, ServerError> {
+        let new = check_new_record(&self.config, &req.new)?;
+        let token_hash = decode_reset_token(req)?;
+        let now = self.clock.now()?;
+        let user_id = self
+            .users
+            .consume_reset(&token_hash, now)?
+            .ok_or(AuthFault::UnknownResetToken)?;
+        let record = self
+            .users
+            .find_by_user_id(&user_id)?
+            .ok_or(AuthFault::ResetAccountGone)?;
+        if !self
+            .users
+            .reset_credentials(&user_id, record.record_rev, &new, now)?
+        {
+            return Err(ServerError::Conflict);
+        }
+        // Reset is the email flow that unlocks the account (SPEC §10.4).
+        self.limiter.record_success(&record.username)?;
+        Ok(PasswordReset { user_id })
+    }
+
     /// Takes one token from `client`'s bucket for `endpoint` (SPEC §10.4). Runs before anything
     /// that depends on the username, so a `429` here is identical for known and unknown names.
     fn admit_ip(&self, endpoint: IpEndpoint, client: IpAddr) -> Result<(), ServerError> {
@@ -551,6 +673,21 @@ pub fn check_challenge(
 pub fn decode_verify_token(req: &VerifyRequest) -> Result<VerificationTokenHash, ServerError> {
     let token =
         VerificationToken::from_base64(&req.token).map_err(|_| AuthFault::MalformedToken)?;
+    Ok(token.hash())
+}
+
+/// The stored lookup key of a `password/reset/complete` request: its token, strictly decoded
+/// (32 bytes of base64url), hashed with SHA-256 (SPEC §9.4). The token bytes are wiped before
+/// this returns. Run after [`check_new_record`] (SPEC §8.5). Shared by
+/// [`Server::reset_complete`] and the WASM helpers (D-042).
+///
+/// # Errors
+/// The uniform `401` with [`AuthFault::MalformedResetToken`].
+pub fn decode_reset_token(
+    req: &PasswordResetCompleteRequest,
+) -> Result<VerificationTokenHash, ServerError> {
+    let token =
+        VerificationToken::from_base64(&req.token).map_err(|_| AuthFault::MalformedResetToken)?;
     Ok(token.hash())
 }
 

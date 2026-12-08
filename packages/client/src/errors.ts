@@ -9,22 +9,23 @@
  * The stable error codes.
  *
  * - Server answers (SPEC §8.5): `invalid_request` (400), `invalid_credentials` (401, every
- *   authentication failure, and `changePassword` without a live session), `forbidden_origin`
- *   (403), `conflict` (409: the record changed during `changePassword`; start again),
+ *   authentication failure, `changePassword` without a live session, and an invalid, used or
+ *   expired reset link), `forbidden_origin` (403), `conflict` (409: the record changed during
+ *   `changePassword` or `completeReset`; start again),
  *   `rate_limited` (429,
  *   see `retryAfter`), `server_error` (5xx).
  * - Transport: `network_error` (the request did not complete), `invalid_response` (the server
  *   answered something that does not decode strictly), `unsupported_mode` (a record mode this
  *   client version cannot log in to).
  * - Input, from RFC 8265 normalization (SPEC §5, §7.1); `field` says which input (`username`,
- *   `password`, or `newPassword` in `changePassword`): `empty_string`,
+ *   `password`, or `newPassword` in `changePassword` and `completeReset`): `empty_string`,
  *   `disallowed_code_point`, `invalid_string`, `too_long`; and
- *   `invalid_email` (`field: "email"`), the server's email rule checked before `register`
- *   sends anything (SPEC §7, R2 M7).
+ *   `invalid_email` (`field: "email"`), the server's email rule checked before `register` or
+ *   `requestReset` sends anything (SPEC §7, R2 M7).
  * - KDF (SPEC §6): `kdf_params_out_of_window` (the server asked for parameters outside the
  *   accepted window; nothing was derived or sent), `kdf_failed` (e.g. out of memory).
- * - `changePassword` without a username and no earlier successful `login` on this client:
- *   `invalid_config`.
+ * - `changePassword` without a username and no earlier successful `login` on this client, or
+ *   `completeReset` without a string `token` and `username`: `invalid_config`.
  * - Environment: `worker_error` (the Web Worker could not start or crashed),
  *   `invalid_config` (bad {@link UnsaidClientOptions}), `internal_error` (a bug).
  */

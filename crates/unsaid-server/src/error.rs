@@ -70,6 +70,17 @@ pub enum AuthFault {
     /// The session is valid but its user has no record (SPEC §9.3).
     #[error("session user has no record")]
     UnknownSessionUser,
+    /// A reset `token` that is not 32 bytes of strict base64url (SPEC §9.4).
+    #[error("malformed reset token")]
+    MalformedResetToken,
+    /// No live reset token has this hash: never issued, already used, superseded by a completed
+    /// reset, or expired (SPEC §9.4, OQ-21).
+    #[error("unknown, used or expired reset token")]
+    UnknownResetToken,
+    /// The reset token was valid (and is now consumed) but its account no longer exists (an
+    /// expired or replaced pending registration).
+    #[error("reset token's account no longer exists")]
+    ResetAccountGone,
 }
 
 /// A server-side failure (`500`). Logged; the transport chooses the body.

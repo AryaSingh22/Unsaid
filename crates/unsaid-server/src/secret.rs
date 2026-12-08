@@ -12,6 +12,7 @@ use unsaid_core::{NormalizedUsername, Salt};
 use zeroize::Zeroizing;
 
 use crate::error::{InternalFault, ServerError};
+use crate::record::NormalizedEmail;
 
 const FAKE_SALT_LABEL: &[u8] = b"unsaid/fake-salt/";
 const FAKE_KEY_LABEL: &[u8] = b"unsaid/fake-key/";
@@ -58,10 +59,24 @@ impl ServerSecret {
     /// # Errors
     /// [`InternalFault::Invariant`] only if HMAC refuses the key (never, see above).
     pub fn log_user_ref(&self, username: &NormalizedUsername) -> Result<[u8; 32], ServerError> {
+        self.log_ref(username.as_bytes())
+    }
+
+    /// `HMAC-SHA256(server_secret, "unsaid/log-user/" || email_norm)`: the user reference of a
+    /// `password/reset/request` log event (SPEC §10.6: "email for reset requests"), computed
+    /// whether or not the address belongs to an account.
+    ///
+    /// # Errors
+    /// [`InternalFault::Invariant`] only if HMAC refuses the key (never, see above).
+    pub fn log_email_ref(&self, email: &NormalizedEmail) -> Result<[u8; 32], ServerError> {
+        self.log_ref(email.as_str().as_bytes())
+    }
+
+    fn log_ref(&self, value: &[u8]) -> Result<[u8; 32], ServerError> {
         let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(self.0.as_slice())
             .map_err(|_| ServerError::Internal(InternalFault::Invariant))?;
         mac.update(LOG_USER_LABEL);
-        mac.update(username.as_bytes());
+        mac.update(value);
         Ok(mac.finalize().into_bytes().into())
     }
 

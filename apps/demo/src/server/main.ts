@@ -22,9 +22,10 @@
  *   throwaway in-memory database in development; with `MONGO_URL` or `NODE_ENV=production` it
  *   must be set to `1` explicitly (R2 M3).
  * - `MAILPIT_URL`: a Mailpit web/API address, e.g. `http://localhost:8025` (`docker compose up`
- *   at the repository root starts one). Registration mail is delivered there through Mailpit's
- *   HTTP send API; open the UI to click the verification link. Without it mail is dropped and
- *   only its kind is printed: links carry tokens and are never logged (CLAUDE.md rule 3).
+ *   at the repository root starts one). Account mail is delivered there through Mailpit's
+ *   HTTP send API; open the UI to click the verification or reset link. Without it mail is
+ *   dropped and only its kind is printed: links carry tokens and are never logged (CLAUDE.md
+ *   rule 3).
  */
 
 import { randomBytes } from "node:crypto";
@@ -99,7 +100,7 @@ if (activate) {
   );
 }
 
-/** The text of a registration mail (D-050). The link is the only secret in it. */
+/** The text of an account mail (D-050, D-052). The link is the only secret in it. */
 function render(mail: UnsaidMail): { subject: string; text: string } {
   switch (mail.kind) {
     case "verify_email":
@@ -128,6 +129,18 @@ function render(mail: UnsaidMail): { subject: string; text: string } {
         text: [
           `Someone tried to register the username "${mail.username}" with this address, but it is taken.`,
           "If it was you, register again with another username.",
+        ].join("\n"),
+      };
+    case "reset_password":
+      return {
+        subject: "Reset your Unsaid demo password",
+        text: [
+          `Someone asked to reset the password of the account "${mail.username}".`,
+          "",
+          `If it was you, open this link before ${mail.expiresAt} and choose a new password:`,
+          mail.link,
+          "",
+          "If it was not you, ignore this mail: your password stays as it is.",
         ].join("\n"),
       };
   }
@@ -160,7 +173,7 @@ const unsaid = unsaidRouter({
   expectedOrigin: origin,
   serverSecret: secret,
   stores: { ...stores, users },
-  mail: { verifyUrl: `${origin}/verify`, send: sendMail },
+  mail: { verifyUrl: `${origin}/verify`, resetUrl: `${origin}/reset`, send: sendMail },
 });
 if (secret instanceof Uint8Array) secret.fill(0);
 
