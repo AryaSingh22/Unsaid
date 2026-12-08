@@ -781,6 +781,42 @@ impl Drop for OpaqueResetCompleteRequest {
     }
 }
 
+/// `POST /opaque/password/reset/start` `{token, request}` (SPEC §9.4, §11, R4 C1, D-066): the
+/// reset token and the new password's `RegistrationRequest` (32 bytes). The server evaluates
+/// `request` under the OPRF key of **the token's account** (the username comes from the token,
+/// never the body), and only while the token is live; the token is not consumed here. A bad
+/// `request` is `400`; a bad, used or expired token is the uniform 401. `Debug` redacts the token,
+/// and both are wiped on drop.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
+pub struct OpaqueResetStartRequest {
+    /// base64url reset token (32 bytes).
+    pub token: String,
+    /// base64url `RegistrationRequest`.
+    pub request: String,
+}
+
+map_only_serde!(
+    OpaqueResetStartRequest,
+    "an OPAQUE password reset start request object"
+);
+
+impl fmt::Debug for OpaqueResetStartRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OpaqueResetStartRequest")
+            .field("token", &"<redacted>")
+            .field("request", &self.request)
+            .finish()
+    }
+}
+
+impl Drop for OpaqueResetStartRequest {
+    fn drop(&mut self) {
+        self.token.zeroize();
+        self.request.zeroize();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1053,6 +1089,26 @@ mod tests {
             r#"{"upload":"U"}"#,
         ] {
             let e = decode_request::<OpaqueResetCompleteRequest>(bad.as_bytes()).unwrap_err();
+            assert_eq!(e.status(), 400, "{bad}");
+        }
+    }
+
+    #[test]
+    fn opaque_reset_start_shape_and_redaction() {
+        let r: OpaqueResetStartRequest =
+            decode_request(br#"{"token":"SECRET-T","request":"AAAA"}"#).unwrap();
+        assert_eq!(r.request, "AAAA");
+        let dbg = format!("{r:?}");
+        assert!(!dbg.contains("SECRET-T"), "{dbg}");
+        for bad in [
+            r#"{"token":"T"}"#,
+            r#"{"request":"A"}"#,
+            r#"{"token":"T","request":"A","username":"alice"}"#,
+            r#"{"token":"T","request":null}"#,
+            r#"{"token":"T","token":"T","request":"A"}"#,
+            r#"["T","A"]"#,
+        ] {
+            let e = decode_request::<OpaqueResetStartRequest>(bad.as_bytes()).unwrap_err();
             assert_eq!(e.status(), 400, "{bad}");
         }
     }

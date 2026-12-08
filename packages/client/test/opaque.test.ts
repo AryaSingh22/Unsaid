@@ -306,8 +306,11 @@ describe("OPAQUE password change + reset (SPEC §9.3, §9.4, §11, S20b, D-064)"
       status: "ok",
     });
     expect(server.bodies("/password/reset/complete")).toEqual([]);
-    const [start] = server.bodies("/opaque/register/start");
-    expect(start?.["username"]).toBe("bob");
+    // The OPRF step goes through the token-gated reset/start, never register/start (R4 C1, D-066).
+    expect(server.bodies("/opaque/register/start")).toEqual([]);
+    const [start] = server.bodies("/opaque/password/reset/start");
+    expect(Object.keys(start ?? {}).sort()).toEqual(["request", "token"]);
+    expect(start?.["token"]).toBe(token);
     const [done] = server.bodies("/opaque/password/reset/complete");
     expect(Object.keys(done ?? {}).sort()).toEqual(["token", "upload"]);
     const record = JSON.parse(server.records.get("bob") ?? "{}") as Record<string, unknown>;

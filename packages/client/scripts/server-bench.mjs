@@ -95,7 +95,9 @@ const results = [];
 {
   const pw = wasm.normalizePassword(PASSWORD);
   const reg = wasm.opaqueRegisterStart(pw);
-  const { response } = JSON.parse(ctx.opaqueRegisterStart(body({ username: USER, request: reg.message })));
+  const regStart = wasm.decodeOpaqueRegisterStartRequest(body({ username: USER, request: reg.message }));
+  const response = ctx.opaqueRegisterStart(regStart, undefined);
+  regStart.free();
   const upload = wasm.opaqueRegisterFinish(reg, pw, REALM, USER, response);
   const { opaque_record } = JSON.parse(ctx.decodeOpaqueRegisterFinishRequest(body({ username: USER, email: "alice@example.com", upload })));
   const rec = record({ mode: "opaque-v1", opaque_record });

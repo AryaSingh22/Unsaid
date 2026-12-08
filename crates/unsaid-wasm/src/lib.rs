@@ -42,9 +42,10 @@ pub use client::{
 pub use error::WasmError;
 pub use opaque::{
     OPAQUE_LOGIN_PURPOSE, OpaqueLogin, OpaqueLoginFinish, OpaqueLoginStart, OpaqueLoginStarted,
-    OpaqueRegistration, decode_opaque_login_finish_request, decode_opaque_login_start_request,
-    generate_opaque_server_setup, opaque_login_finish, opaque_login_start, opaque_register_finish,
-    opaque_register_start,
+    OpaqueRegisterStart, OpaqueRegistration, OpaqueResetStart, decode_opaque_login_finish_request,
+    decode_opaque_login_start_request, decode_opaque_register_start_request,
+    decode_opaque_reset_start_request, generate_opaque_server_setup, opaque_login_finish,
+    opaque_login_start, opaque_register_finish, opaque_register_start,
 };
 pub use server::{
     LegacyLogin, LoginFinish, PasswordChange, ResetComplete, ServerContext, StoredChallenge,

@@ -31,6 +31,7 @@ export type UnsaidLogEventType =
   | "opaque_login_finish"
   | "opaque_password_change_start"
   | "opaque_password_change"
+  | "opaque_reset_start"
   | "opaque_reset_complete"
   | "mail";
 

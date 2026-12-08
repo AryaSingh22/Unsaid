@@ -181,6 +181,44 @@ describe("OPAQUE register + login (SPEC §11)", () => {
     expect((await record(h, "alice"))["mode"]).toBe("schnorr-v1");
   });
 
+  it("register/start evaluates under the login key only for a free or pending name, uncounted (R4 C1, D-066)", async () => {
+    const h = await opaqueHarness();
+    // One blinded guess `α`, sent to register/start and inside a login/start CredentialRequest.
+    const guess = normalizePassword(WRONG);
+    const reg = opaqueRegisterStart(guess);
+    const alpha = reg.message;
+    const login = opaqueLoginStart(guess);
+    const credentialRequest = Buffer.concat([
+      Buffer.from(alpha, "base64url"),
+      Buffer.from(login.message, "base64url").subarray(32),
+    ]).toString("base64url");
+    reg.free();
+    login.free();
+    guess.free();
+    const evaluation = (r: { status: number; body: unknown }): string => {
+      expect(r.status).toBe(200);
+      return Buffer.from((r.body as { response: string }).response, "base64url").subarray(0, 32).toString("hex");
+    };
+    const viaRegister = async () => evaluation(await h.post("/opaque/register/start", { username: "alice", request: alpha }));
+
+    const free = await viaRegister();
+    expect((await opaqueRegister(h, "alice")).status).toBe(202);
+    expect(await viaRegister()).toBe(free); // pending: its owner re-registers through here
+    await h.activate("alice");
+    const viaLogin = evaluation(await h.post("/opaque/login/start", { username: "alice", request: credentialRequest }));
+    expect(viaLogin).toBe(free); // the account key is the login key
+    const taken = await viaRegister();
+    expect(taken).not.toBe(viaLogin); // active: a fake key
+    expect(await viaRegister()).toBe(taken); // stable per name
+    await h.db.collection("unsaid_users").updateOne({ username: "alice" }, { $set: { status: "locked" } });
+    expect(await viaRegister()).toBe(taken); // locked: the same fake key
+    // Only the login start was counted.
+    expect(await failures(h, "alice")).toBe(1);
+    // The guess is still a guess: the right password logs in after the queries.
+    await h.db.collection("unsaid_users").updateOne({ username: "alice" }, { $set: { status: "active" } });
+    expect((await opaqueLogin(h, "alice")).status).toBe(200);
+  });
+
   it("a wrong password fails on the client; an unknown user gets a response of the same shape", async () => {
     const h = await opaqueHarness();
     expect((await opaqueRegister(h, "alice")).status).toBe(202);

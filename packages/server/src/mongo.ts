@@ -496,6 +496,17 @@ class MongoUserStore implements UserStore {
     return typeof userId === "string" ? userId : null;
   }
 
+  async findResetUser(tokenHash: string, now: string): Promise<string | null> {
+    await this.ready;
+    // The same match as `consumeReset`, read-only (R4 C1, D-066).
+    const row = await this.resets.findOne(
+      { tokens: { $elemMatch: { hash: tokenHash, user_id: { $type: "string" }, expires_at: { $gt: new Date(now) } } } },
+      { projection: { tokens: 1 } },
+    );
+    const userId = row?.tokens.find((t) => t.hash === tokenHash)?.user_id;
+    return typeof userId === "string" ? userId : null;
+  }
+
   async resetCredentials(userId: string, expectedRev: number, next: NewCredentials, now: string): Promise<boolean> {
     await this.ready;
     const creds = credentialFields(next);

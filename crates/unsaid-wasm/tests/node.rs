@@ -210,8 +210,8 @@ fn fresh_proofs_differ_and_all_verify() {
 fn opaque_register_and_login_under_node() {
     use unsaid_wasm::{
         decode_opaque_login_finish_request, decode_opaque_login_start_request,
-        generate_opaque_server_setup, opaque_login_finish, opaque_login_start,
-        opaque_register_finish, opaque_register_start,
+        decode_opaque_register_start_request, generate_opaque_server_setup, opaque_login_finish,
+        opaque_login_start, opaque_register_finish, opaque_register_start,
     };
     const REALM: &str = "example.com";
     const CID: &str = "ICEiIyQlJicoKSorLC0uLw";
@@ -222,9 +222,9 @@ fn opaque_register_and_login_under_node() {
 
     let reg = opaque_register_start(&pw).unwrap();
     let body = serde_json::json!({"username": "Alice", "request": reg.message()}).to_string();
-    let start: Value =
-        serde_json::from_str(&ctx.opaque_register_start(body.as_bytes()).unwrap()).unwrap();
-    let upload = opaque_register_finish(reg, &pw, REALM, "Alice", s(&start, "response")).unwrap();
+    let start = decode_opaque_register_start_request(body.as_bytes()).unwrap();
+    let response = ctx.opaque_register_start(&start, None).unwrap();
+    let upload = opaque_register_finish(reg, &pw, REALM, "Alice", &response).unwrap();
     let body =
         serde_json::json!({"username": "Alice", "email": "alice@example.com", "upload": upload})
             .to_string();

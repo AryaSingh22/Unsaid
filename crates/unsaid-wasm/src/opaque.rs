@@ -15,7 +15,9 @@
 //! **Server** (`ServerContext` methods, after [`ServerContext::set_opaque_server_setup`]): the
 //! request decoders and the two state-machine steps the router calls, in the order described in
 //! the header comment of `packages/server/src/router.ts`:
-//! - `opaque/register/start`: [`ServerContext::opaque_register_start`] (stateless);
+//! - `opaque/register/start`: [`decode_opaque_register_start_request`], read the record,
+//!   [`ServerContext::opaque_register_start`] (stateless; the account's OPRF key only for a free
+//!   or pending name, a per-name fake key otherwise, R4 C1, D-066);
 //! - `opaque/register/finish`: [`ServerContext::decode_opaque_register_finish_request`], then the
 //!   same enumeration-safe registration as `register` (SPEC §9.1);
 //! - `opaque/login/start`: [`decode_opaque_login_start_request`], count the attempt (D-063), read
@@ -29,6 +31,10 @@
 //! - `opaque/password/change`: [`ServerContext::decode_opaque_password_change_request`] (the new
 //!   `upload` first), the session, consume the challenge, [`ServerContext::verify_opaque_change`],
 //!   then the transport's compare-and-swap;
+//! - `opaque/password/reset/start` (R4 C1, D-066): [`decode_opaque_reset_start_request`] (the
+//!   `request` first, then the token's hash), the transport checks the token is live **without
+//!   consuming it** and reads its account, then [`ServerContext::opaque_reset_start`] under that
+//!   account's username;
 //! - `opaque/password/reset/complete`: [`ServerContext::decode_opaque_reset_complete_request`]
 //!   (the `upload` first, then the token's hash), then the transport's reset.
 //!
@@ -40,14 +46,14 @@ use serde::Serialize;
 use unsaid_core::{ChallengeId, NormalizedUsername, normalize_username};
 use unsaid_opaque::{
     ClientLoginState, ClientRegistrationState, OpaqueError, OpaqueRecord, OpaqueServer,
-    OpaqueServerSetup, ServerLoginState,
+    OpaqueServerSetup, RegistrationKey, ServerLoginState,
 };
 use unsaid_server::{
     AuthFault, InternalFault, NormalizedEmail, OpaqueLoginFinishRequest, OpaqueLoginStartRequest,
     OpaquePasswordChangeRequest, OpaquePasswordChangeStartRequest, OpaqueRecordBytes,
     OpaqueRegisterFinishRequest, OpaqueRegisterStartRequest, OpaqueResetCompleteRequest,
-    RecordMode, RequestFault, ServerError, Status, VerificationToken, VerificationTokenHash,
-    decode_request,
+    OpaqueResetStartRequest, RecordMode, RequestFault, ServerError, Status, VerificationToken,
+    VerificationTokenHash, decode_request,
 };
 use wasm_bindgen::prelude::wasm_bindgen;
 use zeroize::Zeroizing;
@@ -253,11 +259,67 @@ fn request_username(username: &str) -> Result<NormalizedUsername, WasmError> {
         .map_err(|e| ServerError::InvalidRequest(RequestFault::Username(e)).into())
 }
 
-/// What `/opaque/register/start` answers, plus the normalized username for the log reference.
-#[derive(Serialize)]
-struct RegisterStartOut<'a> {
-    username: &'a str,
-    response: String,
+/// A strictly decoded `/opaque/register/start` body (SPEC §11, D-063) with its normalized
+/// username. The `RegistrationRequest` stays inside; [`ServerContext::opaque_register_start`]
+/// decodes it.
+#[wasm_bindgen]
+pub struct OpaqueRegisterStart {
+    username: NormalizedUsername,
+    request: Zeroizing<Vec<u8>>,
+}
+
+#[wasm_bindgen]
+impl OpaqueRegisterStart {
+    /// The normalized username (the record key and the log reference).
+    #[wasm_bindgen(getter)]
+    pub fn username(&self) -> String {
+        self.username.as_str().to_owned()
+    }
+}
+
+/// Decodes a `/opaque/register/start` body (UTF-8 JSON bytes): strict body, username
+/// normalization and the `request`'s base64url (all `400`).
+#[wasm_bindgen(js_name = decodeOpaqueRegisterStartRequest)]
+pub fn decode_opaque_register_start_request(body: &[u8]) -> Result<OpaqueRegisterStart, WasmError> {
+    let req: OpaqueRegisterStartRequest = decode_request(body)?;
+    let username = request_username(&req.username)?;
+    let request = request_message(&req.request)?;
+    Ok(OpaqueRegisterStart { username, request })
+}
+
+/// A strictly decoded `/opaque/password/reset/start` body (SPEC §9.4, §11, R4 C1, D-066): the
+/// reset token's hash and the new password's `RegistrationRequest`. The token was wiped in
+/// [`decode_opaque_reset_start_request`]; the request stays inside.
+#[wasm_bindgen]
+pub struct OpaqueResetStart {
+    token_hash: VerificationTokenHash,
+    request: Zeroizing<Vec<u8>>,
+}
+
+#[wasm_bindgen]
+impl OpaqueResetStart {
+    /// base64url SHA-256 of the token: the stored lookup key to check (**not** consume).
+    #[wasm_bindgen(getter, js_name = tokenHash)]
+    pub fn token_hash(&self) -> String {
+        self.token_hash.to_base64()
+    }
+}
+
+/// Decodes a `/opaque/password/reset/start` body (UTF-8 JSON bytes) in the order of
+/// `password/reset/complete`: strict body and the `request`'s base64url (both `400`), then the
+/// token, strictly decoded and hashed (the uniform `401` if it is not 32 bytes of base64url). The
+/// token never reaches JS.
+#[wasm_bindgen(js_name = decodeOpaqueResetStartRequest)]
+pub fn decode_opaque_reset_start_request(body: &[u8]) -> Result<OpaqueResetStart, WasmError> {
+    let req: OpaqueResetStartRequest = decode_request(body)?;
+    let request = request_message(&req.request)?;
+    let token_hash = VerificationToken::from_base64(&req.token)
+        .map_err(|_| ServerError::from(AuthFault::MalformedResetToken))?
+        .hash();
+    Ok(OpaqueResetStart {
+        token_hash,
+        request,
+    })
 }
 
 /// The validated `/opaque/register/finish` request, normalized, as the transport stores it.
@@ -395,24 +457,63 @@ impl ServerContext {
         self.opaque.is_some()
     }
 
-    /// `/opaque/register/start` (SPEC §11): decodes `{username, request}` strictly (`400`),
-    /// evaluates the blinded password under the username's OPRF key, and returns
-    /// `{"username","response"}` JSON: the normalized username (for the log reference) and the
-    /// `RegistrationResponse` (base64url, 64 bytes). Stateless; depends only on the request.
+    /// `/opaque/register/start` (SPEC §11, R4 C1, D-066): evaluates the blinded password and
+    /// returns the `RegistrationResponse` (base64url, 64 bytes). `record` is the stored record
+    /// JSON as read now by `start.username`, or `undefined`.
+    ///
+    /// The account's own OPRF key (the one `login/start` uses) is used **only** when the name is
+    /// free or its record is `pending_verification` (its owner re-registers through here). For
+    /// any other record (active or locked, any mode) the evaluation runs under a stable per-name
+    /// fake key, so this route is no uncounted oracle for an account's login key. A registration
+    /// for a taken name never stores its upload anyway (SPEC §9.1). A reset uses
+    /// [`ServerContext::opaque_reset_start`] instead.
+    ///
+    /// Equal work: one record parse (the stored record or the fake template, as
+    /// `loginStartParams`), one HMAC for the fake key and one OPRF evaluation on every path.
+    ///
+    /// Throws `400` if the `RegistrationRequest` does not decode, `500` if `record` does not decode
+    /// or belongs to another username.
     #[wasm_bindgen(js_name = opaqueRegisterStart)]
-    pub fn opaque_register_start(&self, body: &[u8]) -> Result<String, WasmError> {
+    pub fn opaque_register_start(
+        &self,
+        start: &OpaqueRegisterStart,
+        record: Option<String>,
+    ) -> Result<String, WasmError> {
         let server = self.opaque_server()?;
-        let req: OpaqueRegisterStartRequest = decode_request(body)?;
-        let username = request_username(&req.username)?;
-        let request = request_message(&req.request)?;
-        let response = server
-            .register_start(username.as_str(), &request)
-            .map_err(request_error)?;
-        let out = RegisterStartOut {
-            username: username.as_str(),
-            response: unsaid_core::encoding::encode(&response),
+        let (record, exists) = self.load_record(&start.username, record.as_deref())?;
+        let fake_id = self.opaque_fake_credential_id(&start.username)?;
+        let account_key = !exists || record.status == Status::PendingVerification;
+        let key = if account_key {
+            RegistrationKey::Account
+        } else {
+            RegistrationKey::Fake(&fake_id)
         };
-        serde_json::to_string(&out).map_err(|_| invariant())
+        let response = server
+            .register_start(start.username.as_str(), key, &start.request)
+            .map_err(request_error)?;
+        Ok(unsaid_core::encoding::encode(&response))
+    }
+
+    /// `/opaque/password/reset/start` (SPEC §9.4, §11, R4 C1, D-066), run after the transport
+    /// found `start.tokenHash` live (not consumed) and read the token's account: evaluates the
+    /// blinded new password under **that account's** OPRF key (`username` as stored, from the
+    /// token's record, never from the request) and returns the `RegistrationResponse`
+    /// (base64url, 64 bytes), for the upload of `/opaque/password/reset/complete`.
+    ///
+    /// Throws `400` if the `RegistrationRequest` does not decode, `500` if `username` is not
+    /// normalized.
+    #[wasm_bindgen(js_name = opaqueResetStart)]
+    pub fn opaque_reset_start(
+        &self,
+        start: &OpaqueResetStart,
+        username: &str,
+    ) -> Result<String, WasmError> {
+        let server = self.opaque_server()?;
+        let username = stored_username(username)?;
+        let response = server
+            .register_start(username.as_str(), RegistrationKey::Account, &start.request)
+            .map_err(request_error)?;
+        Ok(unsaid_core::encoding::encode(&response))
     }
 
     /// Validates a `/opaque/register/finish` body (SPEC §11, §9.1): strict shape, username and
@@ -524,7 +625,11 @@ impl ServerContext {
         let (response, state) =
             self.answer_credential_request(&username, record.as_deref(), &start.request)?;
         let registration_response = server
-            .register_start(username.as_str(), &start.registration_request)
+            .register_start(
+                username.as_str(),
+                RegistrationKey::Account,
+                &start.registration_request,
+            )
             .map_err(request_error)?;
         Ok(OpaqueChangeStarted {
             response,
@@ -898,14 +1003,13 @@ mod tests {
     fn register(ctx: &ServerContext, password: &str) -> String {
         let p = pw(password);
         let reg = opaque_register_start(&p).unwrap();
-        let start = ctx
-            .opaque_register_start(&json(
-                serde_json::json!({"username": "Alice", "request": reg.message()}),
-            ))
-            .unwrap();
-        assert_eq!(field(&start, "username"), "alice");
-        let upload =
-            opaque_register_finish(reg, &p, REALM, "Alice", &field(&start, "response")).unwrap();
+        let start = decode_opaque_register_start_request(&json(
+            serde_json::json!({"username": "Alice", "request": reg.message()}),
+        ))
+        .unwrap();
+        assert_eq!(start.username(), "alice");
+        let response = ctx.opaque_register_start(&start, None).unwrap();
+        let upload = opaque_register_finish(reg, &p, REALM, "Alice", &response).unwrap();
         let out = ctx
             .decode_opaque_register_finish_request(&json(serde_json::json!({
                 "username": "Alice", "email": "Alice@Example.com", "upload": upload
@@ -1152,19 +1256,21 @@ mod tests {
             assert_eq!(r.unwrap_err().status(), Some(400));
         };
         let good_req = opaque_register_start(&pw(PASSWORD)).unwrap().message();
-        bad_400(ctx.opaque_register_start(br#"{"username":"alice"}"#));
-        bad_400(ctx.opaque_register_start(&json(
-            serde_json::json!({"username": "", "request": good_req}),
-        )));
-        bad_400(ctx.opaque_register_start(&json(
+        for body in [
+            br#"{"username":"alice"}"#.to_vec(),
+            json(serde_json::json!({"username": "", "request": good_req})),
+            json(serde_json::json!({"username": "alice", "request": format!("{good_req}=")})),
+            json(serde_json::json!({"username": "alice", "request": good_req, "x": 1})),
+        ] {
+            let e = decode_opaque_register_start_request(&body).err().unwrap();
+            assert_eq!(e.status(), Some(400));
+        }
+        // Base64url of the wrong length: 400 when the OPAQUE layer decodes it.
+        let short = decode_opaque_register_start_request(&json(
             serde_json::json!({"username": "alice", "request": "AAAA"}),
-        )));
-        bad_400(ctx.opaque_register_start(&json(
-            serde_json::json!({"username": "alice", "request": format!("{good_req}=")}),
-        )));
-        bad_400(ctx.opaque_register_start(&json(
-            serde_json::json!({"username": "alice", "request": good_req, "x": 1}),
-        )));
+        ))
+        .unwrap();
+        bad_400(ctx.opaque_register_start(&short, None));
         bad_400(ctx.decode_opaque_register_finish_request(&json(
             serde_json::json!({"username": "alice", "email": "a@b", "upload": "AAAA"}),
         )));
@@ -1205,13 +1311,157 @@ mod tests {
         assert_eq!(e.status(), Some(400));
     }
 
+    fn b64(s: &str) -> Vec<u8> {
+        unsaid_core::encoding::decode(s).unwrap()
+    }
+
+    /// The OPRF evaluation `/opaque/login/start` gives an active `alice` for the blinded element
+    /// of `registration_request` (base64url): what the account key answers.
+    fn login_evaluation(ctx: &ServerContext, registration_request: &str) -> Vec<u8> {
+        let mut request = b64(registration_request);
+        let ke1 = b64(&opaque_login_start(&pw(PASSWORD)).unwrap().message());
+        request.extend_from_slice(&ke1[32..]);
+        let start = decode_opaque_login_start_request(&json(serde_json::json!({
+            "username": "alice", "request": unsaid_core::encoding::encode(&request)
+        })))
+        .unwrap();
+        let started = ctx
+            .opaque_login_start(&start, Some(alice().to_owned()))
+            .unwrap();
+        b64(&started.response())[..32].to_vec()
+    }
+
+    /// R4 C1 (D-066): `/opaque/register/start` evaluates under the account's login key only for a
+    /// free name or a pending record; for an active or locked record of any mode it answers from
+    /// a stable fake key of the same shape.
+    #[test]
+    fn register_start_uses_the_login_key_only_for_free_and_pending_names() {
+        let ctx = ctx();
+        let opaque_record = field(alice(), "opaque_record");
+        let pending = record(&opaque_record, "pending_verification");
+        let locked = record(&opaque_record, "locked");
+        let schnorr = format!(
+            r#"{{"record_version":1,"mode":"schnorr-v1","username":"alice","user_id":"{USER_ID}","salt":"AQIDBAUGBwgJCgsMDQ4PEA","kdf":{{"alg":"argon2id","m_kib":19456,"t":2,"p":1}},"public_key":"4vKuCmq8TnGohKlhxQBRX1jjC2qlgt2NtqZZReCNLXY","email":"alice@example.com","status":"active","record_rev":0,"created_at":"2027-01-15T08:00:00Z","updated_at":"2027-01-15T08:00:00Z"}}"#
+        );
+        for guess in [PASSWORD, "a wrong guess"] {
+            let request = opaque_register_start(&pw(guess)).unwrap().message();
+            let login = login_evaluation(&ctx, &request);
+            let start = decode_opaque_register_start_request(&json(
+                serde_json::json!({"username": "Alice", "request": request}),
+            ))
+            .unwrap();
+            let answer = |rec: Option<&str>| {
+                b64(&ctx
+                    .opaque_register_start(&start, rec.map(str::to_owned))
+                    .unwrap())
+            };
+            let free = answer(None);
+            assert_eq!(free[..32], login, "free name: the account key");
+            assert_eq!(
+                answer(Some(&pending))[..32],
+                login,
+                "pending: the account key"
+            );
+            let active = answer(Some(alice()));
+            for (name, taken) in [
+                ("active", active.clone()),
+                ("locked", answer(Some(&locked))),
+                ("schnorr", answer(Some(&schnorr))),
+            ] {
+                assert_ne!(taken[..32], login, "{name}: never the login key");
+                assert_eq!(
+                    taken[..32],
+                    active[..32],
+                    "{name}: one stable fake key per name"
+                );
+                assert_eq!(taken.len(), free.len(), "{name}: same shape");
+            }
+        }
+        // A record of another username is the server's bug.
+        let start = decode_opaque_register_start_request(&json(serde_json::json!({
+            "username": "bob", "request": opaque_register_start(&pw(PASSWORD)).unwrap().message()
+        })))
+        .unwrap();
+        let e = ctx
+            .opaque_register_start(&start, Some(alice().to_owned()))
+            .unwrap_err();
+        assert_eq!(e.status().unwrap_or(500), 500);
+    }
+
+    /// R4 C1 (D-066): `/opaque/password/reset/start` evaluates under the token account's login key,
+    /// so a reset upload made from it logs in; the decoder checks the request before the token.
+    #[test]
+    fn reset_start_uses_the_token_accounts_key() {
+        let ctx = ctx();
+        let token = unsaid_core::encoding::encode(&[7u8; 32]);
+        let p = pw(NEW_PASSWORD);
+        let reg = opaque_register_start(&p).unwrap();
+        let request = reg.message();
+        let start = decode_opaque_reset_start_request(&json(
+            serde_json::json!({"token": token, "request": request}),
+        ))
+        .unwrap();
+        let same_hash =
+            crate::server::decode_verify_request(&json(serde_json::json!({ "token": token })))
+                .unwrap();
+        assert_eq!(start.token_hash(), same_hash);
+        let response = ctx.opaque_reset_start(&start, "alice").unwrap();
+        assert_eq!(b64(&response)[..32], login_evaluation(&ctx, &request));
+        let upload = opaque_register_finish(reg, &p, REALM, "alice", &response).unwrap();
+        let reset = ctx
+            .decode_opaque_reset_complete_request(&json(
+                serde_json::json!({"token": token, "upload": upload}),
+            ))
+            .unwrap();
+        let creds: serde_json::Value = serde_json::from_str(&reset.new_record().unwrap()).unwrap();
+        let swapped = record(creds["opaque_record"].as_str().unwrap(), "active");
+        let (login, started) = start_login(&ctx, &p, &swapped);
+        assert!(opaque_login_finish(login, &p, REALM, "alice", &started.response()).is_ok());
+
+        // Strict: body and request (400) before the token (401); an unnormalized stored name is 500.
+        for body in [
+            br#"{"token":"x"}"#.to_vec(),
+            json(serde_json::json!({"token": "short", "request": "!!"})),
+            json(serde_json::json!({"token": token, "request": request, "username": "alice"})),
+        ] {
+            let e = decode_opaque_reset_start_request(&body).err().unwrap();
+            assert_eq!(e.status(), Some(400));
+        }
+        let e = decode_opaque_reset_start_request(&json(
+            serde_json::json!({"token": "short", "request": request}),
+        ))
+        .err()
+        .unwrap();
+        assert_eq!(status(&e), UNIFORM_401);
+        let e = ctx.opaque_reset_start(&start, "Alice").unwrap_err();
+        assert_eq!(e.status().unwrap_or(500), 500);
+        let short = decode_opaque_reset_start_request(&json(
+            serde_json::json!({"token": token, "request": "AAAA"}),
+        ))
+        .unwrap();
+        assert_eq!(
+            ctx.opaque_reset_start(&short, "alice")
+                .unwrap_err()
+                .status(),
+            Some(400)
+        );
+    }
+
+    fn start_login(
+        ctx: &ServerContext,
+        p: &NormalizedPassword,
+        record: &str,
+    ) -> (OpaqueLogin, OpaqueLoginStarted) {
+        start(ctx, p, "alice", Some(record))
+    }
+
     #[test]
     fn setup_is_required_and_strict() {
         let mut ctx = ServerContext::new(REALM, ORIGIN, false, vec![0x42; 32], None, None).unwrap();
         assert!(!ctx.opaque_enabled());
-        let e = ctx
-            .opaque_register_start(br#"{"username":"a","request":"AAAA"}"#)
-            .unwrap_err();
+        let start =
+            decode_opaque_register_start_request(br#"{"username":"a","request":"AAAA"}"#).unwrap();
+        let e = ctx.opaque_register_start(&start, None).unwrap_err();
         assert_eq!((e.code(), e.status()), ("invalid_config", None));
         for bad in [
             vec![],
@@ -1412,12 +1662,12 @@ mod tests {
         let p = pw(PASSWORD);
         let good_upload = {
             let reg = opaque_register_start(&p).unwrap();
-            let start = ctx
-                .opaque_register_start(&json(
-                    serde_json::json!({"username": "alice", "request": reg.message()}),
-                ))
-                .unwrap();
-            opaque_register_finish(reg, &p, REALM, "alice", &field(&start, "response")).unwrap()
+            let start = decode_opaque_register_start_request(&json(
+                serde_json::json!({"username": "alice", "request": reg.message()}),
+            ))
+            .unwrap();
+            let response = ctx.opaque_register_start(&start, None).unwrap();
+            opaque_register_finish(reg, &p, REALM, "alice", &response).unwrap()
         };
         let bad_upload = unsaid_core::encoding::encode(&[0u8; 192]);
 

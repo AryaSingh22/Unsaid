@@ -165,6 +165,13 @@ export interface UserStore {
    */
   consumeReset(tokenHash: string, now: string): Promise<string | null>;
   /**
+   * `opaque/password/reset/start` (SPEC §9.4, §11, R4 C1, D-066): the `user_id` a token with
+   * `tokenHash` was issued for, if it is live at `now` (RFC 3339) and bound to an account, as
+   * `consumeReset` would match it; otherwise `null`. **Changes nothing**: the token stays usable
+   * for `reset/complete`. One indexed read.
+   */
+  findResetUser(tokenHash: string, now: string): Promise<string | null>;
+  /**
    * The reset replacement (SPEC §9.4), one atomic compare-and-swap: if the record of `userId`
    * is not a pending record past its deadline at `now` and its `record_rev` is still
    * `expectedRev`, set `salt`, `kdf`, `public_key` from `next`, `mode = "schnorr-v1"`,
@@ -257,9 +264,15 @@ export interface SessionStore {
 /**
  * Endpoints with a per-IP token bucket (D-041, SPEC §10.4). `opaque/login/start` shares
  * `login_start` and `opaque/register/finish` shares `register`; `opaque/register/start` (an OPRF
- * evaluation) has its own (D-063).
+ * evaluation) has its own (D-063), and so has `opaque/password/reset/start` (R4 C1, D-066).
  */
-export type IpEndpoint = "register" | "login_start" | "reset_request" | "legacy_login" | "opaque_register_start";
+export type IpEndpoint =
+  | "register"
+  | "login_start"
+  | "reset_request"
+  | "legacy_login"
+  | "opaque_register_start"
+  | "opaque_reset_start";
 
 /** Per-IP bucket size: `capacity` requests per `periodSecs` (SPEC §10.4). */
 export interface IpRate {

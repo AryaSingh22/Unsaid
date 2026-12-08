@@ -17,6 +17,7 @@ use crate::record::NormalizedEmail;
 const FAKE_SALT_LABEL: &[u8] = b"unsaid/fake-salt/";
 const FAKE_KEY_LABEL: &[u8] = b"unsaid/fake-key/";
 const LOG_USER_LABEL: &[u8] = b"unsaid/log-user/";
+const OPAQUE_FAKE_CRED_LABEL: &[u8] = b"unsaid/opaque-fake-cred/";
 
 /// The 32-byte `server_secret` (SPEC §7.2). Never stored in the user DB.
 ///
@@ -70,6 +71,25 @@ impl ServerSecret {
     /// [`InternalFault::Invariant`] only if HMAC refuses the key (never, see above).
     pub fn log_email_ref(&self, email: &NormalizedEmail) -> Result<[u8; 32], ServerError> {
         self.log_ref(email.as_str().as_bytes())
+    }
+
+    /// `HMAC-SHA256(server_secret, "unsaid/opaque-fake-cred/" || username_norm)` (SPEC §11,
+    /// R4 C1, D-066): the per-name value behind the fake OPRF key `/opaque/register/start` uses
+    /// for a taken name, so that route is no oracle for the account's real login key. Stable, so
+    /// repeated queries for one name look alike; without `server_secret` it cannot be linked to
+    /// the name. Zeroized on drop.
+    ///
+    /// # Errors
+    /// [`InternalFault::Invariant`] only if HMAC refuses the key (never, see above).
+    pub fn opaque_fake_credential_id(
+        &self,
+        username: &NormalizedUsername,
+    ) -> Result<Zeroizing<[u8; 32]>, ServerError> {
+        let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(self.0.as_slice())
+            .map_err(|_| ServerError::Internal(InternalFault::Invariant))?;
+        mac.update(OPAQUE_FAKE_CRED_LABEL);
+        mac.update(username.as_bytes());
+        Ok(Zeroizing::new(mac.finalize().into_bytes().into()))
     }
 
     fn log_ref(&self, value: &[u8]) -> Result<[u8; 32], ServerError> {
@@ -176,6 +196,33 @@ mod tests {
             ServerSecret::from_bytes([8; 32])
                 .log_user_ref(&user("alice"))
                 .unwrap()
+        );
+    }
+
+    #[test]
+    fn opaque_fake_credential_id_matches_spec_formula() {
+        let secret = ServerSecret::from_bytes([5; 32]);
+        let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(&[5; 32]).unwrap();
+        mac.update(b"unsaid/opaque-fake-cred/alice");
+        let full: [u8; 32] = mac.finalize().into_bytes().into();
+        assert_eq!(
+            *secret.opaque_fake_credential_id(&user("Alice")).unwrap(),
+            full
+        );
+        // Per name, keyed, and separated from the log reference.
+        assert_ne!(
+            *secret.opaque_fake_credential_id(&user("alice")).unwrap(),
+            *secret.opaque_fake_credential_id(&user("bob")).unwrap()
+        );
+        assert_ne!(
+            *secret.opaque_fake_credential_id(&user("alice")).unwrap(),
+            *ServerSecret::from_bytes([6; 32])
+                .opaque_fake_credential_id(&user("alice"))
+                .unwrap()
+        );
+        assert_ne!(
+            *secret.opaque_fake_credential_id(&user("alice")).unwrap(),
+            secret.log_user_ref(&user("alice")).unwrap()
         );
     }
 

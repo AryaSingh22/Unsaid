@@ -693,6 +693,16 @@ impl ServerContext {
         Ok((record, exists))
     }
 
+    /// The per-name value behind `/opaque/register/start`'s fake OPRF key for a taken name
+    /// (`HMAC-SHA256(server_secret, "unsaid/opaque-fake-cred/" || username_norm)`, R4 C1,
+    /// D-066). Computed on every `register/start`, taken name or not (equal work).
+    pub(crate) fn opaque_fake_credential_id(
+        &self,
+        username: &NormalizedUsername,
+    ) -> Result<Zeroizing<[u8; 32]>, WasmError> {
+        Ok(self.secret.opaque_fake_credential_id(username)?)
+    }
+
     /// The `salt`, `kdf` and `mode` that `login/start` answers for `username` (SPEC §8.4,
     /// §10.2), as JSON: the stored `record`'s (its JSON, as read from the database), or the fake
     /// template's when `record` is `undefined`. A `legacy-bcrypt` record answers its mode with

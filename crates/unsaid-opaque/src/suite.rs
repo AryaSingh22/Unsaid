@@ -141,6 +141,26 @@ pub(crate) fn credential_identifier(realm: &str, username_norm: &str) -> Vec<u8>
     out
 }
 
+/// Domain-separation prefix of a fake credential identifier (see [`fake_credential_identifier`]).
+const FAKE_CREDENTIAL_ID_LABEL: &[u8] = b"unsaid/v1/opaque-fake-credential";
+
+/// The credential identifier of a **fake** OPRF key (R4 C1, D-066):
+///
+/// ```text
+/// b"unsaid/v1/opaque-fake-credential" || fake_id
+/// ```
+///
+/// `fake_id` is the caller's secret per-name value (`HMAC-SHA256(server_secret,
+/// "unsaid/opaque-fake-cred/" || username_norm)`). The label differs from
+/// [`credential_identifier`]'s at byte 17, so no fake identifier equals a real one and no login
+/// ever uses the key it selects.
+pub(crate) fn fake_credential_identifier(fake_id: &[u8; 32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(FAKE_CREDENTIAL_ID_LABEL.len() + fake_id.len());
+    out.extend_from_slice(FAKE_CREDENTIAL_ID_LABEL);
+    out.extend_from_slice(fake_id);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,6 +193,18 @@ mod tests {
         let mut want = CREDENTIAL_ID_LABEL.to_vec();
         want.extend_from_slice(&[1, 0, 0, 0, b'r', 1, 0, 0, 0, b'u']);
         assert_eq!(id, want);
+    }
+
+    #[test]
+    fn fake_credential_identifier_never_equals_a_real_one() {
+        let fake = fake_credential_identifier(&[0x41; 32]);
+        let mut want = FAKE_CREDENTIAL_ID_LABEL.to_vec();
+        want.extend_from_slice(&[0x41; 32]);
+        assert_eq!(fake, want);
+        // The two labels diverge inside the shared prefix, so neither framing can produce the other.
+        let real = credential_identifier("r", "u");
+        assert!(!real.starts_with(FAKE_CREDENTIAL_ID_LABEL));
+        assert!(!fake.starts_with(CREDENTIAL_ID_LABEL));
     }
 
     #[test]

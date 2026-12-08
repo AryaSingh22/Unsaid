@@ -228,8 +228,9 @@ export interface UnsaidClient {
    * expired; `conflict` means the account changed meanwhile: request a new link.
    *
    * A reset writes a new record, so this client's `mode` picks its kind, as for `register`
-   * (D-064): with `mode: "opaque-v1"` it runs OPAQUE registration for the link's username
-   * (`/opaque/register/start`) and posts the upload to `/opaque/password/reset/complete`, and the
+   * (D-064): with `mode: "opaque-v1"` it runs OPAQUE registration for the link's username, its
+   * OPRF step authorized by the token (`/opaque/password/reset/start`, R4 C1), and posts the
+   * upload to `/opaque/password/reset/complete`, and the
    * account is OPAQUE from then on, whatever it was before (and Schnorr likewise by default).
    */
   completeReset(input: CompleteResetInput): Promise<CompleteResetResult>;
@@ -478,12 +479,13 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
   }
 
   /**
-   * Runs `/opaque/register/start` (SPEC §11, D-063) with a prepared ticket, which is consumed, and
-   * returns the `RegistrationUpload` for the prepared username: the body of
-   * `/opaque/register/finish` or `/opaque/password/reset/complete`. The password never leaves the
-   * worker.
+   * Runs an OPAQUE registration start (SPEC §11, D-063) with a prepared ticket, which is consumed,
+   * and returns the `RegistrationUpload` for the prepared username: the body of
+   * `/opaque/register/finish` or `/opaque/password/reset/complete`. `startRequest` posts the
+   * blinded `request`: `/opaque/register/start` for a registration, `/opaque/password/reset/start`
+   * with the token for a reset (R4 C1, D-066). The password never leaves the worker.
    */
-  async function opaqueUpload(prepared: Prepared): Promise<string> {
+  async function opaqueUpload(prepared: Prepared, startRequest: (request: string) => Promise<unknown>): Promise<string> {
     let unconsumed: number | undefined = prepared.ticket;
     try {
       const { message } = await engine
@@ -491,9 +493,7 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
         .catch((e: unknown) => {
           throw fromEngine(e, REGISTER_REMAP);
         });
-      const start = decodeOpaqueRegisterStart(
-        await post("/opaque/register/start", { username: prepared.username, request: message }, 200),
-      );
+      const start = decodeOpaqueRegisterStart(await startRequest(message));
       // From here the worker owns the ticket: `opaqueRegisterFinish` frees it whatever happens.
       unconsumed = undefined;
       const { upload } = await engine
@@ -510,7 +510,9 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
 
   /** Registers through `/opaque/register/start|finish` (SPEC §11, D-063); consumes the ticket. */
   async function opaqueRegister(prepared: Prepared, email: string): Promise<RegisterResult> {
-    const upload = await opaqueUpload(prepared);
+    const upload = await opaqueUpload(prepared, (request) =>
+      post("/opaque/register/start", { username: prepared.username, request }, 200),
+    );
     return decodeRegister(await post("/opaque/register/finish", { username: prepared.username, email, upload }, 202));
   }
 
@@ -743,8 +745,11 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
           throw err.field === "password" ? new UnsaidClientError(err.code, { field: "newPassword" }) : err;
         });
       if (registerOpaque) {
-        // OPAQUE registration for the link's username, then the token (SPEC §9.4, §11, D-064).
-        const upload = await opaqueUpload(prepared);
+        // OPAQUE registration for the link's username, evaluated under the token's account key
+        // (`reset/start`, R4 C1, D-066), then the token (SPEC §9.4, §11, D-064).
+        const upload = await opaqueUpload(prepared, (request) =>
+          post("/opaque/password/reset/start", { token: input.token, request }, 200),
+        );
         return decodeCompleteReset(await post("/opaque/password/reset/complete", { token: input.token, upload }, 200));
       }
       const salt = toBase64Url(crypto.getRandomValues(new Uint8Array(16)));

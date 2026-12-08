@@ -17,8 +17,8 @@ use std::hint::black_box;
 use criterion::{Criterion, criterion_group, criterion_main};
 use rand_core::OsRng;
 use unsaid_opaque::{
-    OpaqueRecord, OpaqueServer, OpaqueServerSetup, ServerLoginState, client_login_finish,
-    client_login_start, client_register_finish, client_register_start,
+    OpaqueRecord, OpaqueServer, OpaqueServerSetup, RegistrationKey, ServerLoginState,
+    client_login_finish, client_login_start, client_register_finish, client_register_start,
 };
 
 // Public benchmark inputs, not secrets.
@@ -28,7 +28,9 @@ const PW: &[u8] = b"correct horse battery staple";
 
 fn register(server: &OpaqueServer) -> OpaqueRecord {
     let start = client_register_start(&mut OsRng, PW).unwrap();
-    let response = server.register_start(USER, &start.message).unwrap();
+    let response = server
+        .register_start(USER, RegistrationKey::Account, &start.message)
+        .unwrap();
     let upload =
         client_register_finish(&mut OsRng, start.state, PW, REALM, USER, &response).unwrap();
     server.register_finish(&upload).unwrap()
@@ -66,7 +68,9 @@ fn bench_login(c: &mut Criterion) {
                 let t0 = std::time::Instant::now();
                 let start = client_register_start(&mut OsRng, black_box(PW)).unwrap();
                 total += t0.elapsed();
-                let response = server.register_start(USER, &start.message).unwrap();
+                let response = server
+                    .register_start(USER, RegistrationKey::Account, &start.message)
+                    .unwrap();
                 let t1 = std::time::Instant::now();
                 let upload =
                     client_register_finish(&mut OsRng, start.state, PW, REALM, USER, &response)
@@ -108,13 +112,15 @@ fn bench_login(c: &mut Criterion) {
         })
     });
     let reg = client_register_start(&mut OsRng, PW).unwrap();
-    let response = server.register_start(USER, &reg.message).unwrap();
+    let response = server
+        .register_start(USER, RegistrationKey::Account, &reg.message)
+        .unwrap();
     let upload = client_register_finish(&mut OsRng, reg.state, PW, REALM, USER, &response).unwrap();
     group.bench_function("server_register", |b| {
         b.iter(|| {
             black_box(
                 server
-                    .register_start(USER, black_box(&reg.message))
+                    .register_start(USER, RegistrationKey::Account, black_box(&reg.message))
                     .unwrap(),
             );
             server.register_finish(black_box(&upload)).unwrap()

@@ -176,8 +176,24 @@ export class MockServer {
         return json(202, { status: "check_email" });
       }
       case "/opaque/register/start": {
-        const { response } = JSON.parse(this.ctx.opaqueRegisterStart(body)) as { response: string };
-        return json(200, { response });
+        // The account's key only for a free or pending name (R4 C1, D-066).
+        const start = wasm.decodeOpaqueRegisterStartRequest(body);
+        try {
+          return json(200, { response: this.ctx.opaqueRegisterStart(start, this.records.get(start.username)) });
+        } finally {
+          start.free();
+        }
+      }
+      case "/opaque/password/reset/start": {
+        // The live token's account key; the token is not consumed (R4 C1, D-066).
+        const start = wasm.decodeOpaqueResetStartRequest(body);
+        try {
+          const username = this.resets.get(start.tokenHash);
+          if (username === undefined || !this.records.has(username)) return json(401, { error: "invalid_credentials" });
+          return json(200, { response: this.ctx.opaqueResetStart(start, username) });
+        } finally {
+          start.free();
+        }
       }
       case "/opaque/register/finish": {
         const n = JSON.parse(this.ctx.decodeOpaqueRegisterFinishRequest(body)) as Record<string, string>;

@@ -35,7 +35,7 @@ pub use client::{
     client_register_start,
 };
 pub use error::OpaqueError;
-pub use server::{OpaqueRecord, OpaqueServer, ServerLoginStart, ServerLoginState};
+pub use server::{OpaqueRecord, OpaqueServer, RegistrationKey, ServerLoginStart, ServerLoginState};
 pub use setup::OpaqueServerSetup;
 pub use suite::{
     CONTEXT, KDF_V1_M_KIB, KDF_V1_P, KDF_V1_T, KdfV1Ksf, MAX_PASSWORD_BYTES, SessionKey,

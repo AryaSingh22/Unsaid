@@ -138,6 +138,10 @@ The table is copied verbatim from SPEC §2.2. The reasoning for each row follows
   (at least `kdf_floor`). So one captured login of a user is worth as much to A1 as that user's DB record
   (row 3). A TLS-terminating proxy collects that for every user who logs in, without touching the DB.
 - **Why ✅ (Mode 3):** without the server's OPRF key a transcript cannot test guesses, so A1 gets no offline oracle.
+  A captured `CredentialResponse` still lets A1 test a guess once A1 has the matching OPRF evaluation, so
+  every route that evaluates under an account's login key must be counted or authorized: `/opaque/login/start`
+  and `/opaque/password/change/start` are counted (SPEC §11), `/opaque/password/reset/start` needs a live reset
+  token, and `/opaque/register/start` answers an active or locked name from a per-name fake key (R4 C1, D-066).
 - Row added in R0f (D-031); before that, row 1's ✅ hid this.
 
 ### Row 2: replay of a captured login (A2)
@@ -170,7 +174,10 @@ The table is copied verbatim from SPEC §2.2. The reasoning for each row follows
   records that are not upgraded within 180 days (default).
 - **Why ✅ (Mode 3):** the OPAQUE record is useless for guessing without the OPRF key in `ServerSetup`, which
   lives outside the DB (SPEC §7.2). Testing a guess needs an OPRF evaluation that only the server can do,
-  so A3 is back to online guessing, which is rate-limited.
+  so A3 is back to online guessing, which is rate-limited: the server evaluates under an account's login key
+  only at counted routes, with a live reset token, or for a free or pending name (R4 C1, D-066). **Gap (SPEC
+  §2.4):** a *pending* record's key is still answered by the uncounted `/opaque/register/start`, so a dump that
+  includes pending records allows per-IP-limited guessing against them until they are verified or expire.
 
 ### Row 4: DB and server secrets breached (A4)
 - **Why ⚠️ (Schnorr):** the same offline guessing as row 3. The extra secret (`server_secret`) only derives
