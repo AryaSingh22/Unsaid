@@ -343,6 +343,8 @@ If a record's `record_version`, `mode` or `kdf` is older than the server's curre
 `POST /upgrade {challenge_id, commitment, response, client_binding?, new: {...}}` with `purpose = upgrade`, proving the *old* key (`client_binding` per §13.3, OQ-19). The server swaps the record atomically (compare-and-swap on `record_rev`; lost → `409`). The swap sets `salt`, `kdf`, `public_key`, `mode = "schnorr-v1"` and `record_version` = current (OQ-17). The client then wipes the password.
 - `/upgrade` **requires the session** created by the login that offered it, in addition to the proof or token (OQ-10).
 - If the upgrade fails or times out, the record stays as it is and the offer comes again at the next login.
+- "Older" (D-053): `record_version` below the current one, `mode` not `schnorr-v1`, or **any** KDF cost (`m_kib`, `t`, `p`) below the matching cost of the server's current default. The offer's `kdf` is that default; `new.kdf` must reach it in every cost (else `400`, nothing consumed). The offer comes only with `status: "ok"` (never with `second_factor_required`). `/upgrade` follows the `password/change` order with purpose `upgrade` (`new` first, session, consume, checks, counted attempt, verification, compare-and-swap) and **keeps** every session: the password did not change.
+- The client keeps the normalized password and the derived old key in the Worker until `login/finish` answers, then upgrades before `login()` resolves; a failed upgrade never fails the login (D-053).
 
 A `legacy-bcrypt` record has no Schnorr key to prove, so its upgrade is authorized by an **upgrade token** instead (§9.6, D-024):
 `POST /upgrade {upgrade_token, new: {...}}`. The server accepts **either** a proof (challenge fields) **or** an `upgrade_token`, never both, never neither.
@@ -563,6 +565,7 @@ app.use("/unsaid", unsaidRouter({
   rateLimit: { ip: { capacity: 30, periodSecs: 60 } },   // §10.4 defaults
   sessions: { absoluteSecs: 86_400, idleSecs: 7_200 },   // §10.5 defaults
   requireOriginBinding: false,
+  kdf: { default: { alg: "argon2id", m_kib: 19456, t: 2, p: 1 } },   // §6, §9.5: records below it are upgraded at login (D-053); also `ceiling`
   allowedOrigins: ["https://example.com"],   // §10.5 CSRF Origin check
   onPrimaryAuthSuccess: async (user) => "done",
   mail: {                                    // required (§9.1, D-050)
@@ -576,7 +579,7 @@ app.use("/unsaid", unsaidRouter({
 app.get("/me", requireSession(), handler);
 ```
 `mail.send` receives `{kind: "verify_email", to, username, link, expiresAt}`, `{kind: "account_exists", to}` or `{kind: "username_taken", to, username}` from an in-process queue after the response; a rejection is logged without data and the mail is dropped. `router.mailIdle()` resolves when the queue is empty.
-Unknown option keys (top level, `mail`, `rateLimit`, `rateLimit.ip`, `sessions`) and mistyped values throw at runtime, not only in TypeScript (R2 I3). After a WASM trap the router answers `500` and exits the process (D-049); run it under a supervisor.
+Unknown option keys (top level, `mail`, `rateLimit`, `rateLimit.ip`, `sessions`, `kdf`, `kdf.default`, `kdf.ceiling`) and mistyped values throw at runtime, not only in TypeScript (R2 I3). After a WASM trap the router answers `500` and exits the process (D-049); run it under a supervisor.
 
 ### 15.3 Rust API (core)
 ```rust
@@ -591,7 +594,7 @@ pub fn verify(ctx: &ProofContext, pk: &PublicKey, proof: &Proof) -> Result<(), E
 One build for both sides (D-007), targets `web` (browser, `@unsaid/client`'s Worker) and `nodejs` (`@unsaid/server`). Errors are thrown as `UnsaidError {code, status?, reason}` (data-free; `status` set when it maps to an HTTP answer). Secrets stay inside opaque handles that the caller `free()`s.
 - **Client:** `normalizePassword(pw) → NormalizedPassword`, `normalizeUsername(u) → string`, `normalizeEmail(e) → string` (code `invalid_email`, R2 M7), `deriveKeypair(pw, realm, username, salt, kdfJson, kdfCeiling?) → KeyPair` (`publicKey`), `prove(key, purpose, newRecord?, realm, username, mode, clientBinding?, challengeId, nonce) → Proof` (`commitment`, `response`).
 - **Server, free functions:** `decodeLoginStartRequest(body) → username`, `decodeLoginFinishRequest(body) → LoginFinish` (`username`, `challengeId`), `decodeUserRecord(json) → canonical json`, `decodeVerifyRequest(body) → token hash` (400 / 401, D-050), `backoffSecs(failures)`, `lockAfterFailures()`, `accountCounterTtlSecs()` (D-048), `pendingTtlSecs()` (D-050); class `StoredChallenge(id, nonce, username, purpose, expiresAt)`.
-- **Server, `ServerContext(realm, expectedOrigin, requireOriginBinding, serverSecret, kdfCeiling?, defaultKdf?)`:** `defaultKdf`, `fakeSalt(username)`, `logUserRef(username)` (§10.6), `loginStartParams(username, recordJson?)` (equal work, D-046), `decodeRegisterRequest(body)`, `checkLoginChallenge(finish, challenge, now)`, `verifyLoginProof(finish, challenge, recordJson?) → user_id`. The order a transport calls them in is the header comment of `packages/server/src/router.ts`.
+- **Server, `ServerContext(realm, expectedOrigin, requireOriginBinding, serverSecret, kdfCeiling?, defaultKdf?)`:** `defaultKdf`, `fakeSalt(username)`, `logUserRef(username)` (§10.6), `loginStartParams(username, recordJson?)` (equal work, D-046), `decodeRegisterRequest(body)`, `checkLoginChallenge(finish, challenge, now)`, `verifyLoginProof(finish, challenge, recordJson?) → user_id`, `upgradeParams(recordJson) → {kdf, mode} json | undefined`, `decodeUpgradeRequest(body) → Upgrade` (`challengeId`, `newRecord`), `checkUpgradeChallenge(upgrade, challenge, username, now)`, `verifyUpgradeProof(upgrade, challenge, username, recordJson?) → user_id` (§9.5, D-053). The order a transport calls them in is the header comment of `packages/server/src/router.ts`.
 
 ---
 

@@ -39,7 +39,7 @@ pub enum ChallengePurpose {
     Login,
     /// `password/change` (SPEC §9.3).
     ChangePassword,
-    /// `upgrade` (S16).
+    /// `upgrade` (SPEC §9.5).
     Upgrade,
 }
 

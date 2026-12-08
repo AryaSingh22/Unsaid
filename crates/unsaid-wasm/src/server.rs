@@ -16,6 +16,11 @@
 //! (SPEC §9.3): [`ServerContext::decode_password_change_request`] (the `new` payload first),
 //! the session, consume the challenge, [`ServerContext::check_change_challenge`], count the
 //! attempt, [`ServerContext::verify_change_proof`], lock or clear, then the compare-and-swap.
+//! A `login/finish` success then asks [`ServerContext::upgrade_params`] whether to offer an
+//! upgrade (SPEC §9.5). For `upgrade`: [`ServerContext::decode_upgrade_request`] (the `new`
+//! payload first), the session, consume the challenge, [`ServerContext::check_upgrade_challenge`],
+//! count the attempt, [`ServerContext::verify_upgrade_proof`], lock or clear, then the
+//! compare-and-swap.
 //! For `password/reset/complete` (SPEC §9.4): [`ServerContext::decode_reset_complete_request`]
 //! (the `new` payload first, then the token, hashed here), consume the token, read the record,
 //! then the compare-and-swap.
@@ -39,10 +44,11 @@ use unsaid_server::{
     AuthFault, Challenge, ChallengePurpose, InternalFault, LOCK_AFTER_FAILURES, LoginFinishRequest,
     LoginStartRequest, NewRecordPayload, NormalizedEmail, PasswordChangeRequest,
     PasswordChangeStartRequest, PasswordResetCompleteRequest, PasswordResetRequest, RecordMode,
-    RegisterRequest, RequestFault, ServerConfig, ServerError, ServerSecret, Status, UserId,
-    UserRecord, VerificationTokenHash, VerifyRequest, check_challenge, check_new_record,
-    decode_change_proof, decode_login_proof, decode_request, decode_reset_token,
-    decode_verify_token, verify_change_proof, verify_login_proof,
+    RegisterRequest, RequestFault, ServerConfig, ServerError, ServerSecret, Status, UpgradeRequest,
+    UserId, UserRecord, VerificationTokenHash, VerifyRequest, check_challenge, check_new_record,
+    check_upgrade_record, decode_change_proof, decode_login_proof, decode_request,
+    decode_reset_token, decode_upgrade_proof, decode_verify_token, upgrade_due,
+    verify_change_proof, verify_login_proof, verify_upgrade_proof,
 };
 use wasm_bindgen::prelude::wasm_bindgen;
 use zeroize::Zeroizing;
@@ -185,6 +191,75 @@ impl PasswordChange {
     pub fn new_record(&self) -> Result<String, WasmError> {
         serde_json::to_string(&self.req.new).map_err(|_| invariant())
     }
+}
+
+/// A strictly decoded `upgrade` body (SPEC §9.5) whose `new` payload passed the KDF window and
+/// reaches the current default, with its decoded challenge id. The proof fields stay inside;
+/// [`ServerContext::verify_upgrade_proof`] decodes them.
+#[wasm_bindgen]
+pub struct Upgrade {
+    req: UpgradeRequest,
+    new: NewRecord,
+    challenge_id: ChallengeId,
+}
+
+#[wasm_bindgen]
+impl Upgrade {
+    /// The canonical base64url challenge id to consume.
+    #[wasm_bindgen(getter, js_name = challengeId)]
+    pub fn challenge_id(&self) -> String {
+        self.challenge_id.to_base64()
+    }
+
+    /// The validated new record as canonical JSON `{"salt","kdf","public_key"}`, for the swap.
+    #[wasm_bindgen(getter, js_name = newRecord)]
+    pub fn new_record(&self) -> Result<String, WasmError> {
+        serde_json::to_string(&self.req.new).map_err(|_| invariant())
+    }
+}
+
+/// The upgrade offer's parameters besides the challenge (SPEC §9.5, OQ-17).
+#[derive(Serialize)]
+struct UpgradeParams {
+    kdf: KdfParams,
+    mode: RecordMode,
+}
+
+/// Checks a consumed challenge for a session endpoint (`password/change`, `upgrade`): its id is
+/// the request's, and it is unexpired at `now`, issued for `username` and for `purpose`.
+fn check_session_challenge(
+    challenge: &StoredChallenge,
+    challenge_id: &ChallengeId,
+    username: &str,
+    purpose: ChallengePurpose,
+    now: f64,
+) -> Result<(), WasmError> {
+    let now = timestamp(now)?;
+    let username = stored_username(username)?;
+    if challenge.0.id != *challenge_id {
+        return Err(ServerError::from(AuthFault::UnknownChallenge).into());
+    }
+    check_challenge(&challenge.0, &username, purpose, now)?;
+    Ok(())
+}
+
+/// The id, username and purpose checks again, after the attempt was counted (not expiry).
+fn recheck_challenge(
+    challenge: &unsaid_server::Challenge,
+    challenge_id: &ChallengeId,
+    username: &NormalizedUsername,
+    purpose: ChallengePurpose,
+) -> Result<(), WasmError> {
+    if challenge.id != *challenge_id {
+        return Err(ServerError::from(AuthFault::UnknownChallenge).into());
+    }
+    if challenge.username != *username {
+        return Err(ServerError::from(AuthFault::UsernameMismatch).into());
+    }
+    if challenge.purpose != purpose {
+        return Err(ServerError::from(AuthFault::PurposeMismatch).into());
+    }
+    Ok(())
 }
 
 /// Decodes a `login/start` body (UTF-8 JSON bytes) and returns the normalized username.
@@ -572,18 +647,13 @@ impl ServerContext {
         username: &str,
         now: f64,
     ) -> Result<(), WasmError> {
-        let now = timestamp(now)?;
-        let username = stored_username(username)?;
-        if challenge.0.id != change.challenge_id {
-            return Err(ServerError::from(AuthFault::UnknownChallenge).into());
-        }
-        check_challenge(
-            &challenge.0,
-            &username,
+        check_session_challenge(
+            challenge,
+            &change.challenge_id,
+            username,
             ChallengePurpose::ChangePassword,
             now,
-        )?;
-        Ok(())
+        )
     }
 
     /// The verification step of `password/change` (SPEC §9.3): checks the client binding,
@@ -605,15 +675,12 @@ impl ServerContext {
     ) -> Result<String, WasmError> {
         let username = stored_username(username)?;
         let challenge = &challenge.0;
-        if challenge.id != change.challenge_id {
-            return Err(ServerError::from(AuthFault::UnknownChallenge).into());
-        }
-        if challenge.username != username {
-            return Err(ServerError::from(AuthFault::UsernameMismatch).into());
-        }
-        if challenge.purpose != ChallengePurpose::ChangePassword {
-            return Err(ServerError::from(AuthFault::PurposeMismatch).into());
-        }
+        recheck_challenge(
+            challenge,
+            &change.challenge_id,
+            &username,
+            ChallengePurpose::ChangePassword,
+        )?;
         let (record, exists) = self.load_record(&username, record.as_deref())?;
         let proof = decode_change_proof(&self.config, &change.req)?;
         let verified = verify_change_proof(
@@ -622,6 +689,99 @@ impl ServerContext {
             &username,
             challenge,
             &change.new,
+            &proof,
+            exists.then_some(&record),
+        )?;
+        Ok(verified.user_id.to_base64())
+    }
+
+    /// Whether a `login/finish` success should offer an upgrade (SPEC §9.5): for `record` (the
+    /// stored record JSON that the proof was just verified against) older than the defaults
+    /// (`unsaid_server::upgrade_due`), the offer's `{"kdf","mode"}` JSON (the current default
+    /// `kdf`, `schnorr-v1`); otherwise `undefined`. The transport then stores an `upgrade`
+    /// challenge for the username and answers `upgrade: {kdf, mode, challenge_id, nonce,
+    /// expires_at}`. Call it only after a success: it is not equal work.
+    ///
+    /// Throws `500` if `record` does not decode.
+    #[wasm_bindgen(js_name = upgradeParams)]
+    pub fn upgrade_params(&self, record: &str) -> Result<Option<String>, WasmError> {
+        let record = parse_record(record)?;
+        if !upgrade_due(&self.config, &record) {
+            return Ok(None);
+        }
+        let out = UpgradeParams {
+            kdf: *self.config.default_kdf(),
+            mode: RecordMode::SchnorrV1,
+        };
+        serde_json::to_string(&out)
+            .map(Some)
+            .map_err(|_| invariant())
+    }
+
+    /// Decodes an `upgrade` body (UTF-8 JSON bytes, SPEC §9.5) in the order of `Server::upgrade`:
+    /// strict body including `new` (`400`; an `upgrade_token` is `400` until S17), the KDF
+    /// window of `new` and its costs against the current default (`400`, SPEC §8.5: before the
+    /// challenge is touched, D-053), then the challenge id (`401`).
+    #[wasm_bindgen(js_name = decodeUpgradeRequest)]
+    pub fn decode_upgrade_request(&self, body: &[u8]) -> Result<Upgrade, WasmError> {
+        let req: UpgradeRequest = decode_request(body)?;
+        let new = check_upgrade_record(&self.config, &req.new)?;
+        let challenge_id = ChallengeId::from_base64(&req.challenge_id)
+            .map_err(|_| ServerError::from(AuthFault::MalformedChallengeId))?;
+        Ok(Upgrade {
+            req,
+            new,
+            challenge_id,
+        })
+    }
+
+    /// The challenge checks of `upgrade`: as [`ServerContext::check_change_challenge`], for
+    /// purpose `upgrade`. `username` is the session user's stored, normalized username.
+    #[wasm_bindgen(js_name = checkUpgradeChallenge)]
+    pub fn check_upgrade_challenge(
+        &self,
+        upgrade: &Upgrade,
+        challenge: &StoredChallenge,
+        username: &str,
+        now: f64,
+    ) -> Result<(), WasmError> {
+        check_session_challenge(
+            challenge,
+            &upgrade.challenge_id,
+            username,
+            ChallengePurpose::Upgrade,
+            now,
+        )
+    }
+
+    /// The verification step of `upgrade` (SPEC §9.5): as
+    /// [`ServerContext::verify_change_proof`], with `purpose = upgrade` and the upgraded record
+    /// as `ACTION`, proving the *old* key. Returns the user id (base64url); the transport then
+    /// swaps with the `record_rev` of the same `record`.
+    #[wasm_bindgen(js_name = verifyUpgradeProof)]
+    pub fn verify_upgrade_proof(
+        &self,
+        upgrade: &Upgrade,
+        challenge: &StoredChallenge,
+        username: &str,
+        record: Option<String>,
+    ) -> Result<String, WasmError> {
+        let username = stored_username(username)?;
+        let challenge = &challenge.0;
+        recheck_challenge(
+            challenge,
+            &upgrade.challenge_id,
+            &username,
+            ChallengePurpose::Upgrade,
+        )?;
+        let (record, exists) = self.load_record(&username, record.as_deref())?;
+        let proof = decode_upgrade_proof(&self.config, &upgrade.req)?;
+        let verified = verify_upgrade_proof(
+            &self.config,
+            &self.secret,
+            &username,
+            challenge,
+            &upgrade.new,
             &proof,
             exists.then_some(&record),
         )?;
@@ -648,15 +808,12 @@ impl ServerContext {
         record: Option<String>,
     ) -> Result<String, WasmError> {
         let challenge = &challenge.0;
-        if challenge.id != finish.challenge_id {
-            return Err(ServerError::from(AuthFault::UnknownChallenge).into());
-        }
-        if challenge.username != finish.username {
-            return Err(ServerError::from(AuthFault::UsernameMismatch).into());
-        }
-        if challenge.purpose != ChallengePurpose::Login {
-            return Err(ServerError::from(AuthFault::PurposeMismatch).into());
-        }
+        recheck_challenge(
+            challenge,
+            &finish.challenge_id,
+            &finish.username,
+            ChallengePurpose::Login,
+        )?;
         let (record, exists) = self.load_record(&finish.username, record.as_deref())?;
         let proof = decode_login_proof(&self.config, &finish.req)?;
         let user_id = verify_login_proof(

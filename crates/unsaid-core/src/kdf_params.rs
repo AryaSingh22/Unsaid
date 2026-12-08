@@ -71,8 +71,9 @@ impl KdfParams {
         p: 1,
     };
 
-    /// Each cost is ≥ the matching cost of `other`.
-    const fn all_at_least(&self, other: &Self) -> bool {
+    /// Each cost is ≥ the matching cost of `other`. The server uses it to decide whether a
+    /// record's parameters are older than its current default (SPEC §9.5, D-053).
+    pub const fn all_at_least(&self, other: &Self) -> bool {
         self.m_kib >= other.m_kib && self.t >= other.t && self.p >= other.p
     }
 }

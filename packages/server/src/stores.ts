@@ -84,9 +84,9 @@ export interface UserStore {
    */
   lock(username: string, now: string): Promise<void>;
   /**
-   * The password-change swap (SPEC §9.3, M5), one atomic compare-and-swap: if the record of
-   * `userId` is `active` and its `record_rev` is still `expectedRev` (read when the proof was
-   * verified), set `salt`, `kdf`, `public_key` from `next`, `mode = "schnorr-v1"`,
+   * The password-change and upgrade swap (SPEC §9.3, §9.5, M5), one atomic compare-and-swap: if
+   * the record of `userId` is `active` and its `record_rev` is still `expectedRev` (read when the
+   * proof was verified), set `salt`, `kdf`, `public_key` from `next`, `mode = "schnorr-v1"`,
    * `record_version = 1`, `record_rev` + 1, `updated_at = now` (RFC 3339) and resolve `true`;
    * otherwise change nothing and resolve `false` (the router answers `409 conflict`).
    */

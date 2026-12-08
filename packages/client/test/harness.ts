@@ -40,11 +40,11 @@ function random(n: number): string {
  * successful login (the real cookie is the browser's business), so `password/change` works.
  */
 export class MockServer {
-  readonly ctx = new wasm.ServerContext(REALM, ORIGIN, false, crypto.getRandomValues(new Uint8Array(32)));
+  readonly ctx: wasm.ServerContext;
   readonly records = new Map<string, string>();
   readonly challenges = new Map<
     string,
-    { nonce: string; username: string; purpose: "login" | "change-password"; expiresAt: number }
+    { nonce: string; username: string; purpose: "login" | "change-password" | "upgrade"; expiresAt: number }
   >();
   /** The logged-in user, or `undefined`. */
   session: string | undefined;
@@ -55,6 +55,18 @@ export class MockServer {
   readonly calls: Call[] = [];
   readonly overrides = new Map<string, Override>();
   now = Math.floor(Date.now() / 1000);
+
+  /** `defaultKdf` (JSON): the server's current default; records below it are offered upgrades. */
+  constructor(defaultKdf?: string) {
+    this.ctx = new wasm.ServerContext(
+      REALM,
+      ORIGIN,
+      false,
+      crypto.getRandomValues(new Uint8Array(32)),
+      undefined,
+      defaultKdf,
+    );
+  }
 
   /** The `fetch` to hand to the client. */
   readonly fetch = async (input: string, init: RequestInit): Promise<Response> => {
@@ -121,9 +133,20 @@ export class MockServer {
         if (c === undefined) return json(401, { error: "invalid_credentials" });
         const stored = new wasm.StoredChallenge(finish.challengeId, c.nonce, c.username, c.purpose, c.expiresAt);
         this.ctx.checkLoginChallenge(finish, stored, this.now);
-        this.ctx.verifyLoginProof(finish, stored, this.records.get(finish.username));
+        const record = this.records.get(finish.username);
+        this.ctx.verifyLoginProof(finish, stored, record);
         this.session = finish.username;
-        return json(200, { status: "ok" });
+        const params = this.ctx.upgradeParams(record ?? "");
+        if (params === undefined) return json(200, { status: "ok" });
+        const { kdf, mode } = JSON.parse(params) as { kdf: unknown; mode: string };
+        const id = random(16);
+        const nonce = random(32);
+        const expiresAt = this.now + 60;
+        this.challenges.set(id, { nonce, username: finish.username, purpose: "upgrade", expiresAt });
+        return json(200, {
+          status: "ok",
+          upgrade: { kdf, mode, challenge_id: id, nonce, expires_at: rfc3339(expiresAt) },
+        });
       }
       case "/password/change/start": {
         wasm.decodePasswordChangeStartRequest(body);
@@ -157,6 +180,27 @@ export class MockServer {
         this.ctx.verifyChangeProof(change, stored, username, current);
         const record = JSON.parse(current ?? "{}") as Record<string, unknown>;
         const next = JSON.parse(change.newRecord) as Record<string, unknown>;
+        this.records.set(
+          username,
+          wasm.decodeUserRecord(
+            JSON.stringify({ ...record, ...next, record_rev: (record["record_rev"] as number) + 1 }),
+          ),
+        );
+        return json(200, { status: "ok" });
+      }
+      case "/upgrade": {
+        const up = this.ctx.decodeUpgradeRequest(body);
+        const username = this.session;
+        if (username === undefined) return json(401, { error: "invalid_credentials" });
+        const c = this.challenges.get(up.challengeId);
+        this.challenges.delete(up.challengeId);
+        if (c === undefined) return json(401, { error: "invalid_credentials" });
+        const stored = new wasm.StoredChallenge(up.challengeId, c.nonce, c.username, c.purpose, c.expiresAt);
+        this.ctx.checkUpgradeChallenge(up, stored, username, this.now);
+        const current = this.records.get(username);
+        this.ctx.verifyUpgradeProof(up, stored, username, current);
+        const record = JSON.parse(current ?? "{}") as Record<string, unknown>;
+        const next = JSON.parse(up.newRecord) as Record<string, unknown>;
         this.records.set(
           username,
           wasm.decodeUserRecord(

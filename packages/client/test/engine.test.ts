@@ -127,6 +127,84 @@ describe("engine handle lifecycle", () => {
     expect(failure(() => engine.register(99, REALM, SALT, KDF)).failure).toEqual({ code: "internal_error" });
   });
 
+  const UPGRADE = {
+    realm: REALM,
+    mode: "schnorr-v1",
+    challengeId: "AQEBAQEBAQEBAQEBAQEBAQ",
+    nonce: "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+  };
+  const KDF_V2 = '{"alg":"argon2id","m_kib":19456,"t":3,"p":1}';
+  const SALT_2 = "BQUFBQUFBQUFBQUFBQUFBQ";
+
+  it("a held login keeps the password and key until upgrade, which frees both (SPEC §9.5)", () => {
+    const t = tracked();
+    const engine = createEngine(t.api);
+    const { ticket } = engine.prepare("alice", "pw");
+    const proof = engine.login(ticket, challenge(), true);
+    expect(proof.response).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(t.events).toEqual(["new password", "derive", "new key", "prove", "new proof", "free proof"]);
+    expect(t.live()).toBe(2);
+    expect(engine.held).toBe(1);
+    t.events.length = 0;
+    const up = engine.upgrade(ticket, SALT_2, KDF_V2, UPGRADE);
+    expect(up.publicKey).toBe(engine.register(engine.prepare("alice", "pw").ticket, REALM, SALT_2, KDF_V2).publicKey);
+    expect(t.events.slice(0, 8)).toEqual([
+      "derive",
+      "new key",
+      "free password",
+      "free key",
+      "prove",
+      "new proof",
+      "free key",
+      "free proof",
+    ]);
+    expect(t.live()).toBe(0);
+    expect(engine.held).toBe(0);
+    // The proof is the old key's, for `upgrade`, over exactly the new record.
+    const record = `{"salt":"${SALT_2}","kdf":${KDF_V2},"public_key":"${up.publicKey}"}`;
+    const pw = wasm.normalizePassword("pw");
+    const old = wasm.deriveKeypair(pw, REALM, "alice", SALT, KDF);
+    pw.free();
+    const ctx = new wasm.ServerContext(REALM, "https://example.com", false, new Uint8Array(32).fill(7), undefined, KDF_V2);
+    const body = JSON.stringify({ challenge_id: UPGRADE.challengeId, commitment: up.commitment, response: up.response, new: JSON.parse(record) });
+    const decoded = ctx.decodeUpgradeRequest(new TextEncoder().encode(body));
+    const stored = new wasm.StoredChallenge(UPGRADE.challengeId, UPGRADE.nonce, "alice", "upgrade", 4_000_000_000);
+    const rec = JSON.stringify({
+      record_version: 1, mode: "schnorr-v1", username: "alice", user_id: "AAECAwQFBgcICQoLDA0ODw", salt: SALT,
+      kdf: JSON.parse(KDF), public_key: old.publicKey, email: "a@b", status: "active", record_rev: 0,
+      created_at: "2027-01-15T08:00:00Z", updated_at: "2027-01-15T08:00:00Z",
+    });
+    expect(ctx.verifyUpgradeProof(decoded, stored, "alice", rec)).toBe("AAECAwQFBgcICQoLDA0ODw");
+    old.free();
+  });
+
+  it("a held login that fails, a discarded one, and a refused one free everything", () => {
+    const t = tracked();
+    const engine = createEngine(t.api);
+    let { ticket } = engine.prepare("alice", "pw");
+    expect(failure(() => engine.login(ticket, challenge({ nonce: "AAAA" }), true)).failure).toEqual({ code: "invalid_encoding" });
+    expect(t.events).toEqual(["new password", "derive", "new key", "prove", "free key", "free password"]);
+    expect([t.live(), engine.held]).toEqual([0, 0]);
+
+    ({ ticket } = engine.prepare("alice", "pw"));
+    engine.login(ticket, challenge(), true);
+    engine.discard(ticket);
+    expect([t.live(), engine.held]).toEqual([0, 0]);
+    expect(failure(() => engine.upgrade(ticket, SALT_2, KDF_V2, UPGRADE)).failure).toEqual({ code: "internal_error" });
+
+    ({ ticket } = engine.prepare("alice", "pw"));
+    engine.login(ticket, challenge(), true);
+    expect(failure(() => engine.login(ticket, challenge())).failure).toEqual({ code: "internal_error" });
+    expect([t.live(), engine.held]).toEqual([0, 0]);
+
+    // An offered KDF outside the window: refused before anything is proved, everything freed.
+    ({ ticket } = engine.prepare("alice", "pw"));
+    engine.login(ticket, challenge(), true);
+    const low = '{"alg":"argon2id","m_kib":1024,"t":2,"p":1}';
+    expect(failure(() => engine.upgrade(ticket, SALT_2, low, UPGRADE)).failure).toEqual({ code: "kdf_params_out_of_window" });
+    expect([t.live(), engine.held]).toEqual([0, 0]);
+  });
+
   it("a bad username never normalizes the password", () => {
     const t = tracked();
     const engine = createEngine(t.api);

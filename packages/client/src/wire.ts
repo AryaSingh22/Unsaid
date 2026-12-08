@@ -74,22 +74,62 @@ export function decodeLoginStart(body: unknown): LoginStart {
 /** The outcome of a successful `login/finish` (SPEC §8.5). */
 export type LoginResult = { readonly status: "ok" } | { readonly status: "second_factor_required" };
 
+/** A decoded `login/finish` answer: the result, and the raw `upgrade` offer if one came. */
+export interface LoginFinish {
+  readonly result: LoginResult;
+  /** Undecoded: a bad offer must not fail a login that succeeded ({@link decodeUpgradeOffer}). */
+  readonly upgrade: unknown;
+}
+
 /**
  * Decodes `200 {"status":"ok", upgrade?}` or `200 {"status":"second_factor_required"}`.
- * The `upgrade` offer is accepted but not acted on until S16 (SPEC §9.5).
+ * The `upgrade` value is returned as is, for {@link decodeUpgradeOffer} (SPEC §9.5).
  */
-export function decodeLoginFinish(body: unknown): LoginResult {
+export function decodeLoginFinish(body: unknown): LoginFinish {
   if (!isObject(body)) throw invalid();
   const status = body["status"];
   if (status === "ok") {
     exactKeys(body, ["status"], ["upgrade"]);
-    return { status: "ok" };
+    return { result: { status: "ok" }, upgrade: body["upgrade"] };
   }
   if (status === "second_factor_required") {
     exactKeys(body, ["status"]);
-    return { status: "second_factor_required" };
+    return { result: { status: "second_factor_required" }, upgrade: undefined };
   }
   throw invalid();
+}
+
+/** An `upgrade` offer (SPEC §9.5, OQ-17). All values public. */
+export interface UpgradeOffer {
+  /** The new record's KDF parameters as JSON; checked against the window before deriving. */
+  readonly kdf: string;
+  /** base64url, 16 bytes. */
+  readonly challengeId: string;
+  /** base64url, 32 bytes. */
+  readonly nonce: string;
+}
+
+/**
+ * Decodes the `upgrade` object of a `login/finish` answer: exactly
+ * `{kdf, mode, challenge_id, nonce, expires_at}`, with `mode` `schnorr-v1`. Throws
+ * `invalid_response` otherwise (`unsupported_mode` for another mode).
+ */
+export function decodeUpgradeOffer(v: unknown): UpgradeOffer {
+  if (!isObject(v)) throw invalid();
+  exactKeys(v, ["kdf", "mode", "challenge_id", "nonce", "expires_at"]);
+  const kdf = v["kdf"];
+  if (!isObject(kdf)) throw invalid();
+  const challengeId = b64url(v["challenge_id"], 16);
+  const nonce = b64url(v["nonce"], 32);
+  const expiresAt = v["expires_at"];
+  if (typeof expiresAt !== "string" || !RFC3339_UTC.test(expiresAt)) throw invalid();
+  if (v["mode"] !== SUPPORTED_MODE) throw new UnsaidClientError("unsupported_mode");
+  return { kdf: JSON.stringify(kdf), challengeId, nonce };
+}
+
+/** Decodes `200 {"status":"ok"}` of `upgrade`. */
+export function decodeUpgrade(body: unknown): { readonly status: "ok" } {
+  return decodeChangePassword(body);
 }
 
 /** The outcome of a successful `password/change` (SPEC §8.5, §9.3). */

@@ -9,8 +9,11 @@
  * the next step has used it — the password right after Argon2, the key right after proving.
  * A password change (SPEC §9.3) holds two passwords under one ticket: `prepareChange`, then
  * `deriveNew` (the new key's `X'`; the new password is freed), then `change` (the old key's
- * proof, which consumes the ticket). `discard` drops an unused ticket. No secret ever leaves the
- * engine: results are public keys, or the public proof `(R, s)`.
+ * proof, which consumes the ticket). A login that may be offered an upgrade (SPEC §9.5) holds
+ * its ticket: `login` with `hold` keeps the password and the derived key until `login/finish`
+ * answers; then `upgrade` derives the new key (freeing the password) and proves the old one
+ * (freeing it), or `discard` drops both. `discard` drops any unused ticket. No secret ever leaves
+ * the engine: results are public keys, or the public proof `(R, s)`.
  */
 
 import type * as Wasm from "unsaid-wasm";
@@ -79,6 +82,28 @@ export interface NewRecordWire {
   readonly publicKey: string;
 }
 
+/** What `upgrade` needs from the `login/start` answer and the offer (SPEC §9.5). All public. */
+export interface UpgradeChallenge {
+  /** The deployment's `REALM`, from the client's own configuration (SPEC §8.1). */
+  readonly realm: string;
+  /** The *current* record's mode (from `login/start`): the proof is for that record. */
+  readonly mode: string;
+  /** The offer's `upgrade` challenge id, base64url, 16 bytes. */
+  readonly challengeId: string;
+  /** Its nonce, base64url, 32 bytes. */
+  readonly nonce: string;
+}
+
+/** The result of `upgrade`: the new record's `X'` and the old key's `upgrade` proof. */
+export interface UpgradeResult {
+  /** `X'`, base64url. */
+  readonly publicKey: string;
+  /** `R`, base64url. */
+  readonly commitment: string;
+  /** `s`, base64url. */
+  readonly response: string;
+}
+
 /** The public proof `(R, s)` (SPEC §8.4). */
 export interface ProofResult {
   /** `R`, base64url. */
@@ -101,8 +126,18 @@ export interface Engine {
   normalizeEmail(email: string): string;
   /** Consumes `ticket`: derives the key pair for a new record and returns `X` (base64url). */
   register(ticket: number, realm: string, salt: string, kdf: string): { readonly publicKey: string };
-  /** Consumes `ticket`: derives the key with the record's salt and KDF and proves (`login`). */
-  login(ticket: number, challenge: LoginChallenge): ProofResult;
+  /**
+   * Derives the key with the record's salt and KDF and proves (`login`). Consumes `ticket`,
+   * unless `hold` is set: then, on success, the ticket keeps the password and the derived key
+   * for `upgrade` (or `discard`); on failure it is freed.
+   */
+  login(ticket: number, challenge: LoginChallenge, hold?: boolean): ProofResult;
+  /**
+   * Consumes a ticket held by `login` (SPEC §9.5): derives the new key pair from its password
+   * (freed here) with a fresh `salt` and the offered `kdf`, then proves `upgrade` with the held
+   * (old) key over the new record (`ACTION`), and frees that key. Returns `X'` and the proof.
+   */
+  upgrade(ticket: number, salt: string, kdf: string, challenge: UpgradeChallenge): UpgradeResult;
   /**
    * Normalizes `username`, then `oldPassword` (field `password`), then `newPassword` (field
    * `newPassword`), and stores both passwords under a new ticket (SPEC §9.3).
@@ -129,6 +164,15 @@ interface Held {
   readonly password: Wasm.NormalizedPassword;
   /** A change's new password, until `deriveNew` has used (and freed) it. */
   newPassword?: Wasm.NormalizedPassword | undefined;
+  /** The key a held `login` derived, until `upgrade` has used (and freed) it. */
+  oldKey?: Wasm.KeyPair | undefined;
+}
+
+/** Frees every handle of a ticket. */
+function release(held: Held): void {
+  held.password.free();
+  held.newPassword?.free();
+  held.oldKey?.free();
 }
 
 /** Runs `fn`, turning a thrown `UnsaidError` into an {@link EngineError}. */
@@ -150,17 +194,16 @@ export function createEngine(wasm: WasmClientApi): Engine {
   let nextTicket = 1;
 
   /** Removes and returns a ticket; the caller must free its password. A change ticket whose
-   * new password was never used is not a valid input to `register`/`login`/`change`: it is freed
-   * and refused. */
+   * new password was never used, or a held login ticket, is not a valid input to
+   * `register`/`login`/`change`: it is freed and refused. */
   function take(ticket: number): Held {
     const held = tickets.get(ticket);
     if (held === undefined) {
       throw new EngineError({ code: "internal_error" });
     }
     tickets.delete(ticket);
-    if (held.newPassword !== undefined) {
-      held.newPassword.free();
-      held.password.free();
+    if (held.newPassword !== undefined || held.oldKey !== undefined) {
+      release(held);
       throw new EngineError({ code: "internal_error" });
     }
     return held;
@@ -223,12 +266,57 @@ export function createEngine(wasm: WasmClientApi): Engine {
       }
     },
 
-    login(ticket, c) {
+    login(ticket, c, hold = false) {
       const held = take(ticket);
-      const key = derive(held, c.realm, c.salt, c.kdf);
-      return proveWith(key, (k) =>
-        wasm.prove(k, "login", undefined, c.realm, held.username, c.mode, undefined, c.challengeId, c.nonce),
+      const run = (k: Wasm.KeyPair): Wasm.Proof =>
+        wasm.prove(k, "login", undefined, c.realm, held.username, c.mode, undefined, c.challengeId, c.nonce);
+      if (!hold) {
+        return proveWith(derive(held, c.realm, c.salt, c.kdf), run);
+      }
+      // Keep the password for the new key and the derived key for the upgrade proof.
+      let key: Wasm.KeyPair | undefined;
+      let proof: Wasm.Proof | undefined;
+      try {
+        key = guard(() => wasm.deriveKeypair(held.password, c.realm, held.username, c.salt, c.kdf));
+        const k = key;
+        proof = guard(() => run(k));
+        const out = { commitment: proof.commitment, response: proof.response };
+        tickets.set(ticket, { username: held.username, password: held.password, oldKey: key });
+        return out;
+      } catch (e) {
+        key?.free();
+        held.password.free();
+        throw e;
+      } finally {
+        proof?.free();
+      }
+    },
+
+    upgrade(ticket, salt, kdf, c) {
+      const held = tickets.get(ticket);
+      const oldKey = held?.oldKey;
+      if (held === undefined || oldKey === undefined) {
+        throw new EngineError({ code: "internal_error" });
+      }
+      tickets.delete(ticket);
+      let publicKey: string;
+      try {
+        const next = deriveFrom(held.password, held.username, c.realm, salt, kdf);
+        try {
+          publicKey = next.publicKey;
+        } finally {
+          next.free();
+        }
+      } catch (e) {
+        oldKey.free();
+        throw e;
+      }
+      // The exact `{salt, kdf, public_key}` the request carries (SPEC §8.1 ACTION).
+      const record = `{"salt":${JSON.stringify(salt)},"kdf":${kdf},"public_key":${JSON.stringify(publicKey)}}`;
+      const proof = proveWith(oldKey, (k) =>
+        wasm.prove(k, "upgrade", record, c.realm, held.username, c.mode, undefined, c.challengeId, c.nonce),
       );
+      return { publicKey, ...proof };
     },
 
     prepareChange(username, oldPassword, newPassword) {
@@ -275,8 +363,7 @@ export function createEngine(wasm: WasmClientApi): Engine {
       const held = tickets.get(ticket);
       if (held !== undefined) {
         tickets.delete(ticket);
-        held.password.free();
-        held.newPassword?.free();
+        release(held);
       }
     },
 

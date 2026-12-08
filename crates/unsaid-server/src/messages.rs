@@ -1,10 +1,10 @@
 //! §8.4 message bodies (JSON) and the §8.5 status/error bodies.
 //!
 //! Requests are strict: only a JSON object; unknown, missing or duplicate fields, wrong types and
-//! `null` for an optional field are `400 invalid_request`. Proof fields of `login/finish` and
-//! `password/change` (`challenge_id`, `commitment`, `response`, `client_binding`) stay strings
-//! here and are decoded by the server, because a bad proof field in a well-formed body is the
-//! uniform 401, not a 400 (SPEC §8.5 exception).
+//! `null` for an optional field are `400 invalid_request`. Proof fields of `login/finish`,
+//! `password/change` and `upgrade` (`challenge_id`, `commitment`, `response`,
+//! `client_binding`) stay strings here and are decoded by the server, because a bad proof field
+//! in a well-formed body is the uniform 401, not a 400 (SPEC §8.5 exception).
 
 use core::fmt;
 
@@ -274,6 +274,82 @@ impl Drop for PasswordResetCompleteRequest {
     fn drop(&mut self) {
         self.token.zeroize();
     }
+}
+
+/// `POST /upgrade` `{challenge_id, commitment, response, client_binding?, new}` (SPEC §9.5).
+///
+/// The proof form only: the `upgrade_token` form for `legacy-bcrypt` records arrives with S17
+/// (SPEC §9.6, D-024); until then a body that carries `upgrade_token` is `400`. Decoding,
+/// redaction and wiping are those of [`PasswordChangeRequest`].
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
+pub struct UpgradeRequest {
+    /// base64url `challenge_id` from the `upgrade` offer of `login/finish`.
+    pub challenge_id: String,
+    /// base64url `R`.
+    pub commitment: String,
+    /// base64url `s`.
+    pub response: String,
+    /// The client binding, if any (SPEC §13.3, OQ-19). Absent means `web-unbound`; `null` is
+    /// refused.
+    #[serde(
+        default,
+        deserialize_with = "some_only",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub client_binding: Option<String>,
+    /// The upgraded record the proof authorizes (the transcript `ACTION`, SPEC §8.1).
+    pub new: NewRecordPayload,
+}
+
+map_only_serde!(UpgradeRequest, "an upgrade request object");
+
+impl fmt::Debug for UpgradeRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UpgradeRequest")
+            .field("challenge_id", &self.challenge_id)
+            .field("commitment", &self.commitment)
+            .field("response", &"<redacted>")
+            .field("client_binding", &self.client_binding)
+            .field("new", &self.new)
+            .finish()
+    }
+}
+
+impl Drop for UpgradeRequest {
+    fn drop(&mut self) {
+        self.response.zeroize();
+    }
+}
+
+/// The `upgrade` offer of a `login/finish` success (SPEC §9.5, OQ-17):
+/// `{kdf, mode, challenge_id, nonce, expires_at}`. `kdf` and `mode` are what the upgraded record
+/// must have; the challenge has purpose `upgrade`. Every field is public.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
+pub struct UpgradeOffer {
+    /// The server's current default KDF parameters.
+    pub kdf: KdfParams,
+    /// Always `schnorr-v1`.
+    pub mode: RecordMode,
+    /// The `upgrade` challenge id.
+    pub challenge_id: ChallengeId,
+    /// Its nonce.
+    pub nonce: Nonce,
+    /// Informational expiry (SPEC §8.5).
+    pub expires_at: Timestamp,
+}
+
+map_only_serde!(UpgradeOffer, "an upgrade offer object");
+
+/// `200 {"status":"ok", upgrade?}`, the `login/finish` success body (SPEC §8.4, §9.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct LoginFinishResponse {
+    /// Always `"ok"`.
+    pub status: &'static str,
+    /// Present only when the record is older than the server's defaults.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upgrade: Option<UpgradeOffer>,
 }
 
 /// `{"status": …}` success bodies (SPEC §8.5).

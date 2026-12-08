@@ -1,4 +1,4 @@
-// `unsaidRouter()` and `requireSession()` (SPEC §8.4, §8.5, §9.1, §9.3, §9.4, §10.1, §10.3–10.7,
+// `unsaidRouter()` and `requireSession()` (SPEC §8.4, §8.5, §9.1, §9.3–9.5, §10.1, §10.3–10.7,
 // §15.2).
 //
 // Protocol work happens in WASM (`unsaid-wasm`'s stateless server helpers, D-042), storage here.
@@ -23,7 +23,10 @@
 //   atomically (401) → expiry, username and purpose (401) → count the attempt before verifying
 //   (429 during backoff, D-041) → load the record → client binding, strict `R`/`s`, equal-work
 //   verification (401) → on a counted 401 at the threshold, lock the record → on success, clear
-//   the counter, ask `onPrimaryAuthSuccess`, replace any session → 200.
+//   the counter, ask `onPrimaryAuthSuccess` → if `done` and the verified record is older than
+//   the defaults (`upgradeParams`, SPEC §9.5), store an `upgrade` challenge for its username →
+//   replace any session → 200 `ok`, with `upgrade: {kdf, mode, challenge_id, nonce, expires_at}`
+//   when offered (never with `second_factor_required`: `/upgrade` needs the session).
 // - `password/change/start`: strict decode, exactly `{}` (400) → live session (401) → the
 //   session user's record (401 if none) → its parameters → store a `change-password` challenge
 //   for its username → 200 in the `login/start` shape. No per-IP bucket (a session is required);
@@ -36,6 +39,15 @@
 //   the new record as `ACTION` (401) → on a counted 401 at the threshold, lock → clear the
 //   counter → compare-and-swap on the `record_rev` just verified (409 if lost) → revoke every
 //   session of the user, then a new session for this browser → 200 + new cookie (SPEC §9.3).
+// - `upgrade`: strict decode with `new` validated first, the KDF window and every cost at least
+//   the default included (400, nothing consumed; an `upgrade_token` is 400 until S17; a malformed
+//   challenge id is 401) → live session (401) → the session user's record (401 if none) → consume
+//   the challenge atomically (401) → expiry, the session user's username and purpose `upgrade`
+//   (401) → count the attempt (429 during backoff) → re-read the record by user id → client
+//   binding, strict `R`/`s`, equal-work verification of the *old* key with the new record as
+//   `ACTION` (401) → on a counted 401 at the threshold, lock → clear the counter →
+//   compare-and-swap on the `record_rev` just verified (409 if lost) → 200 `ok`; sessions are
+//   kept (SPEC §9.5, D-053).
 // - `password/reset/request`: per-IP bucket (429) → strict decode, email normalization (400) → a
 //   fresh reset token on every path → one `issueReset` (one record read and one upsert of the
 //   address's reset entry on every path; 3 mails per address per hour; D-052) → queue the reset
@@ -71,6 +83,7 @@ import {
   resetTtlSecs,
   type PasswordChange,
   type ResetComplete,
+  type Upgrade,
 } from "unsaid-wasm";
 
 import {
@@ -115,6 +128,18 @@ export interface AuthenticatedUser {
   username: string;
 }
 
+/** Argon2id parameters (SPEC §6), as in a record's `kdf`. */
+export interface UnsaidKdfParams {
+  /** Always `"argon2id"`. */
+  alg: "argon2id";
+  /** Memory in KiB. */
+  m_kib: number;
+  /** Iterations. */
+  t: number;
+  /** Parallelism. */
+  p: number;
+}
+
 /** `onPrimaryAuthSuccess`'s answer (SPEC §10.5). */
 export type PrimaryAuthDecision = "done" | "require_second_factor";
 
@@ -140,6 +165,15 @@ export interface UnsaidRouterOptions {
   mail: UnsaidMailer;
   /** Refuse `web-unbound` proofs (SPEC §13.3). Default `false`. */
   requireOriginBinding?: boolean;
+  /**
+   * KDF parameters (SPEC §6, §9.5, D-053). `default` is the current default: the unknown-user
+   * template of `login/start` shows it, and a record with any cost below it is offered an
+   * upgrade to it at login. Default `kdf_v1` (`{alg: "argon2id", m_kib: 19456, t: 2, p: 1}`).
+   * `ceiling` is the top of the accepted window (default `m_kib` 262144, `t` 10, `p` 4); the
+   * default must lie inside the window. Raise `default` only together with the clients' own
+   * `kdf` option, or every new record is upgraded at its first login.
+   */
+  kdf?: { default?: UnsaidKdfParams; ceiling?: UnsaidKdfParams };
   /**
    * Per-IP buckets on `register`, `login/start` and `password/reset/request` (SPEC §10.4), one
    * bucket per endpoint. Default 30 per 60 s.
@@ -371,6 +405,7 @@ const OPTION_KEYS = {
     "stores",
     "mail",
     "requireOriginBinding",
+    "kdf",
     "rateLimit",
     "sessions",
     "onPrimaryAuthSuccess",
@@ -378,6 +413,7 @@ const OPTION_KEYS = {
     "now",
   ],
   mail: ["verifyUrl", "resetUrl", "send"],
+  kdf: ["default", "ceiling"],
   rateLimit: ["ip"],
   "rateLimit.ip": ["capacity", "periodSecs"],
   sessions: ["absoluteSecs", "idleSecs"],
@@ -408,6 +444,13 @@ function checkOptionShape(options: unknown): void {
     if (ip !== undefined) onlyKnownKeys(ip, OPTION_KEYS["rateLimit.ip"], "rateLimit.ip");
   }
   if (o["sessions"] !== undefined) onlyKnownKeys(o["sessions"], OPTION_KEYS.sessions, "sessions");
+  if (o["kdf"] !== undefined) {
+    onlyKnownKeys(o["kdf"], OPTION_KEYS.kdf, "kdf");
+    const kdf = o["kdf"] as Record<string, unknown>;
+    for (const k of ["default", "ceiling"] as const) {
+      if (kdf[k] !== undefined) onlyKnownKeys(kdf[k], ["alg", "m_kib", "t", "p"], `kdf.${k}`);
+    }
+  }
   for (const k of ["realm", "expectedOrigin"] as const) {
     if (typeof o[k] !== "string") throw new TypeError(`unsaidRouter: ${k} must be a string`);
   }
@@ -442,7 +485,7 @@ interface Ctx {
 /**
  * The Unsaid endpoints of SPEC §8.4 that exist so far (`register`, `verify`, `login/start`,
  * `login/finish`, `password/change/start`, `password/change`, `password/reset/request`,
- * `password/reset/complete`), as an Express sub-app:
+ * `password/reset/complete`, `upgrade`), as an Express sub-app:
  * `app.use("/unsaid", unsaidRouter({...}))`.
  * Mounting it also lets `requireSession()` (no argument) find its session store.
  *
@@ -451,7 +494,8 @@ interface Ctx {
  * sent, so run it under a supervisor that restarts it (systemd, a container runtime, pm2).
  *
  * Options are checked at runtime too: an unknown key (at the top level or in `rateLimit`,
- * `rateLimit.ip`, `sessions`) or a value of the wrong type throws a `TypeError`.
+ * `rateLimit.ip`, `sessions`, `kdf`, `kdf.default`, `kdf.ceiling`) or a value of the wrong type
+ * throws a `TypeError`; KDF parameters outside the window throw the WASM `UnsaidError`.
  */
 export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
   checkOptionShape(options);
@@ -483,11 +527,15 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
   const secret = decodeSecret(options.serverSecret);
   let ctx: ServerContext;
   try {
+    const kdfJson = (k: UnsaidKdfParams | undefined): string | undefined =>
+      k === undefined ? undefined : JSON.stringify({ alg: k.alg, m_kib: k.m_kib, t: k.t, p: k.p });
     ctx = new ServerContext(
       options.realm,
       expectedOrigin,
       options.requireOriginBinding ?? false,
       secret,
+      kdfJson(options.kdf?.ceiling),
+      kdfJson(options.kdf?.default),
     );
   } finally {
     secret.fill(0);
@@ -709,11 +757,13 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
         throw new Fault(429, "rate_limited", "account backoff", attempt.retryAfterSecs);
       }
       let userId: string;
+      let verifiedJson: string;
       try {
         // One stringify and one record parse on both paths (R2 I1).
         const record = await users.findByUsername(username);
         const json = JSON.stringify(record);
         userId = ctx.verifyLoginProof(finish, challenge, record === null ? undefined : json);
+        verifiedJson = json;
       } catch (e) {
         // A counted rejection at the threshold locks the record, known name or not (D-041).
         if (attempt.lockIfRejected && classify(e).status === 401) {
@@ -731,13 +781,25 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
       }
       if (decision !== "done") throw new Fault(500, "internal_error", "bad onPrimaryAuthSuccess result");
 
+      // A record older than the defaults is offered an upgrade (SPEC §9.5): its own challenge,
+      // usable only with the session this login creates.
+      const params = ctx.upgradeParams(verifiedJson);
+      let upgrade: Record<string, unknown> | undefined;
+      if (params !== undefined) {
+        const { kdf, mode } = JSON.parse(params) as { kdf: unknown; mode: string };
+        const expiresAt = nowSecs() + CHALLENGE_TTL_SECS;
+        const offer = { id: randomB64(16), nonce: randomB64(32), username, purpose: "upgrade" as const, expiresAt };
+        await challenges.put(offer);
+        upgrade = { kdf, mode, challenge_id: offer.id, nonce: offer.nonce, expires_at: rfc3339(expiresAt) };
+      }
+
       // A fresh token on every login; a session the browser already had is revoked.
       const previous = sessionTokenHash(readSessionCookie(req.headers.cookie) ?? "");
       if (previous !== null) await sessions.revoke(previous);
       const cookie = await newSession(userId);
       emit(c, "ok", { userId });
       res.setHeader("Set-Cookie", cookie);
-      res.status(200).json({ status: "ok" });
+      res.status(200).json(upgrade === undefined ? { status: "ok" } : { status: "ok", upgrade });
     } finally {
       challenge?.free();
       finish.free();
@@ -828,6 +890,59 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
     } finally {
       challenge?.free();
       change.free();
+    }
+  });
+
+  // POST /upgrade (SPEC §9.5, §8.5, §10.4): the proof form (the `upgrade_token` form arrives
+  // with S17). Verify the old key against the current record, swap it with one compare-and-swap;
+  // sessions stay (the password did not change).
+  post("/upgrade", "upgrade", async (body, c, req, res) => {
+    // `new` first: an invalid one is a 400 that consumes nothing (SPEC §8.5).
+    const up: Upgrade = ctx.decodeUpgradeRequest(body);
+    let challenge: StoredChallenge | undefined;
+    try {
+      // OQ-10: the session the offering login created (its user's challenge, below).
+      const userId = await sessionUser(req, c);
+      const username = (await sessionRecord(userId)).username;
+      const stored = await challenges.consume(up.challengeId);
+      if (stored === null) throw new Fault(401, "invalid_credentials", "unknown challenge");
+      challenge = new StoredChallenge(
+        stored.id,
+        stored.nonce,
+        stored.username,
+        stored.purpose,
+        stored.expiresAt,
+      );
+      ctx.checkUpgradeChallenge(up, challenge, username, nowSecs());
+      // Every proof verification counts (SPEC §10.4).
+      const attempt = await limits.beginAttempt(username, nowSecs());
+      if (attempt.kind === "limited") {
+        throw new Fault(429, "rate_limited", "account backoff", attempt.retryAfterSecs);
+      }
+      let expectedRev: number;
+      try {
+        // The record as it is now; its `record_rev` is the compare-and-swap key.
+        const record = await users.findByUserId(userId);
+        ctx.verifyUpgradeProof(up, challenge, username, record === null ? undefined : JSON.stringify(record));
+        // `verifyUpgradeProof` never accepts a missing record.
+        if (record === null) throw new Fault(500, "internal_error", "verified without a record");
+        expectedRev = record.record_rev;
+      } catch (e) {
+        if (attempt.lockIfRejected && classify(e).status === 401) {
+          await users.lock(username, rfc3339(nowSecs()));
+        }
+        throw e;
+      }
+      await limits.recordSuccess(username);
+      const next = JSON.parse(up.newRecord) as NewCredentials;
+      if (!(await users.swapCredentials(userId, expectedRev, next, rfc3339(nowSecs())))) {
+        throw new Fault(409, "conflict", "record changed since verification");
+      }
+      emit(c, "ok");
+      res.status(200).json({ status: "ok" });
+    } finally {
+      challenge?.free();
+      up.free();
     }
   });
 
