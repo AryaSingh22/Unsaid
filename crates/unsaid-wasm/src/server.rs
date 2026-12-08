@@ -8,8 +8,8 @@
 //! wrapper over the same `unsaid-server` function that `Server` itself uses, so the two cannot
 //! drift.
 //!
-//! The order in which a transport calls them for `login/finish` is described once, in the header
-//! comment of `packages/server/src/router.ts` (the normative description, R2 M6). In short:
+//! The order in which a transport calls them is described once, in the header comment of
+//! `packages/server/src/router.ts` (the normative description, R2 M6). For `login/finish`:
 //! [`decode_login_finish_request`], consume the challenge,
 //! [`ServerContext::check_login_challenge`], count the attempt,
 //! [`ServerContext::verify_login_proof`], then lock or clear the counter.
@@ -31,8 +31,8 @@ use unsaid_core::{
 use unsaid_server::{
     AuthFault, Challenge, ChallengePurpose, InternalFault, LOCK_AFTER_FAILURES, LoginFinishRequest,
     LoginStartRequest, NormalizedEmail, RecordMode, RegisterRequest, RequestFault, ServerConfig,
-    ServerError, ServerSecret, Status, UserId, UserRecord, check_challenge, decode_login_proof,
-    decode_request, verify_login_proof,
+    ServerError, ServerSecret, Status, UserId, UserRecord, VerifyRequest, check_challenge,
+    decode_login_proof, decode_request, decode_verify_token, verify_login_proof,
 };
 use wasm_bindgen::prelude::wasm_bindgen;
 use zeroize::Zeroizing;
@@ -185,6 +185,24 @@ pub fn lock_after_failures() -> u32 {
 #[wasm_bindgen(js_name = accountCounterTtlSecs)]
 pub fn account_counter_ttl_secs() -> f64 {
     unsaid_server::ACCOUNT_COUNTER_TTL_SECS as f64
+}
+
+/// How long a `pending_verification` record and its verification token live, in seconds
+/// (24 h, SPEC §9.1). The transport stores `created_at + pendingTtlSecs()` as the deadline.
+#[wasm_bindgen(js_name = pendingTtlSecs)]
+pub fn pending_ttl_secs() -> f64 {
+    unsaid_server::PENDING_TTL_SECS as f64
+}
+
+/// Decodes a `POST /verify` body (UTF-8 JSON bytes, SPEC §8.4, §9.1) and returns the stored
+/// lookup key: base64url SHA-256 of the 32-byte token. The token never leaves WASM.
+///
+/// Throws `400` for a malformed body, and the uniform `401` for a token that is not 32 bytes of
+/// strict base64url (D-050).
+#[wasm_bindgen(js_name = decodeVerifyRequest)]
+pub fn decode_verify_request(body: &[u8]) -> Result<String, WasmError> {
+    let req: VerifyRequest = decode_request(body)?;
+    Ok(decode_verify_token(&req)?.to_base64())
 }
 
 /// The validated `register` request, normalized, as the transport stores it.

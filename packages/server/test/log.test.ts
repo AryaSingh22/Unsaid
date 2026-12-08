@@ -31,8 +31,9 @@ describe("log events (SPEC §10.6)", () => {
   it("carry only the allowed fields, user_ref before auth, user_id after, and no secrets", async () => {
     const h = await harness({ rateLimit: { ip: { capacity: 5, periodSecs: 60 } } });
     await h.register("alice");
+    const verificationToken = await h.tokenFor("alice");
     await h.activate("alice");
-    const secrets: string[] = [PASSWORD, WRONG, SECRET];
+    const secrets: string[] = [PASSWORD, WRONG, SECRET, verificationToken];
     const wrong = await h.login("alice", WRONG);
     expect(wrong.status).toBe(401);
     const s = await h.start("mallory");
@@ -65,6 +66,7 @@ describe("log events (SPEC §10.6)", () => {
     const summary = h.logs.map((e) => [e.event, e.result, e.user_ref ?? e.user_id]);
     expect(summary).toEqual([
       ["register", "check_email", ref("alice")],
+      ["verify", "ok", undefined],
       ["login_start", "ok", ref("alice")],
       ["login_finish", "invalid_credentials", ref("alice")],
       ["login_start", "ok", ref("mallory")],

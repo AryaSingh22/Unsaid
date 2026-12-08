@@ -8,7 +8,8 @@
 use unsaid_core::{ChallengeId, Nonce, NormalizedUsername, Timestamp};
 
 use crate::limit::{IpEndpoint, IpKey};
-use crate::record::UserRecord;
+use crate::record::{UserId, UserRecord};
+use crate::verify::VerificationTokenHash;
 
 /// A store, the clock or the RNG failed. Data-free.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -58,16 +59,30 @@ pub struct Challenge {
     pub expires_at: Timestamp,
 }
 
-/// Result of [`UserStore::insert_if_absent`].
+/// The verification state stored with a new `pending_verification` record (SPEC §9.1, D-028).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InsertOutcome {
-    /// The record was stored.
-    Inserted,
-    /// A record with that username already exists; nothing was changed.
-    AlreadyExists,
+pub struct PendingVerification {
+    /// SHA-256 of the emailed token; the token itself is never stored.
+    pub token_hash: VerificationTokenHash,
+    /// When the record and its token expire ([`crate::PENDING_TTL_SECS`] after registration).
+    /// The record is gone (or counts as gone) from this instant on.
+    pub expires_at: Timestamp,
 }
 
-/// User records, keyed by normalized username (SPEC §7).
+/// Result of [`UserStore::register_pending`] (SPEC §9.1, D-050). It picks the mail; it must
+/// never change the response.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegisterOutcome {
+    /// The pending record was stored, replacing any pending record that held its email or its
+    /// username (rule 3 of [`UserStore::register_pending`]).
+    Created,
+    /// The email belongs to an active or locked record. Nothing was stored.
+    EmailTaken,
+    /// The email is free, but the username is held by another record. Nothing was stored.
+    UsernameTaken,
+}
+
+/// User records, keyed by normalized username, with a unique normalized email (SPEC §7, §9.1).
 pub trait UserStore {
     /// The record for `username`, if any.
     ///
@@ -78,13 +93,43 @@ pub trait UserStore {
         username: &NormalizedUsername,
     ) -> Result<Option<UserRecord>, BackendError>;
 
-    /// Stores `record` unless its username is taken, as **one atomic operation** on both paths
-    /// (an upsert-style write), so a free and a taken username cost the same store work
-    /// (SPEC §10.3, I4).
+    /// Registers `record` (a `pending_verification` record) with its `pending` verification
+    /// state, atomically, following SPEC §9.1 (D-050). A pending record whose `expires_at` is at
+    /// or before `now` counts as absent even if it is still stored. Then, in order:
+    ///
+    /// 1. A present record with `record.email` that is not pending (active or locked) →
+    ///    [`RegisterOutcome::EmailTaken`].
+    /// 2. A present record with `record.username` that is not pending, or that is pending with
+    ///    another email → [`RegisterOutcome::UsernameTaken`] (a pending name stays held until
+    ///    it expires).
+    /// 3. Otherwise remove the records that hold `record.username` or `record.email` (each is
+    ///    pending, or expired), store `record` with `pending`, and return
+    ///    [`RegisterOutcome::Created`]. A replaced record's token dies with it.
+    ///
+    /// Equal work (SPEC §10.3): every outcome costs the same kind and number of store
+    /// operations; a taken path still writes.
     ///
     /// # Errors
     /// [`BackendError`].
-    fn insert_if_absent(&self, record: UserRecord) -> Result<InsertOutcome, BackendError>;
+    fn register_pending(
+        &self,
+        record: UserRecord,
+        pending: PendingVerification,
+        now: Timestamp,
+    ) -> Result<RegisterOutcome, BackendError>;
+
+    /// Email verification (SPEC §9.1), one atomic step: if a `pending_verification` record holds
+    /// `token_hash` and has not expired at `now`, makes it `active`, increments `record_rev`,
+    /// sets `updated_at` to `now`, drops its verification state (so the token is single use),
+    /// and returns its user id. Otherwise changes nothing and returns `None`.
+    ///
+    /// # Errors
+    /// [`BackendError`].
+    fn activate(
+        &self,
+        token_hash: &VerificationTokenHash,
+        now: Timestamp,
+    ) -> Result<Option<UserId>, BackendError>;
 
     /// Locks the account after too many failures (SPEC §10.4): if a record for `username`
     /// exists and is `active`, sets it to `locked`, increments `record_rev` (so an in-flight

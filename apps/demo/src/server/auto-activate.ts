@@ -1,20 +1,26 @@
 /**
- * Demo-only stand-in for email verification (D-045). S13 adds verification to `@unsaid/server`;
- * until then the router stores every new record as `pending_verification`, which can never log
- * in. The demo wraps the user store so a new record is stored `active` instead.
+ * Demo-only shortcut past email verification (D-045, kept by D-050). `@unsaid/server` stores every
+ * new record as `pending_verification` and mails a link; for the throwaway in-memory database the
+ * demo wraps the user store so a record that was actually created is activated at once, with
+ * the same `activate` call `POST /verify` makes.
  *
- * Only the `status` of a record that is actually inserted changes. A taken username still
- * changes nothing, and the register response stays the same either way (SPEC §10.3). This file
- * lives in `apps/demo` on purpose: no library code activates accounts without verification.
+ * A taken name or address still changes nothing, and the register response stays the same either
+ * way (SPEC §10.3). This file lives in `apps/demo` on purpose: no library code activates accounts
+ * without verification.
  */
 
-import type { UserRecordDoc, UserStore } from "@unsaid/server";
+import type { PendingVerification, RegisterOutcome, UserRecordDoc, UserStore } from "@unsaid/server";
 
-/** Wraps `users` so `insertIfAbsent` stores new records as `active`. */
+/** Wraps `users` so a created record is activated right away. */
 export function autoActivate(users: UserStore): UserStore {
   return {
     findByUsername: (username: string) => users.findByUsername(username),
-    insertIfAbsent: (record: UserRecordDoc) => users.insertIfAbsent({ ...record, status: "active" }),
+    registerPending: async (record: UserRecordDoc, pending: PendingVerification): Promise<RegisterOutcome> => {
+      const outcome = await users.registerPending(record, pending);
+      if (outcome === "created") await users.activate(pending.tokenHash, record.created_at);
+      return outcome;
+    },
+    activate: (tokenHash: string, now: string) => users.activate(tokenHash, now),
     lock: (username: string, now: string) => users.lock(username, now),
   };
 }

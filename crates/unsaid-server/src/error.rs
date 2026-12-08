@@ -18,7 +18,7 @@ pub enum RequestFault {
     /// The username fails normalization (SPEC §7.1).
     #[error("username fails normalization: {0}")]
     Username(unsaid_core::Error),
-    /// The email fails normalization (SPEC §7, provisional rule of D-040).
+    /// The email fails normalization (SPEC §7, the rule of D-040 made final by D-050).
     #[error("email fails normalization")]
     Email,
     /// `kdf` lies outside the accepted window (SPEC §6).
@@ -61,6 +61,12 @@ pub enum AuthFault {
     /// Verification failed, the user does not exist, or the record is not active.
     #[error("proof rejected")]
     ProofRejected,
+    /// A verification `token` that is not 32 bytes of strict base64url (SPEC §9.1, D-050).
+    #[error("malformed verification token")]
+    MalformedToken,
+    /// No pending record holds this token: never issued, already used, replaced or expired.
+    #[error("unknown, used or expired verification token")]
+    UnknownToken,
 }
 
 /// A server-side failure (`500`). Logged; the transport chooses the body.

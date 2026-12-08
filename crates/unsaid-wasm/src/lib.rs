@@ -2,7 +2,7 @@
 //! (`--target nodejs`) (SPEC §15, D-007, D-042).
 //!
 //! - **Client** ([`client`]): [`normalize_password`], [`normalize_username`],
-//!   [`derive_keypair`], [`prove`]. Secrets stay in WASM behind opaque handles
+//!   [`normalize_email`], [`derive_keypair`], [`prove`]. Secrets stay in WASM behind opaque handles
 //!   ([`NormalizedPassword`], [`KeyPair`]); `free()` zeroizes them.
 //! - **Server** ([`server`]): stateless helpers for a transport that keeps its own storage
 //!   (the TypeScript server, S11): strict decoders, the fake salt, the client-binding accept set,
@@ -31,14 +31,14 @@ mod error;
 pub mod server;
 
 pub use client::{
-    KeyPair, NormalizedPassword, Proof, derive_keypair, normalize_password, normalize_username,
-    prove,
+    KeyPair, NormalizedPassword, Proof, derive_keypair, normalize_email, normalize_password,
+    normalize_username, prove,
 };
 pub use error::WasmError;
 pub use server::{
     LoginFinish, ServerContext, StoredChallenge, account_counter_ttl_secs, backoff_secs,
     decode_login_finish_request, decode_login_start_request, decode_user_record,
-    lock_after_failures,
+    decode_verify_request, lock_after_failures, pending_ttl_secs,
 };
 
 #[cfg(test)]
@@ -503,5 +503,46 @@ mod tests {
         }
         // A stored challenge's username must already be normalized.
         assert!(StoredChallenge::new(CID, NONCE, "Alice", "login", T0).is_err());
+    }
+    #[test]
+    fn verify_requests_decode_to_the_token_hash() {
+        let token = unsaid_server::VerificationToken::from_bytes([7u8; 32]);
+        let b64 = token.to_base64().to_string();
+        let body = format!(r#"{{"token":"{b64}"}}"#);
+        // SHA-256 of the bytes (checked against `sha2` directly in unsaid-server's verify.rs).
+        let expected = token.hash().to_base64();
+        assert_eq!(decode_verify_request(body.as_bytes()).unwrap(), expected);
+        // A malformed body is 400; a malformed token in a good body is the uniform 401.
+        for (bad, status) in [
+            (r#"{"token":1}"#.to_owned(), 400),
+            (r#"{"token":"a","x":1}"#.to_owned(), 400),
+            ("{".to_owned(), 400),
+            (r#"{"token":"short"}"#.to_owned(), 401),
+            (format!(r#"{{"token":"{b64}="}}"#), 401),
+        ] {
+            let e = decode_verify_request(bad.as_bytes()).unwrap_err();
+            assert_eq!(e.status(), Some(status), "{bad}");
+            let code = if status == 400 {
+                "invalid_request"
+            } else {
+                "invalid_credentials"
+            };
+            assert_eq!(e.code(), code);
+            assert!(!e.reason().contains(&b64));
+        }
+        assert_eq!(pending_ttl_secs(), 86_400.0);
+    }
+
+    #[test]
+    fn normalize_email_matches_the_server_rule() {
+        assert_eq!(
+            normalize_email("  Alice@Example.COM ").unwrap(),
+            "alice@example.com"
+        );
+        for bad in ["", "alice", "a@b@c", "a b@c", "@x"] {
+            let e = normalize_email(bad).unwrap_err();
+            assert_eq!(e.code(), "invalid_email", "{bad:?}");
+            assert_eq!(e.status(), None);
+        }
     }
 }

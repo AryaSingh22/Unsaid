@@ -7,13 +7,58 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use unsaid_core::{ChallengeId, NormalizedUsername, Timestamp};
 
-use crate::record::{Status, UserRecord};
-use crate::store::{BackendError, Challenge, ChallengeStore, Clock, InsertOutcome, UserStore};
+use crate::record::{NormalizedEmail, Status, UserId, UserRecord};
+use crate::store::{
+    BackendError, Challenge, ChallengeStore, Clock, PendingVerification, RegisterOutcome, UserStore,
+};
+use crate::verify::VerificationTokenHash;
 
-/// [`UserStore`] in a mutex-guarded map keyed by normalized username.
+/// A stored record and, while it is pending, its verification state.
+#[derive(Debug)]
+struct Row {
+    record: UserRecord,
+    pending: Option<PendingVerification>,
+}
+
+impl Row {
+    /// A pending record past its deadline counts as absent (SPEC §9.1 step 5).
+    fn expired(&self, now: Timestamp) -> bool {
+        self.record.status == Status::PendingVerification
+            && self.pending.is_some_and(|p| now >= p.expires_at)
+    }
+}
+
+/// The records plus the email and token indexes, kept in step under one mutex.
+#[derive(Debug, Default)]
+struct Users {
+    by_name: HashMap<NormalizedUsername, Row>,
+    by_email: HashMap<NormalizedEmail, NormalizedUsername>,
+    by_token: HashMap<VerificationTokenHash, NormalizedUsername>,
+}
+
+impl Users {
+    fn remove(&mut self, username: &NormalizedUsername) {
+        if let Some(row) = self.by_name.remove(username) {
+            self.by_email.remove(&row.record.email);
+            if let Some(p) = row.pending {
+                self.by_token.remove(&p.token_hash);
+            }
+        }
+    }
+
+    /// The present (not expired) record holding `email`, if any.
+    fn present_by_email(&self, email: &NormalizedEmail, now: Timestamp) -> Option<&Row> {
+        let name = self.by_email.get(email)?;
+        self.by_name.get(name).filter(|r| !r.expired(now))
+    }
+}
+
+/// [`UserStore`] in mutex-guarded maps: records by normalized username, plus a unique email
+/// index and a token-hash index. Implements the rules of [`UserStore::register_pending`] under
+/// one lock, so each call is atomic.
 #[derive(Debug, Default)]
 pub struct InMemoryUserStore {
-    records: Mutex<HashMap<NormalizedUsername, UserRecord>>,
+    users: Mutex<Users>,
 }
 
 impl InMemoryUserStore {
@@ -22,8 +67,8 @@ impl InMemoryUserStore {
         Self::default()
     }
 
-    /// Sets a record's status (the effect of email verification in S13; the S08 lock goes
-    /// through [`UserStore::lock`]).
+    /// Sets a record's status directly, for tests (verification goes through
+    /// [`UserStore::activate`], the lock through [`UserStore::lock`]).
     /// Returns whether the record exists.
     ///
     /// # Errors
@@ -33,8 +78,12 @@ impl InMemoryUserStore {
         username: &NormalizedUsername,
         status: Status,
     ) -> Result<bool, BackendError> {
-        let mut map = self.records.lock().map_err(|_| BackendError::UserStore)?;
-        Ok(map.get_mut(username).map(|r| r.status = status).is_some())
+        let mut users = self.users.lock().map_err(|_| BackendError::UserStore)?;
+        Ok(users
+            .by_name
+            .get_mut(username)
+            .map(|r| r.record.status = status)
+            .is_some())
     }
 }
 
@@ -43,31 +92,90 @@ impl UserStore for InMemoryUserStore {
         &self,
         username: &NormalizedUsername,
     ) -> Result<Option<UserRecord>, BackendError> {
-        let map = self.records.lock().map_err(|_| BackendError::UserStore)?;
-        Ok(map.get(username).cloned())
+        let users = self.users.lock().map_err(|_| BackendError::UserStore)?;
+        Ok(users.by_name.get(username).map(|r| r.record.clone()))
     }
 
-    fn insert_if_absent(&self, record: UserRecord) -> Result<InsertOutcome, BackendError> {
-        let mut map = self.records.lock().map_err(|_| BackendError::UserStore)?;
-        // One `entry` lookup on both paths (SPEC §10.3).
-        match map.entry(record.username.clone()) {
-            Entry::Vacant(slot) => {
-                slot.insert(record);
-                Ok(InsertOutcome::Inserted)
-            }
-            Entry::Occupied(_) => Ok(InsertOutcome::AlreadyExists),
+    fn register_pending(
+        &self,
+        record: UserRecord,
+        pending: PendingVerification,
+        now: Timestamp,
+    ) -> Result<RegisterOutcome, BackendError> {
+        let mut users = self.users.lock().map_err(|_| BackendError::UserStore)?;
+        let email_row = users.present_by_email(&record.email, now);
+        let name_row = users
+            .by_name
+            .get(&record.username)
+            .filter(|r| !r.expired(now));
+        // Rule 1, then rule 2 (trait docs).
+        if email_row.is_some_and(|r| r.record.status != Status::PendingVerification) {
+            return Ok(RegisterOutcome::EmailTaken);
         }
+        if name_row.is_some_and(|r| {
+            r.record.status != Status::PendingVerification || r.record.email != record.email
+        }) {
+            return Ok(RegisterOutcome::UsernameTaken);
+        }
+        // Rule 3: replace whatever pending (or expired) records hold the name or the address.
+        let email_holder = users.by_email.get(&record.email).cloned();
+        if let Some(name) = email_holder {
+            users.remove(&name);
+        }
+        users.remove(&record.username);
+        users
+            .by_email
+            .insert(record.email.clone(), record.username.clone());
+        users
+            .by_token
+            .insert(pending.token_hash, record.username.clone());
+        users.by_name.insert(
+            record.username.clone(),
+            Row {
+                record,
+                pending: Some(pending),
+            },
+        );
+        Ok(RegisterOutcome::Created)
+    }
+
+    fn activate(
+        &self,
+        token_hash: &VerificationTokenHash,
+        now: Timestamp,
+    ) -> Result<Option<UserId>, BackendError> {
+        let mut users = self.users.lock().map_err(|_| BackendError::UserStore)?;
+        let Some(name) = users.by_token.get(token_hash).cloned() else {
+            return Ok(None);
+        };
+        let Some(row) = users.by_name.get_mut(&name) else {
+            return Ok(None);
+        };
+        let live = row.record.status == Status::PendingVerification
+            && row
+                .pending
+                .is_some_and(|p| p.token_hash == *token_hash && now < p.expires_at);
+        if !live {
+            return Ok(None);
+        }
+        row.record.status = Status::Active;
+        row.record.record_rev = row.record.record_rev.wrapping_add(1);
+        row.record.updated_at = now;
+        row.pending = None;
+        let user_id = row.record.user_id;
+        users.by_token.remove(token_hash);
+        Ok(Some(user_id))
     }
 
     fn lock(&self, username: &NormalizedUsername, now: Timestamp) -> Result<(), BackendError> {
-        let mut map = self.records.lock().map_err(|_| BackendError::UserStore)?;
+        let mut users = self.users.lock().map_err(|_| BackendError::UserStore)?;
         // One keyed lookup whether or not the record exists.
-        if let Some(r) = map.get_mut(username)
-            && r.status == Status::Active
+        if let Some(r) = users.by_name.get_mut(username)
+            && r.record.status == Status::Active
         {
-            r.status = Status::Locked;
-            r.record_rev = r.record_rev.wrapping_add(1);
-            r.updated_at = now;
+            r.record.status = Status::Locked;
+            r.record.record_rev = r.record.record_rev.wrapping_add(1);
+            r.record.updated_at = now;
         }
         Ok(())
     }

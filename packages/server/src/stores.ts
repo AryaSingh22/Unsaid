@@ -1,4 +1,4 @@
-// Storage interfaces of the Unsaid router (SPEC §10.4, §10.5, §10.7). `mongoStores` implements
+// Storage interfaces of the Unsaid router (SPEC §9.1, §10.4, §10.5, §10.7). `mongoStores` implements
 // them on MongoDB; any other backend must keep the same atomicity, noted per method.
 
 /** A stored user record (SPEC §7), exactly as `decodeUserRecord` accepts it. */
@@ -17,16 +17,43 @@ export interface UserRecordDoc {
   updated_at: string;
 }
 
-/** User records, keyed by normalized username. */
+/** The verification state stored with a new `pending_verification` record (SPEC §9.1, D-028). */
+export interface PendingVerification {
+  /** base64url SHA-256 of the emailed 32-byte token. The token itself is never stored. */
+  tokenHash: string;
+  /** RFC 3339: `created_at` + 24 h. The record and its token are dead from this instant on. */
+  expiresAt: string;
+}
+
+/** What `registerPending` did (D-050). It picks the mail; it never changes the response. */
+export type RegisterOutcome = "created" | "email_taken" | "username_taken";
+
+/** User records, keyed by normalized username, with a unique normalized email (SPEC §7, §9.1). */
 export interface UserStore {
   /** The record of `username`, or `null`. The router decodes it strictly before use. */
   findByUsername(username: string): Promise<UserRecordDoc | null>;
   /**
-   * Stores `record` unless its username is taken, as **one** atomic write on both paths
-   * (SPEC §10.3): a taken name must cost a write too (same durability wait, R2 I1) and leave
-   * the record unchanged. Resolves `true` if it was stored.
+   * Registers the `pending_verification` `record` with `pending`, following SPEC §9.1 and the
+   * rules of `unsaid-server`'s `UserStore::register_pending` (D-050). "Now" is
+   * `record.created_at`; a pending record whose deadline is at or before it counts as absent.
+   * In order:
+   * 1. a present record with `record.email` that is not pending → `"email_taken"`;
+   * 2. a present record with `record.username` that is not pending, or is pending with another
+   *    email → `"username_taken"`;
+   * 3. otherwise remove the records holding the username or the email (pending or expired),
+   *    store `record` → `"created"`. A replaced record's token dies with it.
+   *
+   * Equal work (SPEC §10.3, R2 I1): the same kind and number of store operations on every
+   * path, and every path writes (same durability wait). Taken paths leave the record unchanged.
    */
-  insertIfAbsent(record: UserRecordDoc): Promise<boolean>;
+  registerPending(record: UserRecordDoc, pending: PendingVerification): Promise<RegisterOutcome>;
+  /**
+   * Email verification (SPEC §9.1), one atomic step: the `pending_verification` record holding
+   * `tokenHash`, if its deadline is after `now` (RFC 3339), becomes `active`, `record_rev` + 1,
+   * `updated_at` = `now`, and loses its verification state (single use). Resolves its
+   * `user_id`, or `null` (and changes nothing) for an unknown, used, replaced or expired token.
+   */
+  activate(tokenHash: string, now: string): Promise<string | null>;
   /**
    * Locks `username` after too many failures (SPEC §10.4, D-041): an `active` record becomes
    * `locked`, `record_rev` + 1, `updated_at` = `now`. One keyed update; a missing, pending or

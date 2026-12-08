@@ -12,7 +12,7 @@ use unsaid_core::{
 use unsaid_server::{
     Admission, Attempt, BackendError, InMemoryChallengeStore, InMemoryUserStore, IpEndpoint, IpKey,
     LoginFinishRequest, LoginStartRequest, LoginStartResponse, ManualClock, RateLimiter,
-    RegisterRequest, Server, ServerConfig, ServerSecret, Status,
+    RegisterRequest, RegistrationMail, Server, ServerConfig, ServerSecret, VerifyRequest,
 };
 
 pub const REALM: &[u8] = b"example.com";
@@ -167,16 +167,22 @@ impl Client {
     }
 }
 
-/// Registers `client` and activates the record (email verification arrives in S13).
+/// Registers `client` and activates the record through `verify` with the mailed token.
 pub fn register_active<L: RateLimiter>(server: &TestServer<L>, client: &Client) {
     let reg = server.register(IP, &client.register_request()).unwrap();
     assert!(reg.created.is_some(), "username was free");
-    assert!(
-        server
-            .users()
-            .set_status(&client.username, Status::Active)
-            .unwrap()
-    );
+    let verified = server.verify(&verify_request(&reg.mail)).unwrap();
+    assert_eq!(Some(verified.user_id), reg.created);
+}
+
+/// The `POST /verify` body for a verification mail's token.
+pub fn verify_request(mail: &RegistrationMail) -> VerifyRequest {
+    match mail {
+        RegistrationMail::Verify { token, .. } => VerifyRequest {
+            token: token.to_base64().to_string(),
+        },
+        other => panic!("expected a verification mail, got {other:?}"),
+    }
 }
 
 /// A proof for an unknown username, made with a random key (an attacker guessing a password

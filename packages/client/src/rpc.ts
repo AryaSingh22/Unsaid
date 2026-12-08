@@ -12,6 +12,7 @@ import { EngineError, type Engine, type EngineFailure, type LoginChallenge, type
 /** Each operation's arguments and result. */
 export interface EngineOps {
   prepare: { args: { username: string; password: string }; result: Prepared };
+  normalizeEmail: { args: { email: string }; result: string };
   register: { args: { ticket: number; realm: string; salt: string; kdf: string }; result: { publicKey: string } };
   login: { args: { ticket: number; challenge: LoginChallenge }; result: ProofResult };
   discard: { args: { ticket: number }; result: null };
@@ -55,6 +56,8 @@ function run(engine: Engine, req: Request): unknown {
   switch (req.op) {
     case "prepare":
       return engine.prepare(req.args.username, req.args.password);
+    case "normalizeEmail":
+      return engine.normalizeEmail(req.args.email);
     case "register":
       return engine.register(req.args.ticket, req.args.realm, req.args.salt, req.args.kdf);
     case "login":
@@ -184,7 +187,9 @@ export class WorkerEngine {
     if (isObject(error) && typeof error["code"] === "string") {
       const field = error["field"];
       const code = error["code"];
-      pending.reject(new EngineError(field === "username" || field === "password" ? { code, field } : { code }));
+      pending.reject(
+        new EngineError(field === "username" || field === "password" || field === "email" ? { code, field } : { code }),
+      );
     } else {
       pending.reject(new EngineError({ code: "internal_error" }));
     }
