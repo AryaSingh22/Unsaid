@@ -297,8 +297,16 @@ class MongoUserStore implements UserStore {
           updated_at: now,
         },
         $inc: { record_rev: 1 },
-        // An upgrade out of wrap mode (SPEC §9.6): the wrap parameters go with the old mode.
-        $unset: { bcrypt: "" },
+        // An upgrade out of wrap mode (SPEC §9.6): the wrap parameters go with the old mode. Any
+        // legacy or OPAQUE data and upgrade token go too, as in `resetCredentials` and the Rust
+        // model (R3 M2): a `schnorr-v1` record carries none of them.
+        $unset: {
+          bcrypt: "",
+          legacy_hash: "",
+          upgrade_token_hash: "",
+          upgrade_token_expires_at: "",
+          opaque_record: "",
+        },
       },
     );
     return r.matchedCount === 1;

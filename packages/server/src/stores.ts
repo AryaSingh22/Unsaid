@@ -111,8 +111,9 @@ export interface UserStore {
    * the record of `userId` is `active` and its `record_rev` is still `expectedRev` (read when the
    * proof was verified), set `salt`, `kdf`, `public_key` from `next`, `mode = "schnorr-v1"`,
    * `record_version = 1`, `record_rev` + 1, `updated_at = now` (RFC 3339), delete `bcrypt` (a
-   * wrapped record's parameters, SPEC §9.6) and resolve `true`; otherwise change nothing and
-   * resolve `false` (the router answers `409 conflict`).
+   * wrapped record's parameters, SPEC §9.6), any legacy (`legacy_hash`) or OPAQUE data and any
+   * upgrade token (R3 M2), and resolve `true`; otherwise change nothing and resolve `false` (the
+   * router answers `409 conflict`).
    */
   swapCredentials(userId: string, expectedRev: number, next: NewCredentials, now: string): Promise<boolean>;
   /**
