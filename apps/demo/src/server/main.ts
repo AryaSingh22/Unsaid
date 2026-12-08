@@ -146,11 +146,15 @@ function render(mail: UnsaidMail): { subject: string; text: string } {
   }
 }
 
-/** Delivers to Mailpit's HTTP send API, or drops the mail and prints only its kind. */
+/**
+ * Delivers to Mailpit's HTTP send API, or drops the mail with a fixed line. The line never names
+ * the mail's kind: next to the request log line, `account_exists` or `username_taken` would tell
+ * a log reader which addresses and names are taken (SPEC §9.1, §10.6; R3 M7).
+ */
 async function sendMail(mail: UnsaidMail): Promise<void> {
   const mailpit = env["MAILPIT_URL"];
   if (mailpit === undefined) {
-    process.stdout.write(`demo: ${mail.kind} mail dropped (set MAILPIT_URL to deliver it to Mailpit)\n`);
+    process.stdout.write("demo: mail dropped (set MAILPIT_URL to deliver it to Mailpit)\n");
     return;
   }
   const { subject, text } = render(mail);
