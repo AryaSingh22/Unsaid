@@ -24,6 +24,7 @@ export {
   type RequestResetInput,
   type UnsaidClient,
   type UnsaidClientOptions,
+  type UnsaidRecordMode,
 } from "./client";
 export {
   isUnsaidClientError,

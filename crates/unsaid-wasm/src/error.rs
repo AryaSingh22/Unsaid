@@ -57,6 +57,25 @@ impl WasmError {
         }
     }
 
+    /// A client-side failure with a stable `code` and a data-free reason (no status).
+    pub(crate) const fn client(code: &'static str, reason: &'static str) -> Self {
+        Self {
+            code,
+            status: None,
+            reason: Cow::Borrowed(reason),
+        }
+    }
+
+    /// A configuration value is refused (no status: a startup error).
+    pub(crate) const fn invalid_config(reason: &'static str) -> Self {
+        Self::client("invalid_config", reason)
+    }
+
+    /// An OPAQUE method was called before `setOpaqueServerSetup` (a transport bug: `500`).
+    pub(crate) const fn opaque_not_configured() -> Self {
+        Self::client("invalid_config", "no OPAQUE server setup loaded")
+    }
+
     /// A stored value (a user record) does not decode: a server-side failure (`500`).
     pub(crate) const fn invalid_record() -> Self {
         Self {

@@ -1,6 +1,7 @@
 //! §8.4 message bodies (SPEC §8.4, §8.5, §16; D-037 (a)): `register`, `verify`, `login/start`,
 //! `login/finish`, `password/change`, `password/reset/request`, `password/reset/complete` and
-//! `legacy/login` requests, both forms of `upgrade` (R3 M9), and the `login/start` response, decoded with `decode_request` exactly as the server does. The two-form `upgrade`
+//! `legacy/login` requests, both forms of `upgrade` (R3 M9), the four OPAQUE requests (SPEC §11,
+//! S20a), and the `login/start` response, decoded with `decode_request` exactly as the server does. The two-form `upgrade`
 //! body (`UpgradeBody`) is checked for no-panic and 400-only.
 //!
 //! Oracles for each type: decoding never panics; a rejection is always `400 invalid_request`;
@@ -19,9 +20,11 @@ use serde_json::Value;
 use unsaid_core::Timestamp;
 use unsaid_server::{
     InMemoryChallengeStore, InMemoryRateLimiter, InMemoryUserStore, LegacyLoginRequest,
-    LoginFinishRequest, LoginStartRequest, LoginStartResponse, ManualClock, PasswordChangeRequest,
-    PasswordResetCompleteRequest, PasswordResetRequest, RegisterRequest, Server, ServerConfig,
-    ServerSecret, UpgradeBody, UpgradeRequest, UpgradeTokenRequest, VerifyRequest, decode_request,
+    LoginFinishRequest, LoginStartRequest, LoginStartResponse, ManualClock,
+    OpaqueLoginFinishRequest, OpaqueLoginStartRequest, OpaqueRegisterFinishRequest,
+    OpaqueRegisterStartRequest, PasswordChangeRequest, PasswordResetCompleteRequest,
+    PasswordResetRequest, RegisterRequest, Server, ServerConfig, ServerSecret, UpgradeBody,
+    UpgradeRequest, UpgradeTokenRequest, VerifyRequest, decode_request,
 };
 
 type FuzzServer =
@@ -74,6 +77,10 @@ fuzz_target!(|data: &[u8]| {
     let _ = check::<PasswordResetRequest>(data, as_value.as_ref());
     let _ = check::<PasswordResetCompleteRequest>(data, as_value.as_ref());
     let _ = check::<UpgradeRequest>(data, as_value.as_ref());
+    let _ = check::<OpaqueRegisterStartRequest>(data, as_value.as_ref());
+    let _ = check::<OpaqueRegisterFinishRequest>(data, as_value.as_ref());
+    let _ = check::<OpaqueLoginStartRequest>(data, as_value.as_ref());
+    let _ = check::<OpaqueLoginFinishRequest>(data, as_value.as_ref());
     if let Err(e) = decode_request::<UpgradeBody>(data) {
         assert_eq!(e.status(), 400, "decode failures are 400");
     }

@@ -67,7 +67,7 @@ use crate::error::WasmError;
 
 /// A unix time in whole seconds from JS (`Math.floor(Date.now() / 1000)`), strictly: finite,
 /// integral, within [`Timestamp`]'s range.
-fn timestamp(secs: f64) -> Result<Timestamp, WasmError> {
+pub(crate) fn timestamp(secs: f64) -> Result<Timestamp, WasmError> {
     let max = Timestamp::MAX.unix_seconds() as f64;
     if !secs.is_finite() || secs < 0.0 || secs.fract() != 0.0 || secs > max {
         return Err(WasmError::invalid_argument(
@@ -78,7 +78,7 @@ fn timestamp(secs: f64) -> Result<Timestamp, WasmError> {
 }
 
 /// A username that must already be normalized (a stored value).
-fn stored_username(username: &str) -> Result<NormalizedUsername, WasmError> {
+pub(crate) fn stored_username(username: &str) -> Result<NormalizedUsername, WasmError> {
     match normalize_username(username) {
         Ok(u) if u.as_str() == username => Ok(u),
         _ => Err(WasmError::invalid_argument(
@@ -371,7 +371,7 @@ pub fn decode_user_record(json: &str) -> Result<String, WasmError> {
     serde_json::to_string(&record).map_err(|_| WasmError::invalid_record())
 }
 
-fn parse_record(json: &str) -> Result<UserRecord, WasmError> {
+pub(crate) fn parse_record(json: &str) -> Result<UserRecord, WasmError> {
     serde_json::from_str(json).map_err(|_| WasmError::invalid_record())
 }
 
@@ -537,7 +537,7 @@ pub fn wrap_legacy_record(
 /// shape of a real record (`.invalid` is reserved, RFC 2606).
 const TEMPLATE_EMAIL: &str = "unknown@unsaid.invalid";
 
-fn invariant() -> WasmError {
+pub(crate) fn invariant() -> WasmError {
     WasmError::from(ServerError::Internal(InternalFault::Invariant))
 }
 
@@ -546,6 +546,10 @@ fn invariant() -> WasmError {
 pub struct ServerContext {
     config: ServerConfig,
     secret: ServerSecret,
+    /// `REALM` as text, for the OPAQUE identifiers (D-062 (4)).
+    pub(crate) realm: String,
+    /// The OPAQUE half (SPEC §11), once [`ServerContext::set_opaque_server_setup`] ran.
+    pub(crate) opaque: Option<unsaid_opaque::OpaqueServer>,
 }
 
 #[wasm_bindgen]
@@ -586,7 +590,12 @@ impl ServerContext {
         if let Some(json) = default_kdf {
             config = config.with_default_kdf(parse_kdf(&json)?)?;
         }
-        Ok(Self { config, secret })
+        Ok(Self {
+            config,
+            secret,
+            realm: realm.to_owned(),
+            opaque: None,
+        })
     }
 
     /// Sets how long a wrapped (`schnorr-bcrypt-wrap-v1`) record may wait for its upgrade, in
@@ -656,6 +665,7 @@ impl ServerContext {
             ),
             legacy_hash: None,
             bcrypt: None,
+            opaque_record: None,
             email: NormalizedEmail::parse(TEMPLATE_EMAIL).ok_or_else(invariant)?,
             status: Status::PendingVerification,
             record_rev: 0,

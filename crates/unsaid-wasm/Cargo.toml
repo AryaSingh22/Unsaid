@@ -13,6 +13,12 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 unsaid-core = { path = "../unsaid-core" }
 unsaid-server = { path = "../unsaid-server" }
+# OPAQUE mode (SPEC §11, S20a, D-063): opaque-ke behind the `unsaid-opaque` wrapper.
+unsaid-opaque = { path = "../unsaid-opaque" }
+# `OsRng` for the OPAQUE state machines (rand_core 0.6, the version opaque-ke 4.x takes). Already
+# in the tree through unsaid-core and unsaid-server; `getrandom` is backed by
+# `crypto.getRandomValues` on wasm32 (unsaid-core enables getrandom's `js` feature).
+rand_core = { version = "0.6", features = ["getrandom"] }
 # One WASM build for browser and Node (D-007). Exact pin: the JS glue that wasm-pack generates
 # must come from the same wasm-bindgen-cli version, so an upgrade is always deliberate (D-042).
 wasm-bindgen = "=0.2.129"

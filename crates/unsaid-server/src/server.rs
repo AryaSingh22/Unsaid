@@ -309,6 +309,7 @@ where
             public_key: Some(req.public_key),
             legacy_hash: None,
             bcrypt: None,
+            opaque_record: None,
             email: email.clone(),
             status: Status::PendingVerification,
             record_rev: 0,
@@ -944,8 +945,9 @@ impl StartParams {
 /// The `salt`, `kdf`, mode and `bcrypt` that `login/start` and `password/change/start` answer
 /// (SPEC §8.4, §10.2): a Schnorr record's own (a wrapped one with its `bcrypt` cost and salt,
 /// SPEC §9.6); for an unknown username the fake template (fake salt, default `kdf`,
-/// `schnorr-v1`, no `bcrypt`); for a `legacy-bcrypt` record, which has neither salt nor `kdf`,
-/// the template's salt and `kdf` with its own mode (SPEC §9.6 step 1).
+/// `schnorr-v1`, no `bcrypt`); for a `legacy-bcrypt` or `opaque-v1` record, which has neither
+/// salt nor `kdf`, the template's salt and `kdf` with its own mode (SPEC §9.6 step 1; for
+/// `opaque-v1` the client then runs `/opaque/login/*`, D-063).
 pub fn start_params(
     config: &ServerConfig,
     fake_salt: unsaid_core::Salt,
@@ -1082,8 +1084,13 @@ pub fn check_new_record(
 /// login (SPEC §9.5): its `record_version` is below [`UserRecord::VERSION`], its mode is not
 /// `schnorr-v1`, or any of its KDF costs is below the matching cost of the current default
 /// `kdf` (D-053). A record whose costs all reach the default is never offered one, even if they
-/// differ from it.
+/// differ from it. An `opaque-v1` record is never offered one (D-063): it has no Schnorr key to
+/// prove with, it logs in only through `/opaque/login/*`, and moving it to `schnorr-v1` would
+/// lose OPAQUE's breach resistance.
 pub fn upgrade_due(config: &ServerConfig, record: &UserRecord) -> bool {
+    if record.mode == RecordMode::OpaqueV1 {
+        return false;
+    }
     record.record_version < UserRecord::VERSION
         || record.mode != RecordMode::SchnorrV1
         || !record

@@ -717,7 +717,6 @@ describe("configuration", () => {
     const unknown: [Record<string, unknown>, string][] = [
       [{ ...base, policy: { requireProof: true } }, "policy"],
       [{ ...base, mail: { ...mail, from: "x" } }, "mail.from"],
-      [{ ...base, opaqueServerSetup: "x" }, "opaqueServerSetup"],
       [{ ...base, requireOriginBindings: true }, "requireOriginBindings"],
       [{ ...base, rateLimit: { ipp: { capacity: 1, periodSecs: 1 } } }, "rateLimit.ipp"],
       [{ ...base, rateLimit: { ip: { capacity: 1, periodSecs: 1, burst: 2 } } }, "rateLimit.ip.burst"],
@@ -727,6 +726,9 @@ describe("configuration", () => {
       expect(() => loose(opts), name).toThrow(new TypeError(`unsaidRouter: unknown option ${name}`));
     }
     for (const [i, opts] of [
+      // Accepted since S20a (D-063); a wrong type or length still throws.
+      { ...base, opaqueServerSetup: "x" },
+      { ...base, opaqueServerSetup: 42 },
       { ...base, requireOriginBinding: "false" },
       { ...base, requireOriginBinding: 1 },
       { ...base, onPrimaryAuthSuccess: "done" },

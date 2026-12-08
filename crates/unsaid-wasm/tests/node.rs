@@ -203,3 +203,80 @@ fn fresh_proofs_differ_and_all_verify() {
         .unwrap();
     }
 }
+
+/// OPAQUE register + login under Node (SPEC §11, S20a): `crypto.getRandomValues` for the OPRF
+/// blinds and ephemeral keys, the `kdf_v1` KSF in WASM, and the thrown error of a wrong password.
+#[wasm_bindgen_test]
+fn opaque_register_and_login_under_node() {
+    use unsaid_wasm::{
+        decode_opaque_login_finish_request, decode_opaque_login_start_request,
+        generate_opaque_server_setup, opaque_login_finish, opaque_login_start,
+        opaque_register_finish, opaque_register_start,
+    };
+    const REALM: &str = "example.com";
+    const CID: &str = "ICEiIyQlJicoKSorLC0uLw";
+    let mut ctx = ServerContext::new(REALM, ORIGIN, false, vec![0x42; 32], None, None).unwrap();
+    ctx.set_opaque_server_setup(generate_opaque_server_setup())
+        .unwrap();
+    let pw = normalize_password("correct horse battery staple".to_owned()).unwrap();
+
+    let reg = opaque_register_start(&pw).unwrap();
+    let body = serde_json::json!({"username": "Alice", "request": reg.message()}).to_string();
+    let start: Value =
+        serde_json::from_str(&ctx.opaque_register_start(body.as_bytes()).unwrap()).unwrap();
+    let upload = opaque_register_finish(reg, &pw, REALM, "Alice", s(&start, "response")).unwrap();
+    let body =
+        serde_json::json!({"username": "Alice", "email": "alice@example.com", "upload": upload})
+            .to_string();
+    let out: Value = serde_json::from_str(
+        &ctx.decode_opaque_register_finish_request(body.as_bytes())
+            .unwrap(),
+    )
+    .unwrap();
+    let record = format!(
+        r#"{{"record_version":1,"mode":"opaque-v1","username":"alice","user_id":"{USER_ID}","opaque_record":"{}","email":"alice@example.com","status":"active","record_rev":0,"created_at":"2027-01-15T08:00:00Z","updated_at":"2027-01-15T08:00:00Z"}}"#,
+        s(&out, "opaque_record")
+    );
+
+    let login = |password: &str| -> Result<String, WasmError> {
+        let p = normalize_password(password.to_owned()).unwrap();
+        let client = opaque_login_start(&p).unwrap();
+        let body =
+            serde_json::json!({"username": "alice", "request": client.message()}).to_string();
+        let req = decode_opaque_login_start_request(body.as_bytes()).unwrap();
+        let started = ctx.opaque_login_start(&req, Some(record.clone())).unwrap();
+        let fin = opaque_login_finish(client, &p, REALM, "alice", &started.response())?;
+        let body =
+            serde_json::json!({"challenge_id": CID, "username": "alice", "finalization": fin})
+                .to_string();
+        let finish = decode_opaque_login_finish_request(body.as_bytes()).unwrap();
+        ctx.verify_opaque_login(
+            &finish,
+            CID,
+            "alice",
+            "opaque-login",
+            NOW + 60.0,
+            &started.state(),
+            Some(record.clone()),
+            NOW,
+        )
+    };
+    assert_eq!(login("correct horse battery staple").unwrap(), USER_ID);
+
+    // A wrong password fails on the client, as a thrown `UnsaidError` with no status.
+    let err: JsValue = login("incorrect horse battery staple").unwrap_err().into();
+    let err: js_sys::Error = err.dyn_into().unwrap();
+    assert_eq!(String::from(err.name()), "UnsaidError");
+    assert_eq!(
+        Reflect::get(&err, &JsValue::from_str("code"))
+            .unwrap()
+            .as_string()
+            .as_deref(),
+        Some("invalid_credentials")
+    );
+    assert!(
+        Reflect::get(&err, &JsValue::from_str("status"))
+            .unwrap()
+            .is_undefined()
+    );
+}

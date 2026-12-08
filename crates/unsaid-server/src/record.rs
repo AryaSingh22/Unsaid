@@ -1,14 +1,15 @@
 //! The stored user record (SPEC §7).
 //!
-//! Modes so far: `schnorr-v1` (S07), `legacy-bcrypt` (S17, SPEC §9.6, D-024, D-054) and
-//! `schnorr-bcrypt-wrap-v1` (S18, SPEC §9.6 instant wrapping, D-055). `opaque-v1` and its field
-//! arrive with S19; until then a stored record of that mode fails to decode instead of being
-//! misread.
+//! Modes: `schnorr-v1` (S07), `legacy-bcrypt` (S17, SPEC §9.6, D-024, D-054),
+//! `schnorr-bcrypt-wrap-v1` (S18, SPEC §9.6 instant wrapping, D-055) and `opaque-v1` (S20a,
+//! SPEC §11, D-063).
 //!
 //! The fields a record carries depend on its mode, and decoding enforces it: a `schnorr-v1`
-//! record has `salt`, `kdf` and `public_key` and neither `legacy_hash` nor `bcrypt`; a
-//! `schnorr-bcrypt-wrap-v1` record has the same three plus `bcrypt`; a `legacy-bcrypt` record
-//! has `legacy_hash` and none of the others (SPEC §7: "schnorr modes only", "wrap mode only").
+//! record has `salt`, `kdf` and `public_key` and none of `legacy_hash`, `bcrypt`,
+//! `opaque_record`; a `schnorr-bcrypt-wrap-v1` record has the same three plus `bcrypt`; a
+//! `legacy-bcrypt` record has `legacy_hash` and none of the others; an `opaque-v1` record has
+//! `opaque_record` and none of the others (SPEC §7: "schnorr modes only", "wrap mode only",
+//! "opaque mode only").
 
 use core::fmt;
 
@@ -158,6 +159,79 @@ impl<'de> Deserialize<'de> for NormalizedEmail {
     }
 }
 
+/// An `opaque-v1` record's `opaque_record` (SPEC §7, §11): opaque-ke's serialized
+/// `ServerRegistration` for `UnsaidOpaqueV1`, exactly [`OpaqueRecordBytes::LEN`] bytes, base64url
+/// in JSON.
+///
+/// This crate does not depend on opaque-ke (D-063): it checks the length and the canonical
+/// encoding only. The OPAQUE layer (`unsaid-opaque`'s `OpaqueRecord::from_bytes`, called by the
+/// WASM exports) decodes the group elements strictly when the record is used, and a record that
+/// fails there is a server-side error (`500`). The record holds no password-equivalent on its own
+/// (offline guessing also needs the server's OPAQUE setup), but it contains the user's masking key,
+/// so `Debug` is redacted.
+#[derive(Clone, PartialEq, Eq)]
+pub struct OpaqueRecordBytes(Box<[u8; OpaqueRecordBytes::LEN]>);
+
+impl OpaqueRecordBytes {
+    /// Length in bytes (opaque-ke 4.0.1 `ServerRegistration<UnsaidOpaqueV1>`, D-062).
+    pub const LEN: usize = 192;
+
+    /// Wraps raw bytes (the output of OPAQUE `register_finish`).
+    pub fn from_bytes(bytes: [u8; Self::LEN]) -> Self {
+        Self(Box::new(bytes))
+    }
+
+    /// The raw bytes.
+    pub fn as_bytes(&self) -> &[u8; Self::LEN] {
+        &self.0
+    }
+
+    /// Strict base64url decode of exactly [`Self::LEN`] bytes.
+    ///
+    /// # Errors
+    /// The core decoder's [`unsaid_core::Error`].
+    pub fn from_base64(s: &str) -> Result<Self, unsaid_core::Error> {
+        decode_array(s).map(Self::from_bytes)
+    }
+
+    /// base64url (no padding).
+    pub fn to_base64(&self) -> String {
+        encode(self.0.as_slice())
+    }
+}
+
+impl fmt::Debug for OpaqueRecordBytes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("OpaqueRecordBytes(<redacted>)")
+    }
+}
+
+impl Serialize for OpaqueRecordBytes {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.to_base64())
+    }
+}
+
+impl<'de> Deserialize<'de> for OpaqueRecordBytes {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+
+        impl Visitor<'_> for V {
+            type Value = OpaqueRecordBytes;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a base64url string encoding an OPAQUE record")
+            }
+
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<OpaqueRecordBytes, E> {
+                OpaqueRecordBytes::from_base64(v).map_err(E::custom)
+            }
+        }
+
+        d.deserialize_str(V)
+    }
+}
+
 string_enum! {
     /// A record's `mode` (SPEC §3, §7). The modes known so far (module docs).
     pub enum RecordMode {
@@ -169,18 +243,21 @@ string_enum! {
         /// `"schnorr-bcrypt-wrap-v1"`: a legacy account wrapped by `tools/migrate-bcrypt`; its key
         /// is derived from the old bcrypt digest (SPEC §9.6 instant wrapping, D-055).
         SchnorrBcryptWrapV1 = "schnorr-bcrypt-wrap-v1",
+        /// `"opaque-v1"`: an OPAQUE account (SPEC §11, Mode 3); it holds `opaque_record` and logs
+        /// in through `/opaque/login/*`, never with a Schnorr proof.
+        OpaqueV1 = "opaque-v1",
     }
 }
 
 impl RecordMode {
     /// The transcript `mode` for proofs against this record (SPEC §8.1), or `None` for a mode
-    /// with no Schnorr key (`legacy-bcrypt`: proofs against it are checked against the dummy
-    /// key in the `schnorr-v1` transcript and always fail, like an unknown user's).
+    /// with no Schnorr key (`legacy-bcrypt`, `opaque-v1`: proofs against it are checked against
+    /// the dummy key in the `schnorr-v1` transcript and always fail, like an unknown user's).
     pub const fn proof_mode(&self) -> Option<Mode> {
         match self {
             Self::SchnorrV1 => Some(Mode::SchnorrV1),
             Self::SchnorrBcryptWrapV1 => Some(Mode::SchnorrBcryptWrapV1),
-            Self::LegacyBcrypt => None,
+            Self::LegacyBcrypt | Self::OpaqueV1 => None,
         }
     }
 }
@@ -260,6 +337,13 @@ pub struct UserRecord {
         skip_serializing_if = "Option::is_none"
     )]
     pub bcrypt: Option<WrapParams>,
+    /// opaque-ke's `ServerRegistration` (`opaque-v1` only, SPEC §7, §11).
+    #[serde(
+        default,
+        deserialize_with = "some_only",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub opaque_record: Option<OpaqueRecordBytes>,
     /// Normalized email (verification, reset, unlock; D-025).
     pub email: NormalizedEmail,
     /// Account status.
@@ -321,10 +405,12 @@ impl UserRecord {
         let schnorr = self.salt.is_some() && self.kdf.is_some() && self.public_key.is_some();
         let none = self.salt.is_none() && self.kdf.is_none() && self.public_key.is_none();
         let (hash, wrap) = (self.legacy_hash.is_some(), self.bcrypt.is_some());
+        let opaque = self.opaque_record.is_some();
         match self.mode {
-            RecordMode::SchnorrV1 => schnorr && !hash && !wrap,
-            RecordMode::SchnorrBcryptWrapV1 => schnorr && !hash && wrap,
-            RecordMode::LegacyBcrypt => none && hash && !wrap,
+            RecordMode::SchnorrV1 => schnorr && !hash && !wrap && !opaque,
+            RecordMode::SchnorrBcryptWrapV1 => schnorr && !hash && wrap && !opaque,
+            RecordMode::LegacyBcrypt => none && hash && !wrap && !opaque,
+            RecordMode::OpaqueV1 => none && !hash && !wrap && opaque,
         }
     }
 }
@@ -354,6 +440,7 @@ mod tests {
             public_key: Some(sk.public_key()),
             legacy_hash: None,
             bcrypt: None,
+            opaque_record: None,
             email: NormalizedEmail::parse("alice@example.com").unwrap(),
             status: Status::Active,
             record_rev: 0,
@@ -550,6 +637,78 @@ mod tests {
         for b in &bad {
             assert!(serde_json::from_str::<UserRecord>(b).is_err(), "{b}");
         }
+    }
+
+    #[test]
+    fn opaque_record_shape() {
+        let r = UserRecord {
+            mode: RecordMode::OpaqueV1,
+            salt: None,
+            kdf: None,
+            public_key: None,
+            opaque_record: Some(OpaqueRecordBytes::from_bytes([3; OpaqueRecordBytes::LEN])),
+            ..record()
+        };
+        let json = serde_json::to_string(&r).unwrap();
+        assert_eq!(serde_json::from_str::<UserRecord>(&json).unwrap(), r);
+        assert!(json.contains(r#""mode":"opaque-v1""#));
+        assert!(json.contains(r#""opaque_record":"AwMD"#));
+        assert!(!json.contains("salt") && !json.contains("public_key") && !json.contains("kdf"));
+        assert_eq!(r.mode.proof_mode(), None);
+        assert_eq!(r.schnorr(), None);
+        assert!(
+            !format!("{r:?}").contains("AwMD"),
+            "Debug redacts the record"
+        );
+
+        let good: serde_json::Value = serde_json::to_value(&r).unwrap();
+        let edit = |f: &dyn Fn(&mut serde_json::Map<String, serde_json::Value>)| {
+            let mut v = good.clone();
+            f(v.as_object_mut().unwrap());
+            serde_json::to_string(&v).unwrap()
+        };
+        let short = encode(&[3u8; OpaqueRecordBytes::LEN - 1]);
+        let long = encode(&[3u8; OpaqueRecordBytes::LEN + 1]);
+        let bad = [
+            edit(&|m| {
+                m.remove("opaque_record");
+            }),
+            edit(&|m| {
+                m.insert("opaque_record".into(), serde_json::Value::Null);
+            }),
+            edit(&|m| {
+                m.insert("opaque_record".into(), short.clone().into());
+            }),
+            edit(&|m| {
+                m.insert("opaque_record".into(), long.clone().into());
+            }),
+            // Padding is not canonical base64url.
+            edit(&|m| {
+                let s = m["opaque_record"].as_str().unwrap().to_owned();
+                m.insert("opaque_record".into(), format!("{s}==").into());
+            }),
+            // Schnorr fields, a legacy hash or wrap parameters on an OPAQUE record.
+            edit(&|m| {
+                m.insert("salt".into(), Salt::from_bytes([1; 16]).to_base64().into());
+            }),
+            edit(&|m| {
+                m.insert("legacy_hash".into(), LEGACY.into());
+            }),
+            // Another mode with an OPAQUE record.
+            edit(&|m| {
+                m.insert("mode".into(), "legacy-bcrypt".into());
+                m.insert("legacy_hash".into(), LEGACY.into());
+            }),
+        ];
+        for b in &bad {
+            assert!(serde_json::from_str::<UserRecord>(b).is_err(), "{b}");
+        }
+        // A schnorr-v1 record that also carries an OPAQUE record.
+        let mut both = serde_json::to_value(record()).unwrap();
+        both.as_object_mut()
+            .unwrap()
+            .insert("opaque_record".into(), good["opaque_record"].clone());
+        assert!(serde_json::from_value::<UserRecord>(both).is_err());
     }
 
     #[test]

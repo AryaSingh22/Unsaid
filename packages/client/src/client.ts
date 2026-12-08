@@ -20,6 +20,7 @@ import { UnsaidClientError, toErrorCode, type UnsaidErrorCode } from "./errors";
 import { WorkerEngine, type WorkerLike } from "./rpc";
 import {
   LEGACY_MODE,
+  OPAQUE_MODE,
   SUPPORTED_MODE,
   WRAP_MODE,
   decodeChangePassword,
@@ -28,6 +29,9 @@ import {
   decodeLegacyUpgradeOffer,
   decodeLoginFinish,
   decodeLoginStart,
+  decodeOpaqueLoginFinish,
+  decodeOpaqueLoginStart,
+  decodeOpaqueRegisterStart,
   decodeRegister,
   decodeRequestReset,
   decodeUpgrade,
@@ -56,6 +60,9 @@ export interface KdfParams {
 /** `kdf_v1`, the default for new records (SPEC §6): the OWASP baseline. */
 export const DEFAULT_KDF: KdfParams = Object.freeze({ alg: "argon2id", m_kib: 19456, t: 2, p: 1 });
 
+/** The record modes a client can register new accounts in (SPEC §3). */
+export type UnsaidRecordMode = "schnorr-v1" | "opaque-v1";
+
 /** Options of {@link createUnsaidClient}. */
 export interface UnsaidClientOptions {
   /** The deployment's permanent `REALM` (SPEC §6, §8.1). Never taken from a server response. */
@@ -64,6 +71,15 @@ export interface UnsaidClientOptions {
   readonly baseUrl?: string;
   /** KDF parameters for new records. Default {@link DEFAULT_KDF}; must be inside the window. */
   readonly kdf?: KdfParams;
+  /**
+   * The mode `register` creates accounts in (SPEC §3, §11, D-063). Default `"schnorr-v1"`.
+   * `"opaque-v1"` registers through `/opaque/register/*` (Mode 3: mutual authentication, and a
+   * stolen database alone allows no offline guessing; the server needs `opaqueServerSetup`). It
+   * only picks the mode of *new* records: `login` always follows the mode `login/start` answers,
+   * so one client logs in Schnorr and OPAQUE accounts alike. `kdf` does not apply to OPAQUE
+   * records, whose key-stretching parameters are fixed at `kdf_v1` (D-062).
+   */
+  readonly mode?: UnsaidRecordMode;
   /** `fetch` credentials mode, so the session cookie is stored. Default `"same-origin"`. */
   readonly credentials?: RequestCredentials;
   /** The `fetch` to use. Default `globalThis.fetch`. */
@@ -142,7 +158,9 @@ export interface CompleteResetInput {
 export interface UnsaidClient {
   /**
    * Registers: picks a fresh salt, derives `X` and posts `register`. Resolves with
-   * `check_email` whether or not the name or address was free (SPEC §10.3).
+   * `check_email` whether or not the name or address was free (SPEC §10.3). With
+   * `mode: "opaque-v1"` it runs OPAQUE registration instead (`/opaque/register/start|finish`,
+   * SPEC §11): the same answer, and the password never leaves the worker either way.
    */
   register(input: RegisterInput): Promise<RegisterResult>;
   /**
@@ -168,6 +186,12 @@ export interface UnsaidClient {
    * (D-058): the client derives the new key at once (the password leaves the worker as usual)
    * and keeps only the public new record and the token. Once the app's second factor has
    * created the session, call {@link UnsaidClient.finishUpgrade} to migrate the account.
+   *
+   * An OPAQUE account (`login/start` answers `opaque-v1`, SPEC §11) logs in through
+   * `/opaque/login/start|finish` instead (D-063): the worker runs OPAQUE with the normalized
+   * password and also authenticates the server; a server that cannot prove it holds the account's
+   * OPAQUE setup rejects like a wrong password (`invalid_credentials`), before `finish` is sent.
+   * OPAQUE accounts are never offered an upgrade.
    *
    * An account wrapped by `tools/migrate-bcrypt` (`login/start` answers `schnorr-bcrypt-wrap-v1`
    * with `bcrypt: {cost, salt}`, SPEC §9.6) logs in with a proof as usual; the worker derives its
@@ -228,6 +252,7 @@ function checkOptions(o: UnsaidClientOptions): void {
     o.realm.length > 0 &&
     (o.baseUrl === undefined || typeof o.baseUrl === "string") &&
     (o.legacyLogin === undefined || typeof o.legacyLogin === "boolean") &&
+    (o.mode === undefined || o.mode === SUPPORTED_MODE || o.mode === OPAQUE_MODE) &&
     (o.kdf === undefined ||
       (o.kdf.alg === "argon2id" && isPositiveInt(o.kdf.m_kib) && isPositiveInt(o.kdf.t) && isPositiveInt(o.kdf.p)));
   if (!ok) {
@@ -252,6 +277,12 @@ const REGISTER_REMAP = {
   invalid_argument: "invalid_config",
   empty_string: "invalid_config",
   too_long: "invalid_config",
+} as const;
+
+/** In the OPAQUE flows, the server's messages are untrusted input; the realm is our own option. */
+const OPAQUE_REMAP = {
+  invalid_encoding: "invalid_response",
+  invalid_argument: "invalid_config",
 } as const;
 
 /** In `login`, the salt, challenge id, nonce and KDF JSON came from the server. */
@@ -295,6 +326,8 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
   const credentials = options.credentials ?? "same-origin";
   const doFetch = options.fetch ?? ((input: string, init: RequestInit) => globalThis.fetch(input, init));
   const engine = new WorkerEngine(options.worker ?? defaultWorker);
+  /** The mode of new records (D-063). */
+  const registerOpaque = options.mode === OPAQUE_MODE;
   /** Whether a `legacy-bcrypt` answer may make us send the typed password (D-057). */
   const allowLegacyLogin = options.legacyLogin === true;
   /** The normalized username of the last successful `login` (public; for `changePassword`). */
@@ -431,6 +464,60 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
     }
   }
 
+  /**
+   * Registers through `/opaque/register/start|finish` (SPEC §11, D-063) with a prepared ticket,
+   * which is consumed. The password never leaves the worker; the server stores the upload.
+   */
+  async function opaqueRegister(prepared: Prepared, email: string): Promise<RegisterResult> {
+    let unconsumed: number | undefined = prepared.ticket;
+    try {
+      const { message } = await engine
+        .call("opaqueRegisterStart", { ticket: prepared.ticket })
+        .catch((e: unknown) => {
+          throw fromEngine(e, REGISTER_REMAP);
+        });
+      const start = decodeOpaqueRegisterStart(
+        await post("/opaque/register/start", { username: prepared.username, request: message }, 200),
+      );
+      // From here the worker owns the ticket: `opaqueRegisterFinish` frees it whatever happens.
+      unconsumed = undefined;
+      const { upload } = await engine
+        .call("opaqueRegisterFinish", { ticket: prepared.ticket, realm, response: start.response })
+        .catch((e: unknown) => {
+          throw fromEngine(e, OPAQUE_REMAP);
+        });
+      return decodeRegister(
+        await post("/opaque/register/finish", { username: prepared.username, email, upload }, 202),
+      );
+    } finally {
+      // Wipes the password if the flow stopped before the worker took the ticket.
+      if (unconsumed !== undefined) await engine.call("discard", { ticket: unconsumed }).catch(() => undefined);
+    }
+  }
+
+  /**
+   * Logs in through `/opaque/login/start|finish` (SPEC §11, D-063) with a prepared ticket, which
+   * is consumed. The worker checks the password *and the server* (mutual authentication): a wrong
+   * password, an unknown user and a server that cannot prove itself all reject with
+   * `invalid_credentials` before `finish` is sent.
+   */
+  async function opaqueLogin(ticket: number, username: string): Promise<LoginResult> {
+    const { message } = await engine.call("opaqueLoginStart", { ticket }).catch((e: unknown) => {
+      throw fromEngine(e);
+    });
+    const start = decodeOpaqueLoginStart(await post("/opaque/login/start", { username, request: message }, 200));
+    const { finalization } = await engine
+      .call("opaqueLoginFinish", { ticket, realm, response: start.response })
+      .catch((e: unknown) => {
+        throw fromEngine(e, OPAQUE_REMAP);
+      });
+    const result = decodeOpaqueLoginFinish(
+      await post("/opaque/login/finish", { challenge_id: start.challengeId, username, finalization }, 200),
+    );
+    signedIn = username;
+    return result;
+  }
+
   /** Discards a ticket the flow did not consume; the worker frees it. */
   function discard(ticket: number): void {
     engine.call("discard", { ticket }).catch(() => undefined);
@@ -446,6 +533,7 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
         throw fromEngine(e);
       });
       const prepared = await prepare(input.username, input.password);
+      if (registerOpaque) return opaqueRegister(prepared, email);
       const salt = toBase64Url(crypto.getRandomValues(new Uint8Array(16)));
       const { publicKey } = await engine
         .call("register", { ticket: prepared.ticket, realm, salt, kdf: kdfJson })
@@ -479,6 +567,8 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
           if (!allowLegacyLogin) throw new UnsaidClientError("unsupported_mode");
           return await legacyLogin(ticket, prepared.username, password);
         }
+        // An OPAQUE account (SPEC §3, §11): the `login/start` challenge goes unused (D-063).
+        if (start.mode === OPAQUE_MODE) return await opaqueLogin(ticket, prepared.username);
         // `hold`: the worker keeps the password and the key until `login/finish` answers, in case
         // it offers an upgrade (SPEC §9.5). A failed `login` frees them itself. A wrapped record
         // derives its key from bcrypt of the password as typed (SPEC §9.6): only then is it sent.

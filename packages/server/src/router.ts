@@ -72,6 +72,28 @@
 //   no cookie (R3 I3, D-058: the token form of `/upgrade` needs the token user's session, which
 //   exists only once the second factor is done) → otherwise replace any session → 200 `ok` with
 //   `upgrade: {kdf, upgrade_token, expires_at, mode}`.
+// - `opaque/register/start` (SPEC §11, D-063; mounted only with `opaqueServerSetup`, as are the
+//   other three OPAQUE routes, otherwise 404): per-IP bucket `opaque_register_start` (429) →
+//   strict decode, normalization, the `RegistrationRequest` (400) → the OPRF evaluation under the
+//   username's key, stateless, the same work for every username → 200 `{response}`.
+// - `opaque/register/finish`: per-IP bucket `register` (429) → strict decode, normalization, the
+//   `RegistrationUpload` (400) → then exactly `register`'s path from the fresh verification token
+//   on, with an `opaque-v1` record (`opaque_record`) → 202 `check_email`.
+// - `opaque/login/start`: per-IP bucket `login_start` (429) → strict decode, normalization, the
+//   `CredentialRequest`'s encoding (400) → **count the attempt here** (429 during backoff; the
+//   start that reaches the lock threshold locks the record first), because an OPAQUE client
+//   checks the password itself and a guesser never needs `finish` (D-063) → load the record →
+//   one record parse in WASM on both paths; only an active `opaque-v1` record is used, every
+//   other case gets opaque-ke's dummy record (same shape) → store an `opaque-login` challenge
+//   holding the secret login state and the `record_rev` read → 200
+//   `{challenge_id, response, expires_at}`.
+// - `opaque/login/finish`: strict decode (400; a malformed challenge id is 401) → consume the
+//   challenge atomically (401; one that is not `opaque-login` is 401) → expiry, username,
+//   purpose, the client's MAC against the stored state, an active `opaque-v1` record (401; not
+//   counted again) → the record's `record_rev` still the one read at start (401) → clear the
+//   counter, ask `onPrimaryAuthSuccess` (as `login/finish`; never an upgrade offer) → replace any
+//   session → 200 `ok`.
+//   Schnorr endpoints that consume an `opaque-login` challenge answer the uniform 401.
 // - `password/reset/request`: per-IP bucket (429) → strict decode, email normalization (400) → a
 //   fresh reset token on every path → one `issueReset` (one record read and one upsert of the
 //   address's reset entry on every path; 3 mails per address per hour; D-052) → queue the reset
@@ -111,6 +133,8 @@ import {
   decodeLegacyLoginRequest,
   decodeLoginFinishRequest,
   decodeLoginStartRequest,
+  decodeOpaqueLoginFinishRequest,
+  decodeOpaqueLoginStartRequest,
   decodePasswordChangeStartRequest,
   decodeResetRequest,
   decodeUserRecord,
@@ -154,6 +178,7 @@ import type {
   NewCredentials,
   RegisterOutcome,
   SessionStore,
+  StoredChallengeDoc,
   UnsaidStores,
   UserRecordDoc,
 } from "./stores.js";
@@ -235,6 +260,14 @@ export interface UnsaidRouterOptions {
   wrap?: { maxAgeDays?: number };
   /** Session lifetimes (SPEC §10.5). Defaults: absolute 24 h, idle 2 h. */
   sessions?: { absoluteSecs?: number; idleSecs?: number };
+  /**
+   * `opaque_server_setup` (SPEC §7.2, §11, D-063): 128 bytes, or their base64url (171 chars),
+   * from the secret store; never from the user DB. With it the router mounts the OPAQUE routes
+   * (`/opaque/register/start|finish`, `/opaque/login/start|finish`); without it they are a plain
+   * `404`. Copied into WASM; the router wipes its own copy. Wipe a `Uint8Array` you pass once this
+   * returns. Generate one with `generateOpaqueServerSetup()` of `unsaid-wasm`.
+   */
+  opaqueServerSetup?: string | Uint8Array;
   /** Second-factor hook (SPEC §10.5). Default: always `"done"`. */
   onPrimaryAuthSuccess?: (user: AuthenticatedUser) => Promise<PrimaryAuthDecision>;
   /** Log sink (SPEC §10.6). Default: JSON lines on stdout. */
@@ -469,6 +502,21 @@ function decodeSecret(secret: string | Uint8Array): Uint8Array {
   return out;
 }
 
+/** OPAQUE server setup length in bytes (D-062). */
+const OPAQUE_SETUP_BYTES = 128;
+
+function decodeOpaqueSetup(setup: string | Uint8Array): Uint8Array {
+  if (typeof setup !== "string") return Uint8Array.from(setup);
+  const bytes = Buffer.from(setup, "base64url");
+  if (bytes.length !== OPAQUE_SETUP_BYTES || bytes.toString("base64url") !== setup) {
+    bytes.fill(0);
+    throw new TypeError("unsaidRouter: opaqueServerSetup must be 128 bytes or their base64url");
+  }
+  const out = Uint8Array.from(bytes);
+  bytes.fill(0);
+  return out;
+}
+
 function checkOrigin(origin: string, what: string): string {
   let parsed: URL;
   try {
@@ -506,6 +554,7 @@ const OPTION_KEYS = {
     "rateLimit",
     "legacy",
     "wrap",
+    "opaqueServerSetup",
     "sessions",
     "onPrimaryAuthSuccess",
     "log",
@@ -590,6 +639,10 @@ function checkOptionShape(options: unknown): void {
   if (o["requireOriginBinding"] !== undefined && typeof o["requireOriginBinding"] !== "boolean") {
     throw new TypeError("unsaidRouter: requireOriginBinding must be a boolean");
   }
+  const setup = o["opaqueServerSetup"];
+  if (setup !== undefined && typeof setup !== "string" && !(setup instanceof Uint8Array)) {
+    throw new TypeError("unsaidRouter: opaqueServerSetup must be a string or a Uint8Array");
+  }
   for (const k of ["onPrimaryAuthSuccess", "log", "now"] as const) {
     if (o[k] !== undefined && typeof o[k] !== "function") {
       throw new TypeError(`unsaidRouter: ${k} must be a function`);
@@ -609,7 +662,9 @@ interface Ctx {
 /**
  * The Unsaid endpoints of SPEC §8.4 that exist so far (`register`, `verify`, `login/start`,
  * `login/finish`, `password/change/start`, `password/change`, `password/reset/request`,
- * `password/reset/complete`, `upgrade`, `legacy/login`), as an Express sub-app:
+ * `password/reset/complete`, `upgrade`, `legacy/login`) and, with `opaqueServerSetup`, the
+ * OPAQUE ones of SPEC §11 (`opaque/register/start`, `opaque/register/finish`,
+ * `opaque/login/start`, `opaque/login/finish`), as an Express sub-app:
  * `app.use("/unsaid", unsaidRouter({...}))`.
  * Mounting it also lets `requireSession()` (no argument) find its session store.
  *
@@ -680,6 +735,16 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
     }
     ctx.setWrapMaxAgeSecs(wrapDays * 86_400);
   }
+  if (options.opaqueServerSetup !== undefined) {
+    const setup = decodeOpaqueSetup(options.opaqueServerSetup);
+    try {
+      // A setup that does not decode throws the WASM `UnsaidError` (`invalid_config`).
+      ctx.setOpaqueServerSetup(setup);
+    } finally {
+      setup.fill(0);
+    }
+  }
+  const opaqueEnabled = ctx.opaqueEnabled;
 
   const nowSecs = (): number => Math.floor(now() / 1000);
 
@@ -775,6 +840,17 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
     }
   };
 
+  /**
+   * A consumed challenge for a Schnorr endpoint. One issued for an OPAQUE login carries no nonce
+   * for a transcript: the uniform 401, before the attempt is counted (as a purpose mismatch).
+   */
+  const schnorrChallenge = (stored: StoredChallengeDoc): StoredChallenge => {
+    if (stored.purpose === "opaque-login") {
+      throw new Fault(401, "invalid_credentials", "challenge issued for another purpose");
+    }
+    return new StoredChallenge(stored.id, stored.nonce, stored.username, stored.purpose, stored.expiresAt);
+  };
+
   const app = express() as UnsaidRouter;
   app.disable("x-powered-by");
   app.set("etag", false);
@@ -833,20 +909,33 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
     await takeIpToken("register", c);
     const reg = JSON.parse(ctx.decodeRegisterRequest(body)) as Pick<UserRecordDoc, "username" | "email"> &
       NewCredentials;
+    const credentials = { mode: "schnorr-v1", salt: reg.salt, kdf: reg.kdf, public_key: reg.public_key };
+    await registerPending(c, res, reg, credentials);
+  });
+
+  /**
+   * `register`'s path from the log reference on (SPEC §9.1, §10.3, D-050, D-059), for a validated
+   * request and the new record's credential fields (`mode` plus the Schnorr or OPAQUE fields).
+   */
+  async function registerPending(
+    c: Ctx,
+    res: Response,
+    reg: Pick<UserRecordDoc, "username" | "email">,
+    credentials: Pick<UserRecordDoc, "mode" | "salt" | "kdf" | "public_key" | "opaque_record">,
+  ): Promise<void> {
     c.userRef = ctx.logUserRef(reg.username);
     const t = nowSecs();
     const at = rfc3339(t);
     const expiresAt = rfc3339(t + PENDING_TTL_SECS);
     // Drawn on every path (equal work); only a created record's token is ever mailed.
     const token = newVerificationToken();
+    const { mode, ...fields } = credentials;
     const record: UserRecordDoc = {
       record_version: 1,
-      mode: "schnorr-v1",
+      mode,
       username: reg.username,
       user_id: randomB64(16),
-      salt: reg.salt,
-      kdf: reg.kdf,
-      public_key: reg.public_key,
+      ...fields,
       email: reg.email,
       status: "pending_verification",
       record_rev: 0,
@@ -862,7 +951,7 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
     if (mayMail) mails.push(registrationMail(outcome, reg, `${verifyUrl}#t=${token.value}`, expiresAt));
     emit(c, "check_email");
     res.status(202).json({ status: "check_email" });
-  });
+  }
 
   // POST /verify (SPEC §8.4, §9.1): activates the pending record; no session.
   post("/verify", "verify", async (body, c, _req, res) => {
@@ -900,13 +989,7 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
       c.userRef = ctx.logUserRef(username);
       const stored = await challenges.consume(finish.challengeId);
       if (stored === null) throw new Fault(401, "invalid_credentials", "unknown challenge");
-      challenge = new StoredChallenge(
-        stored.id,
-        stored.nonce,
-        stored.username,
-        stored.purpose,
-        stored.expiresAt,
-      );
+      challenge = schnorrChallenge(stored);
       ctx.checkLoginChallenge(finish, challenge, nowSecs());
       const attempt = await limits.beginAttempt(username, nowSecs());
       if (attempt.kind === "limited") {
@@ -999,13 +1082,7 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
       const username = (await sessionRecord(userId)).username;
       const stored = await challenges.consume(change.challengeId);
       if (stored === null) throw new Fault(401, "invalid_credentials", "unknown challenge");
-      challenge = new StoredChallenge(
-        stored.id,
-        stored.nonce,
-        stored.username,
-        stored.purpose,
-        stored.expiresAt,
-      );
+      challenge = schnorrChallenge(stored);
       ctx.checkChangeChallenge(change, challenge, username, nowSecs());
       // Every proof verification counts, so a stolen session gets no free guesses (SPEC §10.4).
       const attempt = await limits.beginAttempt(username, nowSecs());
@@ -1076,13 +1153,7 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
       const username = (await sessionRecord(userId)).username;
       const stored = await challenges.consume(up.challengeId);
       if (stored === null) throw new Fault(401, "invalid_credentials", "unknown challenge");
-      challenge = new StoredChallenge(
-        stored.id,
-        stored.nonce,
-        stored.username,
-        stored.purpose,
-        stored.expiresAt,
-      );
+      challenge = schnorrChallenge(stored);
       ctx.checkUpgradeChallenge(up, challenge, username, nowSecs());
       // Every proof verification counts (SPEC §10.4).
       const attempt = await limits.beginAttempt(username, nowSecs());
@@ -1223,6 +1294,117 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
     } finally {
       login.free();
     }
+  }
+
+  // The OPAQUE routes (SPEC §11, D-063), only with `opaqueServerSetup`.
+  if (opaqueEnabled) {
+    // POST /opaque/register/start: the OPRF evaluation; stateless.
+    post("/opaque/register/start", "opaque_register_start", async (body, c, _req, res) => {
+      await takeIpToken("opaque_register_start", c);
+      const out = JSON.parse(ctx.opaqueRegisterStart(body)) as { username: string; response: string };
+      c.userRef = ctx.logUserRef(out.username);
+      emit(c, "ok");
+      res.status(200).json({ response: out.response });
+    });
+
+    // POST /opaque/register/finish: `register` with an `opaque-v1` record (SPEC §9.1).
+    post("/opaque/register/finish", "opaque_register_finish", async (body, c, _req, res) => {
+      await takeIpToken("register", c);
+      const reg = JSON.parse(ctx.decodeOpaqueRegisterFinishRequest(body)) as Pick<UserRecordDoc, "username" | "email"> & {
+        opaque_record: string;
+      };
+      await registerPending(c, res, reg, { mode: "opaque-v1", opaque_record: reg.opaque_record });
+    });
+
+    // POST /opaque/login/start: counted here (D-063); the record's or the dummy's response.
+    post("/opaque/login/start", "opaque_login_start", async (body, c, _req, res) => {
+      await takeIpToken("login_start", c);
+      const start = decodeOpaqueLoginStartRequest(body);
+      try {
+        const username = start.username;
+        c.userRef = ctx.logUserRef(username);
+        // The response lets the client test its password offline, so this is the guess.
+        const attempt = await limits.beginAttempt(username, nowSecs());
+        if (attempt.kind === "limited") {
+          throw new Fault(429, "rate_limited", "account backoff", attempt.retryAfterSecs);
+        }
+        // Lock first: the locked record is then answered from the dummy (D-063).
+        if (attempt.lockIfRejected) await users.lock(username, rfc3339(nowSecs()));
+        const stored = await users.findByUsername(username);
+        const json = JSON.stringify(stored);
+        const started = ctx.opaqueLoginStart(start, stored === null ? undefined : json);
+        try {
+          const expiresAt = nowSecs() + CHALLENGE_TTL_SECS;
+          const challenge: StoredChallengeDoc = {
+            id: randomB64(16),
+            nonce: randomB64(32),
+            username,
+            purpose: "opaque-login",
+            expiresAt,
+            opaque: { state: started.state, recordRev: stored === null ? null : stored.record_rev },
+          };
+          await challenges.put(challenge);
+          emit(c, "ok");
+          res.status(200).json({ challenge_id: challenge.id, response: started.response, expires_at: rfc3339(expiresAt) });
+        } finally {
+          started.free();
+        }
+      } finally {
+        start.free();
+      }
+    });
+
+    // POST /opaque/login/finish: the client's MAC; a session as `login/finish`.
+    post("/opaque/login/finish", "opaque_login_finish", async (body, c, req, res) => {
+      const finish = decodeOpaqueLoginFinishRequest(body);
+      try {
+        const username = finish.username;
+        c.userRef = ctx.logUserRef(username);
+        const stored = await challenges.consume(finish.challengeId);
+        if (stored === null) throw new Fault(401, "invalid_credentials", "unknown challenge");
+        if (stored.opaque === undefined) {
+          throw new Fault(401, "invalid_credentials", "challenge issued for another purpose");
+        }
+        // One stringify and one record parse on both paths (R2 I1).
+        const record = await users.findByUsername(username);
+        const json = JSON.stringify(record);
+        const userId = ctx.verifyOpaqueLogin(
+          finish,
+          stored.id,
+          stored.username,
+          stored.purpose,
+          stored.expiresAt,
+          stored.opaque.state,
+          record === null ? undefined : json,
+          nowSecs(),
+        );
+        // `verifyOpaqueLogin` never accepts a missing record.
+        if (record === null) throw new Fault(500, "internal_error", "verified without a record");
+        // The MAC was checked against the record read at start; a swap since then ends it here.
+        if (record.record_rev !== stored.opaque.recordRev) {
+          throw new Fault(401, "invalid_credentials", "record changed since login start");
+        }
+        await limits.recordSuccess(username);
+
+        const decision = await onPrimaryAuthSuccess({ userId, username });
+        if (decision === "require_second_factor") {
+          emit(c, "second_factor_required", { userId });
+          res.status(200).json({ status: "second_factor_required" });
+          return;
+        }
+        if (decision !== "done") throw new Fault(500, "internal_error", "bad onPrimaryAuthSuccess result");
+
+        const previous = sessionTokenHash(readSessionCookie(req.headers.cookie) ?? "");
+        if (previous !== null) await sessions.revoke(previous);
+        // Bound to the revision the MAC was verified against (R3 I1).
+        const cookie = await newSessionAt(userId, record.record_rev);
+        emit(c, "ok", { userId });
+        res.setHeader("Set-Cookie", cookie);
+        res.status(200).json({ status: "ok" });
+      } finally {
+        finish.free();
+      }
+    });
   }
 
   // POST /password/reset/request (SPEC §8.4, §9.4, §10.3, §10.4): always 202 check_email; the

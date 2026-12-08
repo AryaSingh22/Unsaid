@@ -36,6 +36,10 @@ export interface EngineOps {
   prepareChange: { args: { username: string; oldPassword: string; newPassword: string }; result: Prepared };
   deriveNew: { args: { ticket: number; realm: string; salt: string; kdf: string }; result: { publicKey: string } };
   change: { args: { ticket: number; challenge: LoginChallenge; next: NewRecordWire }; result: ProofResult };
+  opaqueRegisterStart: { args: { ticket: number }; result: { message: string } };
+  opaqueRegisterFinish: { args: { ticket: number; realm: string; response: string }; result: { upload: string } };
+  opaqueLoginStart: { args: { ticket: number }; result: { message: string } };
+  opaqueLoginFinish: { args: { ticket: number; realm: string; response: string }; result: { finalization: string } };
   discard: { args: { ticket: number }; result: null };
 }
 
@@ -91,6 +95,14 @@ function run(engine: Engine, req: Request): unknown {
       return engine.deriveNew(req.args.ticket, req.args.realm, req.args.salt, req.args.kdf);
     case "change":
       return engine.change(req.args.ticket, req.args.challenge, req.args.next);
+    case "opaqueRegisterStart":
+      return engine.opaqueRegisterStart(req.args.ticket);
+    case "opaqueRegisterFinish":
+      return engine.opaqueRegisterFinish(req.args.ticket, req.args.realm, req.args.response);
+    case "opaqueLoginStart":
+      return engine.opaqueLoginStart(req.args.ticket);
+    case "opaqueLoginFinish":
+      return engine.opaqueLoginFinish(req.args.ticket, req.args.realm, req.args.response);
     case "discard":
       engine.discard(req.args.ticket);
       return null;

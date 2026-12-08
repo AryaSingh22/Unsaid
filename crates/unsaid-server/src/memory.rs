@@ -288,6 +288,7 @@ impl UserStore for InMemoryUserStore {
         r.record.public_key = Some(new.public_key);
         r.record.legacy_hash = None;
         r.record.bcrypt = None;
+        r.record.opaque_record = None;
         r.upgrade = None;
         r.record.mode = RecordMode::SchnorrV1;
         r.record.record_version = UserRecord::VERSION;
@@ -410,6 +411,7 @@ impl UserStore for InMemoryUserStore {
         // Legacy data and any upgrade token go with the old mode (SPEC §9.4).
         r.record.legacy_hash = None;
         r.record.bcrypt = None;
+        r.record.opaque_record = None;
         r.upgrade = None;
         r.record.mode = RecordMode::SchnorrV1;
         r.record.record_version = UserRecord::VERSION;
@@ -465,6 +467,7 @@ impl UserStore for InMemoryUserStore {
         r.upgrade = None;
         r.record.legacy_hash = None;
         r.record.bcrypt = None;
+        r.record.opaque_record = None;
         r.record.salt = Some(new.salt);
         r.record.kdf = Some(new.kdf);
         r.record.public_key = Some(new.public_key);

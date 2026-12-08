@@ -87,7 +87,7 @@ fn parse_purpose(purpose: &str, new_record: Option<String>) -> Result<Purpose, W
 /// A password after RFC 8265 OpaqueString normalization (SPEC §5): an opaque handle on the
 /// zeroized bytes. No getter; pass it to [`derive_keypair`], then call `free()`.
 #[wasm_bindgen]
-pub struct NormalizedPassword(unsaid_core::NormalizedPassword);
+pub struct NormalizedPassword(pub(crate) unsaid_core::NormalizedPassword);
 
 /// Normalizes a password (RFC 8265 OpaqueString, SPEC §5).
 ///

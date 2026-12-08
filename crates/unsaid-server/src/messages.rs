@@ -584,6 +584,113 @@ impl ErrorBody {
     };
 }
 
+/// `POST /opaque/register/start` `{username, request}` (SPEC §11, D-063): `request` is the
+/// base64url OPAQUE `RegistrationRequest` (32 bytes). Both are decoded by the OPAQUE layer: a bad
+/// username or `request` is `400` (it depends only on the request). Stateless.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
+pub struct OpaqueRegisterStartRequest {
+    /// Username as typed (normalized by the server, SPEC §7.1).
+    pub username: String,
+    /// base64url `RegistrationRequest`.
+    pub request: String,
+}
+
+map_only_serde!(
+    OpaqueRegisterStartRequest,
+    "an OPAQUE register start request object"
+);
+
+/// `POST /opaque/register/finish` `{username, email, upload}` (SPEC §11, D-063): `upload` is the
+/// base64url OPAQUE `RegistrationUpload` (192 bytes), which becomes the record's
+/// `opaque_record`. The OPAQUE counterpart of [`RegisterRequest`]: the same enumeration-safe
+/// registration follows (SPEC §9.1, §10.3). A bad `upload` is `400`. `Debug` redacts `upload`
+/// (it carries the user's masking key) and the string is wiped on drop.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
+pub struct OpaqueRegisterFinishRequest {
+    /// Username as typed.
+    pub username: String,
+    /// Email as typed.
+    pub email: String,
+    /// base64url `RegistrationUpload`.
+    pub upload: String,
+}
+
+map_only_serde!(
+    OpaqueRegisterFinishRequest,
+    "an OPAQUE register finish request object"
+);
+
+impl fmt::Debug for OpaqueRegisterFinishRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OpaqueRegisterFinishRequest")
+            .field("username", &self.username)
+            .field("email", &self.email)
+            .field("upload", &"<redacted>")
+            .finish()
+    }
+}
+
+impl Drop for OpaqueRegisterFinishRequest {
+    fn drop(&mut self) {
+        self.upload.zeroize();
+    }
+}
+
+/// `POST /opaque/login/start` `{username, request}` (SPEC §11, D-063): `request` is the base64url
+/// OPAQUE `CredentialRequest` (96 bytes). A bad username or `request` is `400`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
+pub struct OpaqueLoginStartRequest {
+    /// Username as typed.
+    pub username: String,
+    /// base64url `CredentialRequest`.
+    pub request: String,
+}
+
+map_only_serde!(
+    OpaqueLoginStartRequest,
+    "an OPAQUE login start request object"
+);
+
+/// `POST /opaque/login/finish` `{challenge_id, username, finalization}` (SPEC §11, D-063):
+/// `finalization` is the base64url OPAQUE `CredentialFinalization` (64 bytes, the client's MAC).
+/// The proof fields (`challenge_id`, `finalization`) stay strings: a bad one in a well-formed body
+/// is the uniform 401 (SPEC §8.5 exception). `Debug` redacts `finalization` and the string is
+/// wiped on drop, as `response` of [`LoginFinishRequest`].
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
+pub struct OpaqueLoginFinishRequest {
+    /// base64url `challenge_id`.
+    pub challenge_id: String,
+    /// Username as typed.
+    pub username: String,
+    /// base64url `CredentialFinalization`.
+    pub finalization: String,
+}
+
+map_only_serde!(
+    OpaqueLoginFinishRequest,
+    "an OPAQUE login finish request object"
+);
+
+impl fmt::Debug for OpaqueLoginFinishRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OpaqueLoginFinishRequest")
+            .field("challenge_id", &self.challenge_id)
+            .field("username", &self.username)
+            .field("finalization", &"<redacted>")
+            .finish()
+    }
+}
+
+impl Drop for OpaqueLoginFinishRequest {
+    fn drop(&mut self) {
+        self.finalization.zeroize();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -736,5 +843,71 @@ mod tests {
             serde_json::to_string(&ErrorBody::INVALID_CREDENTIALS).unwrap(),
             r#"{"error":"invalid_credentials"}"#
         );
+    }
+
+    #[test]
+    fn opaque_request_shapes_and_redaction() {
+        let r: OpaqueRegisterStartRequest =
+            decode_request(br#"{"username":"Alice","request":"AAAA"}"#).unwrap();
+        assert_eq!((r.username.as_str(), r.request.as_str()), ("Alice", "AAAA"));
+        let r: OpaqueLoginStartRequest =
+            decode_request(br#"{"username":"Alice","request":"AAAA"}"#).unwrap();
+        assert_eq!(r.request, "AAAA");
+        let fin: OpaqueRegisterFinishRequest =
+            decode_request(br#"{"username":"a","email":"a@example.com","upload":"SECRET-UPLOAD"}"#)
+                .unwrap();
+        assert!(!format!("{fin:?}").contains("SECRET-UPLOAD"));
+        let fin: OpaqueLoginFinishRequest = decode_request(
+            br#"{"challenge_id":"AAAAAAAAAAAAAAAAAAAAAA","username":"a","finalization":"SECRET-MAC"}"#,
+        )
+        .unwrap();
+        let dbg = format!("{fin:?}");
+        assert!(
+            !dbg.contains("SECRET-MAC") && dbg.contains("<redacted>"),
+            "{dbg}"
+        );
+
+        for bad in [
+            r#"{"username":"a"}"#,
+            r#"{"username":"a","request":"AAAA","x":1}"#,
+            r#"{"username":"a","request":null}"#,
+            r#"{"username":"a","request":1}"#,
+            r#"{"username":"a","request":"A","request":"B"}"#,
+            r#"["a","AAAA"]"#,
+            "null",
+        ] {
+            assert_eq!(
+                decode_request::<OpaqueLoginStartRequest>(bad.as_bytes())
+                    .unwrap_err()
+                    .status(),
+                400,
+                "{bad}"
+            );
+            assert_eq!(
+                decode_request::<OpaqueRegisterStartRequest>(bad.as_bytes())
+                    .unwrap_err()
+                    .status(),
+                400,
+                "{bad}"
+            );
+        }
+        for bad in [
+            r#"{"username":"a","email":"a@b"}"#,
+            r#"{"username":"a","email":"a@b","upload":"U","salt":"x"}"#,
+            r#"{"challenge_id":"A","username":"a"}"#,
+        ] {
+            assert_eq!(
+                decode_request::<OpaqueRegisterFinishRequest>(bad.as_bytes())
+                    .unwrap_err()
+                    .status(),
+                400
+            );
+            assert_eq!(
+                decode_request::<OpaqueLoginFinishRequest>(bad.as_bytes())
+                    .unwrap_err()
+                    .status(),
+                400
+            );
+        }
     }
 }

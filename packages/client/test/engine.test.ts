@@ -46,6 +46,11 @@ function tracked(): { api: WasmClientApi; events: Event[]; live: () => number } 
       events.push("prove");
       return track("proof", wasm.prove(...args));
     },
+    // OPAQUE states are moved into WASM by their `finish` (never `free()`d), so not tracked.
+    opaqueRegisterStart: (...args) => wasm.opaqueRegisterStart(...args),
+    opaqueRegisterFinish: (...args) => wasm.opaqueRegisterFinish(...args),
+    opaqueLoginStart: (...args) => wasm.opaqueLoginStart(...args),
+    opaqueLoginFinish: (...args) => wasm.opaqueLoginFinish(...args),
   };
   return { api, events, live: () => live };
 }
