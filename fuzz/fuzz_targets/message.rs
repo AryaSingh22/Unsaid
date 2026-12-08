@@ -21,8 +21,9 @@ use unsaid_core::Timestamp;
 use unsaid_server::{
     InMemoryChallengeStore, InMemoryRateLimiter, InMemoryUserStore, LegacyLoginRequest,
     LoginFinishRequest, LoginStartRequest, LoginStartResponse, ManualClock,
-    OpaqueLoginFinishRequest, OpaqueLoginStartRequest, OpaqueRegisterFinishRequest,
-    OpaqueRegisterStartRequest, PasswordChangeRequest, PasswordResetCompleteRequest,
+    OpaqueLoginFinishRequest, OpaqueLoginStartRequest, OpaquePasswordChangeRequest,
+    OpaquePasswordChangeStartRequest, OpaqueRegisterFinishRequest, OpaqueRegisterStartRequest,
+    OpaqueResetCompleteRequest, PasswordChangeRequest, PasswordResetCompleteRequest,
     PasswordResetRequest, RegisterRequest, Server, ServerConfig, ServerSecret, UpgradeBody,
     UpgradeRequest, UpgradeTokenRequest, VerifyRequest, decode_request,
 };
@@ -81,6 +82,9 @@ fuzz_target!(|data: &[u8]| {
     let _ = check::<OpaqueRegisterFinishRequest>(data, as_value.as_ref());
     let _ = check::<OpaqueLoginStartRequest>(data, as_value.as_ref());
     let _ = check::<OpaqueLoginFinishRequest>(data, as_value.as_ref());
+    let _ = check::<OpaquePasswordChangeStartRequest>(data, as_value.as_ref());
+    let _ = check::<OpaquePasswordChangeRequest>(data, as_value.as_ref());
+    let _ = check::<OpaqueResetCompleteRequest>(data, as_value.as_ref());
     if let Err(e) = decode_request::<UpgradeBody>(data) {
         assert_eq!(e.status(), 400, "decode failures are 400");
     }

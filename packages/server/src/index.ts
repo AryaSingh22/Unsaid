@@ -19,6 +19,11 @@ export {
   type UnsaidLogResult,
 } from "./log.js";
 export { SESSION_COOKIE } from "./session.js";
+/**
+ * A fresh `opaqueServerSetup` (128 bytes, SPEC §7.2, §11) for the router option of that name.
+ * Store it as a server secret, never in the user DB; wipe the returned bytes once stored.
+ */
+export { generateOpaqueServerSetup } from "unsaid-wasm";
 export type {
   Admission,
   Attempt,
@@ -28,11 +33,13 @@ export type {
   IpRate,
   NewCredentials,
   NewSession,
+  OpaqueCredentials,
   PendingVerification,
   RateLimitStore,
   RegisterOutcome,
   ResetIssue,
   ResetToken,
+  SchnorrCredentials,
   SessionStore,
   StoredChallengeDoc,
   UnsaidStores,

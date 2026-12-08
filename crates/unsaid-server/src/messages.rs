@@ -691,6 +691,96 @@ impl Drop for OpaqueLoginFinishRequest {
     }
 }
 
+/// `POST /opaque/password/change/start` `{request, registration_request}` (SPEC §9.3, §11,
+/// D-064), under a session: `request` is the base64url `CredentialRequest` (96 bytes) of the
+/// current password, `registration_request` the base64url `RegistrationRequest` (32 bytes) of the
+/// new one. The username is the session's. A bad message is `400`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
+pub struct OpaquePasswordChangeStartRequest {
+    /// base64url `CredentialRequest` (current password).
+    pub request: String,
+    /// base64url `RegistrationRequest` (new password).
+    pub registration_request: String,
+}
+
+map_only_serde!(
+    OpaquePasswordChangeStartRequest,
+    "an OPAQUE password change start request object"
+);
+
+/// `POST /opaque/password/change` `{challenge_id, finalization, upload}` (SPEC §9.3, §11, D-064),
+/// under a session: the current password's `CredentialFinalization` (64 bytes, the client's MAC)
+/// and the new password's `RegistrationUpload` (192 bytes). The `upload` is checked first (`400`,
+/// nothing consumed); a bad `challenge_id` or `finalization` is the uniform 401. `Debug` redacts
+/// `finalization` and `upload`, and both strings are wiped on drop.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
+pub struct OpaquePasswordChangeRequest {
+    /// base64url `challenge_id` of `/opaque/password/change/start`.
+    pub challenge_id: String,
+    /// base64url `CredentialFinalization`.
+    pub finalization: String,
+    /// base64url `RegistrationUpload`.
+    pub upload: String,
+}
+
+map_only_serde!(
+    OpaquePasswordChangeRequest,
+    "an OPAQUE password change request object"
+);
+
+impl fmt::Debug for OpaquePasswordChangeRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OpaquePasswordChangeRequest")
+            .field("challenge_id", &self.challenge_id)
+            .field("finalization", &"<redacted>")
+            .field("upload", &"<redacted>")
+            .finish()
+    }
+}
+
+impl Drop for OpaquePasswordChangeRequest {
+    fn drop(&mut self) {
+        self.finalization.zeroize();
+        self.upload.zeroize();
+    }
+}
+
+/// `POST /opaque/password/reset/complete` `{token, upload}` (SPEC §9.4, §11, D-064): the reset
+/// token and the new password's `RegistrationUpload` (192 bytes, made with
+/// `/opaque/register/start` for the link's username). The `upload` is checked first (`400`, token
+/// not consumed); a bad token is the uniform 401. `Debug` redacts both, and both are wiped on drop.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
+pub struct OpaqueResetCompleteRequest {
+    /// base64url reset token (32 bytes).
+    pub token: String,
+    /// base64url `RegistrationUpload`.
+    pub upload: String,
+}
+
+map_only_serde!(
+    OpaqueResetCompleteRequest,
+    "an OPAQUE password reset complete request object"
+);
+
+impl fmt::Debug for OpaqueResetCompleteRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OpaqueResetCompleteRequest")
+            .field("token", &"<redacted>")
+            .field("upload", &"<redacted>")
+            .finish()
+    }
+}
+
+impl Drop for OpaqueResetCompleteRequest {
+    fn drop(&mut self) {
+        self.token.zeroize();
+        self.upload.zeroize();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -908,6 +998,62 @@ mod tests {
                     .status(),
                 400
             );
+        }
+    }
+
+    #[test]
+    fn opaque_change_and_reset_shapes_and_redaction() {
+        let r: OpaquePasswordChangeStartRequest =
+            decode_request(br#"{"request":"AAAA","registration_request":"BBBB"}"#).unwrap();
+        assert_eq!(
+            (r.request.as_str(), r.registration_request.as_str()),
+            ("AAAA", "BBBB")
+        );
+        let c: OpaquePasswordChangeRequest = decode_request(
+            br#"{"challenge_id":"AAAAAAAAAAAAAAAAAAAAAA","finalization":"SECRET-MAC","upload":"SECRET-UP"}"#,
+        )
+        .unwrap();
+        let dbg = format!("{c:?}");
+        assert!(
+            !dbg.contains("SECRET-MAC") && !dbg.contains("SECRET-UP"),
+            "{dbg}"
+        );
+        let t: OpaqueResetCompleteRequest =
+            decode_request(br#"{"token":"SECRET-T","upload":"SECRET-UP"}"#).unwrap();
+        let dbg = format!("{t:?}");
+        assert!(
+            !dbg.contains("SECRET-T") && !dbg.contains("SECRET-UP"),
+            "{dbg}"
+        );
+
+        for bad in [
+            r#"{}"#,
+            r#"{"request":"A"}"#,
+            r#"{"request":"A","registration_request":"B","username":"a"}"#,
+            r#"{"request":"A","registration_request":null}"#,
+            r#"{"request":"A","request":"A","registration_request":"B"}"#,
+            r#"["A","B"]"#,
+        ] {
+            let e = decode_request::<OpaquePasswordChangeStartRequest>(bad.as_bytes()).unwrap_err();
+            assert_eq!(e.status(), 400, "{bad}");
+        }
+        for bad in [
+            r#"{"challenge_id":"A","finalization":"F"}"#,
+            r#"{"challenge_id":"A","finalization":"F","upload":"U","username":"a"}"#,
+            r#"{"challenge_id":"A","finalization":"F","upload":1}"#,
+            "null",
+        ] {
+            let e = decode_request::<OpaquePasswordChangeRequest>(bad.as_bytes()).unwrap_err();
+            assert_eq!(e.status(), 400, "{bad}");
+        }
+        for bad in [
+            r#"{"token":"T"}"#,
+            r#"{"token":"T","upload":"U","new":{}}"#,
+            r#"{"token":null,"upload":"U"}"#,
+            r#"{"upload":"U"}"#,
+        ] {
+            let e = decode_request::<OpaqueResetCompleteRequest>(bad.as_bytes()).unwrap_err();
+            assert_eq!(e.status(), 400, "{bad}");
         }
     }
 }

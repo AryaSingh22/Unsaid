@@ -1,5 +1,5 @@
 /**
- * The demo pages: register, login, `/me` (with logout), `/bench`, `/verify` (the landing page of
+ * The demo pages: register (Schnorr or OPAQUE), login, `/me` (with logout and password change), `/bench`, `/verify` (the landing page of
  * the emailed verification link, SPEC §9.1) and `/reset` (request a reset link, and its landing
  * page, SPEC §9.4); the last two are not in the nav. A tiny history-API router keeps the
  * dependency list short.
@@ -9,12 +9,39 @@
  */
 
 import { useCallback, useEffect, useState, type FormEvent, type MouseEvent, type ReactNode } from "react";
-import { createUnsaidClient, isUnsaidClientError, parseResetLink, type ResetLink } from "@unsaid/client";
+import {
+  createUnsaidClient,
+  isUnsaidClientError,
+  parseResetLink,
+  type ResetLink,
+  type UnsaidClient,
+} from "@unsaid/client";
 
 import { DEMO_REALM, UNSAID_BASE } from "../shared/config";
 import { Bench } from "./Bench";
 
+/** Logs in (and changes the password of) Schnorr and OPAQUE accounts alike; registers Schnorr ones. */
 const unsaid = createUnsaidClient({ realm: DEMO_REALM, baseUrl: UNSAID_BASE });
+/** Registers (and resets to) OPAQUE accounts (SPEC §11, Mode 3). */
+const unsaidOpaque = createUnsaidClient({ realm: DEMO_REALM, baseUrl: UNSAID_BASE, mode: "opaque-v1" });
+
+/** The client whose `mode` creates records of the form's chosen kind. */
+function clientFor(mode: string): UnsaidClient {
+  return mode === "opaque-v1" ? unsaidOpaque : unsaid;
+}
+
+/** The record kinds a new account (or a reset) can have, as a form field. */
+function ModeField(): ReactNode {
+  return (
+    <label>
+      Mode
+      <select name="mode" defaultValue="schnorr-v1">
+        <option value="schnorr-v1">Schnorr proof (Mode 1)</option>
+        <option value="opaque-v1">OPAQUE (Mode 3)</option>
+      </select>
+    </label>
+  );
+}
 
 type Navigate = (to: string) => void;
 
@@ -98,7 +125,7 @@ function Register({ navigate }: { navigate: Navigate }): ReactNode {
   const onSubmit = async (e: FormEvent<HTMLFormElement>): Promise<void> => {
     e.preventDefault();
     const form = e.currentTarget;
-    const pending = unsaid.register({
+    const pending = clientFor(field(form, "mode")).register({
       username: field(form, "username"),
       email: field(form, "email"),
       password: field(form, "password"),
@@ -132,6 +159,7 @@ function Register({ navigate }: { navigate: Navigate }): ReactNode {
           Password
           <input name="password" type="password" autoComplete="new-password" required />
         </label>
+        <ModeField />
         <button type="submit" disabled={status.kind === "busy"}>
           Register
         </button>
@@ -144,7 +172,10 @@ function Register({ navigate }: { navigate: Navigate }): ReactNode {
           </Link>
         </p>
       )}
-      <p className="note">Only your public key leaves this page. The password is never sent.</p>
+      <p className="note">
+        The password is never sent. Schnorr: only your public key leaves this page. OPAQUE: only a blinded
+        password and a sealed envelope do, and a stolen database alone allows no password guessing.
+      </p>
     </section>
   );
 }
@@ -293,7 +324,8 @@ function Reset({ navigate }: { navigate: Navigate }): ReactNode {
     e.preventDefault();
     if (link === null) return;
     const form = e.currentTarget;
-    const pending = unsaid.completeReset({ ...link, newPassword: field(form, "password") });
+    // A reset writes a new record: the chosen mode picks its kind (D-064).
+    const pending = clientFor(field(form, "mode")).completeReset({ ...link, newPassword: field(form, "password") });
     form.reset();
     setStatus({ kind: "busy", text: "Deriving your new key (Argon2id in a Web Worker)…" });
     try {
@@ -335,6 +367,7 @@ function Reset({ navigate }: { navigate: Navigate }): ReactNode {
             New password
             <input name="password" type="password" autoComplete="new-password" required />
           </label>
+          <ModeField />
           <button type="submit" disabled={status.kind === "busy" || status.kind === "ok"}>
             Set the new password
           </button>
@@ -350,6 +383,57 @@ function Reset({ navigate }: { navigate: Navigate }): ReactNode {
       )}
       <p className="note">The new password never leaves this page; only its public key is sent.</p>
     </section>
+  );
+}
+
+/**
+ * Password change for the signed-in user (SPEC §9.3): the client asks the server which kind the
+ * account is and runs the Schnorr or the OPAQUE change (D-064). The username is asked for so the
+ * form also works after a reload (`changePassword` otherwise uses the last login's).
+ */
+function ChangePassword(): ReactNode {
+  const [status, setStatus] = useState<Status>({ kind: "idle" });
+  const onSubmit = async (e: FormEvent<HTMLFormElement>): Promise<void> => {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const pending = unsaid.changePassword({
+      username: field(form, "username"),
+      oldPassword: field(form, "old"),
+      newPassword: field(form, "new"),
+    });
+    form.reset();
+    setStatus({ kind: "busy", text: "Proving the current password and preparing the new one…" });
+    try {
+      await pending;
+      setStatus({ kind: "ok", text: "Password changed. Every other session has ended." });
+    } catch (err) {
+      const code = isUnsaidClientError(err) ? err.code : undefined;
+      setStatus({
+        kind: "error",
+        text: code === "conflict" ? "The account changed meanwhile. Try again." : describe(err),
+      });
+    }
+  };
+  return (
+    <form onSubmit={(e) => void onSubmit(e)} aria-label="Change password">
+      <h2>Change password</h2>
+      <label>
+        Username
+        <input name="username" autoComplete="username" required />
+      </label>
+      <label>
+        Current password
+        <input name="old" type="password" autoComplete="current-password" required />
+      </label>
+      <label>
+        New password
+        <input name="new" type="password" autoComplete="new-password" required />
+      </label>
+      <button type="submit" disabled={status.kind === "busy"}>
+        Change password
+      </button>
+      <StatusLine status={status} />
+    </form>
   );
 }
 
@@ -404,6 +488,7 @@ function MePage({ navigate }: { navigate: Navigate }): ReactNode {
           <button type="button" onClick={() => void logout()}>
             Log out
           </button>
+          <ChangePassword />
         </>
       )}
       {me.kind === "out" && (
@@ -425,7 +510,9 @@ function Home({ navigate }: { navigate: Navigate }): ReactNode {
       <h1>Unsaid demo</h1>
       <p>
         Password login where the password never leaves the browser. The browser derives a key with Argon2id and
-        proves it knows it (a Schnorr proof over Ristretto255); the server stores only a public key.
+        proves it knows it (a Schnorr proof over Ristretto255); the server stores only a public key. Or pick OPAQUE
+        when you register: the server then also proves itself to the browser, and its database alone is useless for
+        guessing passwords.
       </p>
       <ol>
         <li>

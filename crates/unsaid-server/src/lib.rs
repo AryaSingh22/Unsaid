@@ -116,8 +116,9 @@ pub use memory::{InMemoryChallengeStore, InMemoryUserStore, ManualClock};
 pub use messages::{
     ErrorBody, LegacyLoginRequest, LegacyLoginResponse, LegacyUpgradeOffer, LoginFinishRequest,
     LoginFinishResponse, LoginStartRequest, LoginStartResponse, NewRecordPayload,
-    OpaqueLoginFinishRequest, OpaqueLoginStartRequest, OpaqueRegisterFinishRequest,
-    OpaqueRegisterStartRequest, PasswordChangeRequest, PasswordChangeStartRequest,
+    OpaqueLoginFinishRequest, OpaqueLoginStartRequest, OpaquePasswordChangeRequest,
+    OpaquePasswordChangeStartRequest, OpaqueRegisterFinishRequest, OpaqueRegisterStartRequest,
+    OpaqueResetCompleteRequest, PasswordChangeRequest, PasswordChangeStartRequest,
     PasswordResetCompleteRequest, PasswordResetRequest, RegisterRequest, StatusBody, UpgradeBody,
     UpgradeOffer, UpgradeRequest, UpgradeTokenRequest, VerifyRequest, decode_request,
 };

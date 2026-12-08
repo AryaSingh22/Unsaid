@@ -35,11 +35,35 @@ export interface PendingVerification {
   expiresAt: string;
 }
 
-/** The `new` payload of a password change (SPEC §9.3), as validated by WASM `newRecord`. */
-export interface NewCredentials {
+/**
+ * A Schnorr record's credentials: the `new` payload of a password change, reset or upgrade
+ * (SPEC §9.3–9.6), as validated by WASM `newRecord`. Swapped in, the record is `schnorr-v1`.
+ */
+export interface SchnorrCredentials {
   salt: string;
   kdf: Record<string, unknown>;
   public_key: string;
+}
+
+/**
+ * An OPAQUE record's credentials (SPEC §11, D-064): the validated `upload` of an OPAQUE password
+ * change or reset, as WASM `newRecord` returns it (base64url, 192 bytes). Swapped in, the record
+ * is `opaque-v1`.
+ */
+export interface OpaqueCredentials {
+  opaque_record: string;
+}
+
+/**
+ * What a swap or reset writes (D-064): Schnorr credentials, or OPAQUE credentials (told apart by
+ * `opaque_record`). Implementations must set the matching `mode` and remove every field of the
+ * other kind, so the record carries exactly one credential kind (D-063 (2)).
+ */
+export type NewCredentials = SchnorrCredentials | OpaqueCredentials;
+
+/** Whether `next` is OPAQUE credentials. */
+export function isOpaqueCredentials(next: NewCredentials): next is OpaqueCredentials {
+  return Object.hasOwn(next, "opaque_record");
 }
 
 /** An upgrade token as stored (SPEC §9.6 step 3). */
@@ -116,7 +140,9 @@ export interface UserStore {
    * `record_version = 1`, `record_rev` + 1, `updated_at = now` (RFC 3339), delete `bcrypt` (a
    * wrapped record's parameters, SPEC §9.6), any legacy (`legacy_hash`) or OPAQUE data and any
    * upgrade token (R3 M2), and resolve `true`; otherwise change nothing and resolve `false` (the
-   * router answers `409 conflict`).
+   * router answers `409 conflict`). For OPAQUE credentials (`/opaque/password/change`, D-064) the
+   * same, except that it sets `opaque_record`, `mode = "opaque-v1"` and deletes `salt`, `kdf` and
+   * `public_key` instead.
    */
   swapCredentials(userId: string, expectedRev: number, next: NewCredentials, now: string): Promise<boolean>;
   /**
@@ -145,7 +171,9 @@ export interface UserStore {
    * `record_version = 1`, **`status = "active"`** (from any status), `record_rev` + 1,
    * `updated_at = now`, drop its verification state, any legacy (`bcrypt`, `legacy_hash`) or
    * OPAQUE data and any upgrade token, and resolve `true`; otherwise change nothing and resolve
-   * `false` (`409`).
+   * `false` (`409`). For OPAQUE credentials (`/opaque/password/reset/complete`, D-064) the same,
+   * except that it sets `opaque_record`, `mode = "opaque-v1"` and deletes `salt`, `kdf` and
+   * `public_key` instead.
    */
   resetCredentials(userId: string, expectedRev: number, next: NewCredentials, now: string): Promise<boolean>;
   /**
@@ -163,14 +191,15 @@ export interface UserStore {
    * `legacy_hash`** and the token (single use), and resolve `true`; otherwise change nothing and
    * resolve `false` (the uniform `401`).
    */
-  upgradeLegacy(userId: string, tokenHash: string, next: NewCredentials, now: string): Promise<boolean>;
+  upgradeLegacy(userId: string, tokenHash: string, next: SchnorrCredentials, now: string): Promise<boolean>;
 }
 
 /**
  * What a challenge is for: the Schnorr transcript purposes (SPEC §8.1), or an OPAQUE login
- * (`opaque-login`, SPEC §11, D-063), which has no transcript.
+ * (`opaque-login`, SPEC §11, D-063) or password change (`opaque-change`, D-064), which have no
+ * transcript.
  */
-export type ChallengePurpose = "login" | "change-password" | "upgrade" | "opaque-login";
+export type ChallengePurpose = "login" | "change-password" | "upgrade" | "opaque-login" | "opaque-change";
 
 /** A stored challenge (SPEC §8.4). */
 export interface StoredChallengeDoc {
@@ -184,10 +213,11 @@ export interface StoredChallengeDoc {
   /** Unix seconds; valid while `now < expiresAt`. */
   expiresAt: number;
   /**
-   * `opaque-login` only (D-063): the server's OPAQUE login state (base64url) and the
-   * `record_rev` read at `opaque/login/start` (`null` for an unknown username). **The state is
-   * secret**: it holds the expected client MAC, so whoever reads it can finish that login until
-   * the challenge expires (60 s) or is consumed. Never log it.
+   * `opaque-login` and `opaque-change` only (D-063, D-064): the server's OPAQUE login state
+   * (base64url) and the `record_rev` read at `opaque/login/start` or
+   * `opaque/password/change/start` (`null` for an unknown username). **The state is secret**: it
+   * holds the expected client MAC, so whoever reads it can finish that login (or, with the
+   * session, that change) until the challenge expires (60 s) or is consumed. Never log it.
    */
   opaque?: { state: string; recordRev: number | null };
 }
