@@ -33,6 +33,7 @@ use crate::store::{
     UserStore,
 };
 use crate::verify::{PENDING_TTL_SECS, RegistrationMail, VerificationToken, VerificationTokenHash};
+use crate::wrap::BcryptStart;
 use zeroize::Zeroize;
 
 /// Result of [`Server::register`].
@@ -305,6 +306,7 @@ where
             kdf: Some(req.kdf),
             public_key: Some(req.public_key),
             legacy_hash: None,
+            bcrypt: None,
             email: email.clone(),
             status: Status::PendingVerification,
             record_rev: 0,
@@ -355,7 +357,8 @@ where
     /// for an unknown username with the fake template (fake salt, current default `kdf`,
     /// `schnorr-v1`). Pending and locked records answer like active ones (OQ-16). A
     /// `legacy-bcrypt` record answers its mode with the template's salt and `kdf` (it has
-    /// neither, SPEC §9.6 step 1). Either way a real challenge is stored.
+    /// neither, SPEC §9.6 step 1); a wrapped record adds its `bcrypt` cost and salt (SPEC §8.4).
+    /// Either way a real challenge is stored.
     ///
     /// # Errors
     /// `429` ([`ServerError::RateLimited`]) when `client`'s bucket is empty; `400` if the
@@ -370,16 +373,9 @@ where
         // Equal work (SPEC §10.2 M4): every start computes the fake salt.
         let fake_salt = self.secret.fake_salt(&username)?;
         let record = self.users.find_by_username(&username)?;
-        let (salt, kdf, mode) = start_params(&self.config, fake_salt, record.as_ref());
+        let params = start_params(&self.config, fake_salt, record.as_ref());
         let challenge = self.issue_challenge(username, ChallengePurpose::Login)?;
-        Ok(LoginStartResponse {
-            challenge_id: challenge.id,
-            nonce: challenge.nonce,
-            salt,
-            kdf,
-            mode,
-            expires_at: challenge.expires_at,
-        })
+        Ok(params.response(&challenge))
     }
 
     /// `POST /login/finish` (SPEC §8.3).
@@ -414,7 +410,7 @@ where
                 return Err(ServerError::RateLimited { retry_after_secs });
             }
         };
-        let result = self.finish_counted(&username, req, &challenge);
+        let result = self.finish_counted(&username, req, &challenge, now);
         match &result {
             Ok(_) => self.limiter.record_success(&username)?,
             Err(ServerError::InvalidCredentials(_)) if lock_if_rejected => {
@@ -446,6 +442,7 @@ where
         username: &NormalizedUsername,
         req: &LoginFinishRequest,
         challenge: &Challenge,
+        now: Timestamp,
     ) -> Result<(UserId, bool), ServerError> {
         let proof = decode_login_proof(&self.config, req)?;
         let record = self.users.find_by_username(username)?;
@@ -456,6 +453,7 @@ where
             challenge,
             &proof,
             record.as_ref(),
+            now,
         )?;
         // Only reached for a real, active record whose proof verified.
         let due = record
@@ -485,17 +483,10 @@ where
             .find_by_username(session_user)?
             .ok_or(AuthFault::UnknownSessionUser)?;
         let fake_salt = self.secret.fake_salt(session_user)?;
-        let (salt, kdf, mode) = start_params(&self.config, fake_salt, Some(&record));
+        let params = start_params(&self.config, fake_salt, Some(&record));
         let challenge =
             self.issue_challenge(session_user.clone(), ChallengePurpose::ChangePassword)?;
-        Ok(LoginStartResponse {
-            challenge_id: challenge.id,
-            nonce: challenge.nonce,
-            salt,
-            kdf,
-            mode,
-            expires_at: challenge.expires_at,
-        })
+        Ok(params.response(&challenge))
     }
 
     /// `POST /password/change` (SPEC §9.3) for the session's user (see
@@ -702,6 +693,7 @@ where
                 swap_purpose(purpose, *new)?,
                 &proof,
                 record.as_ref(),
+                now,
             )
         });
         match &result {
@@ -915,21 +907,65 @@ pub fn decode_upgrade_token(
     Ok(token.hash())
 }
 
-/// The `salt`, `kdf` and mode that `login/start` and `password/change/start` answer (SPEC
-/// §8.4, §10.2): a Schnorr record's own; for an unknown username the fake template (fake salt,
-/// default `kdf`, `schnorr-v1`); for a `legacy-bcrypt` record, which has neither salt nor `kdf`,
+/// What `login/start` and `password/change/start` answer besides the challenge (SPEC §8.4):
+/// see [`start_params`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StartParams {
+    /// The record's salt, or the fake salt.
+    pub salt: unsaid_core::Salt,
+    /// The record's `kdf`, or the current default.
+    pub kdf: unsaid_core::KdfParams,
+    /// The record's mode, or `schnorr-v1`.
+    pub mode: RecordMode,
+    /// A wrapped record's bcrypt cost and salt (SPEC §9.6); `None` for every other answer.
+    pub bcrypt: Option<BcryptStart>,
+}
+
+impl StartParams {
+    /// The `login/start`-shaped answer with `challenge`.
+    pub const fn response(&self, challenge: &Challenge) -> LoginStartResponse {
+        LoginStartResponse {
+            challenge_id: challenge.id,
+            nonce: challenge.nonce,
+            salt: self.salt,
+            kdf: self.kdf,
+            mode: self.mode,
+            expires_at: challenge.expires_at,
+            bcrypt: self.bcrypt,
+        }
+    }
+}
+
+/// The `salt`, `kdf`, mode and `bcrypt` that `login/start` and `password/change/start` answer
+/// (SPEC §8.4, §10.2): a Schnorr record's own (a wrapped one with its `bcrypt` cost and salt,
+/// SPEC §9.6); for an unknown username the fake template (fake salt, default `kdf`,
+/// `schnorr-v1`, no `bcrypt`); for a `legacy-bcrypt` record, which has neither salt nor `kdf`,
 /// the template's salt and `kdf` with its own mode (SPEC §9.6 step 1).
 pub fn start_params(
     config: &ServerConfig,
     fake_salt: unsaid_core::Salt,
     record: Option<&UserRecord>,
-) -> (unsaid_core::Salt, unsaid_core::KdfParams, RecordMode) {
+) -> StartParams {
+    let template = StartParams {
+        salt: fake_salt,
+        kdf: *config.default_kdf(),
+        mode: RecordMode::SchnorrV1,
+        bcrypt: None,
+    };
     match record {
         Some(r) => match r.schnorr() {
-            Some((salt, kdf, _)) => (salt, kdf, r.mode),
-            None => (fake_salt, *config.default_kdf(), r.mode),
+            Some((salt, kdf, _)) => StartParams {
+                salt,
+                kdf,
+                mode: r.mode,
+                bcrypt: r.bcrypt.as_ref().map(crate::wrap::WrapParams::start),
+            },
+            None => StartParams {
+                mode: r.mode,
+                ..template
+            },
         },
-        None => (fake_salt, *config.default_kdf(), RecordMode::SchnorrV1),
+        None => template,
     }
 }
 
@@ -1073,6 +1109,7 @@ pub fn check_upgrade_record(
 ///
 /// # Errors
 /// As [`verify_change_proof`].
+#[allow(clippy::too_many_arguments)]
 pub fn verify_upgrade_proof(
     config: &ServerConfig,
     secret: &ServerSecret,
@@ -1081,6 +1118,7 @@ pub fn verify_upgrade_proof(
     new: &NewRecord,
     proof: &LoginProof<'_>,
     record: Option<&UserRecord>,
+    now: Timestamp,
 ) -> Result<ChangeVerified, ServerError> {
     verify_swap_proof(
         config,
@@ -1090,6 +1128,7 @@ pub fn verify_upgrade_proof(
         Purpose::Upgrade(*new),
         proof,
         record,
+        now,
     )
 }
 
@@ -1103,7 +1142,9 @@ pub fn verify_upgrade_proof(
 ///
 /// # Errors
 /// The uniform `401` ([`AuthFault::ProofRejected`]) for a wrong proof, a missing record or a
-/// record that is not active; `500` if an internal invariant fails.
+/// record that is not active (or a wrapped record past its upgrade period at `now`, SPEC §9.6);
+/// `500` if an internal invariant fails.
+#[allow(clippy::too_many_arguments)]
 pub fn verify_change_proof(
     config: &ServerConfig,
     secret: &ServerSecret,
@@ -1112,6 +1153,7 @@ pub fn verify_change_proof(
     new: &NewRecord,
     proof: &LoginProof<'_>,
     record: Option<&UserRecord>,
+    now: Timestamp,
 ) -> Result<ChangeVerified, ServerError> {
     verify_swap_proof(
         config,
@@ -1121,6 +1163,7 @@ pub fn verify_change_proof(
         Purpose::ChangePassword(*new),
         proof,
         record,
+        now,
     )
 }
 
@@ -1135,6 +1178,7 @@ fn swap_purpose(purpose: ChallengePurpose, new: NewRecord) -> Result<Purpose, Se
 
 /// Shared by [`verify_change_proof`] and [`verify_upgrade_proof`]: the equal-work verification
 /// with `purpose`, returning the record's user and `record_rev` on success.
+#[allow(clippy::too_many_arguments)]
 fn verify_swap_proof(
     config: &ServerConfig,
     secret: &ServerSecret,
@@ -1143,6 +1187,7 @@ fn verify_swap_proof(
     purpose: Purpose,
     proof: &LoginProof<'_>,
     record: Option<&UserRecord>,
+    now: Timestamp,
 ) -> Result<ChangeVerified, ServerError> {
     let accepted = verify_proof(
         config,
@@ -1153,6 +1198,7 @@ fn verify_swap_proof(
         proof.binding,
         challenge,
         &proof.proof,
+        now,
     )?;
     match record {
         Some(r) if bool::from(accepted) => Ok(ChangeVerified {
@@ -1172,6 +1218,9 @@ fn verify_swap_proof(
 /// whether or not `record` exists or is active (D-040 (7)); see the module-private
 /// `verify_proof`. Shared by [`Server::login_finish`] and the WASM helpers (D-042).
 ///
+/// A `schnorr-bcrypt-wrap-v1` record past its upgrade period at `now`
+/// ([`ServerConfig::wrap_max_age_secs`], SPEC §9.6) counts as not active: its owner must reset.
+///
 /// # Errors
 /// The uniform `401` with [`AuthFault::ProofRejected`] for a wrong proof, an unknown username or
 /// a record that is not active; `500` ([`InternalFault::Invariant`]) if an internal invariant
@@ -1183,6 +1232,7 @@ pub fn verify_login_proof(
     challenge: &Challenge,
     proof: &LoginProof<'_>,
     record: Option<&UserRecord>,
+    now: Timestamp,
 ) -> Result<UserId, ServerError> {
     let accepted = verify_proof(
         config,
@@ -1193,6 +1243,7 @@ pub fn verify_login_proof(
         proof.binding,
         challenge,
         &proof.proof,
+        now,
     )?;
     match record {
         Some(r) if bool::from(accepted) => Ok(r.user_id),
@@ -1208,7 +1259,9 @@ pub fn verify_login_proof(
 /// with `ConditionallySelectable`, and the result is `equation_ok & is_real_and_active`,
 /// combined with `subtle` and with no early return (D-023), so an unknown user never succeeds.
 /// A record without a key (`legacy-bcrypt`) takes the unknown user's path: the dummy key in the
-/// `schnorr-v1` transcript, never accepted.
+/// `schnorr-v1` transcript, never accepted. A wrapped record is verified in the
+/// `schnorr-bcrypt-wrap-v1` transcript (SPEC §8.1) and counts as active only until its upgrade
+/// period ends at `now` (SPEC §9.6, D-055).
 #[allow(clippy::too_many_arguments)]
 fn verify_proof(
     config: &ServerConfig,
@@ -1219,13 +1272,18 @@ fn verify_proof(
     binding: &[u8],
     challenge: &Challenge,
     proof: &Proof,
+    now: Timestamp,
 ) -> Result<Choice, ServerError> {
     let dummy = secret.dummy_key(username)?;
     let dummy_bytes = dummy.compress().to_bytes();
     let keyed = record.and_then(|r| {
         let mode = r.mode.proof_mode()?;
         let pk = r.public_key?;
-        Some((*pk.as_bytes(), r.status.is_active(), mode))
+        let expired = r
+            .bcrypt
+            .is_some_and(|w| w.expired(config.wrap_max_age_secs(), now));
+        let usable = r.status.is_active() & Choice::from(u8::from(!expired));
+        Some((*pk.as_bytes(), usable, mode))
     });
     let (stored_bytes, exists, active, mode) = match keyed {
         Some((bytes, active, mode)) => (bytes, Choice::from(1), active, mode),

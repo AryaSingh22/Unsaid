@@ -1,0 +1,34 @@
+{
+  "name": "@unsaid/migrate-bcrypt",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Instant bcrypt wrapping for @unsaid/server user records (SPEC §9.6).",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "bin": {
+    "migrate-bcrypt": "./cli.mjs"
+  },
+  "exports": {
+    ".": "./migrate.mjs"
+  },
+  "dependencies": {
+    "mongodb": "^7.10.0",
+    "unsaid-wasm": "link:../../crates/unsaid-wasm/pkg/node"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^22.20.7",
+    "@types/supertest": "^7.2.1",
+    "@unsaid/client": "workspace:*",
+    "@unsaid/server": "workspace:*",
+    "express": "^5.3.0",
+    "mongodb-memory-server": "^11.4.0",
+    "supertest": "^7.3.2",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

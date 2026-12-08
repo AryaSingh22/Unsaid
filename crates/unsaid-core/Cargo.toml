@@ -20,6 +20,9 @@ subtle = "2.6"
 zeroize = "1.8"
 # Argon2id, RFC 9106 (SPEC §4). `zeroize` wipes the Argon2 memory blocks after use (D-035).
 argon2 = { version = "0.6", default-features = false, features = ["alloc", "zeroize"] }
+# bcrypt digest `h` of wrap mode (SPEC §9.6, D-055), moved here from unsaid-server (D-054): no
+# default features, only the raw EksBlowfish function (no getrandom, no alloc; builds for wasm32).
+bcrypt = { version = "0.19", default-features = false }
 # Encoding and errors (D-032).
 base64 = "0.22"
 serde = { version = "1", features = ["derive"] }

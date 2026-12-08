@@ -6,8 +6,9 @@
  * The password goes to the Web Worker in the very first step (`prepare`), before any network
  * request, and the main thread keeps no reference to it afterwards — with one exception: `login`
  * holds the caller's string until `login/start` answers, because an imported `legacy-bcrypt`
- * account needs it sent once, as typed, to `legacy/login` (SPEC §9.6, §2.4, D-054). For every
- * other account the reference is dropped unused. JavaScript strings cannot be wiped
+ * account needs it sent once, as typed, to `legacy/login` (SPEC §9.6, §2.4, D-054), and a
+ * wrapped one (`schnorr-bcrypt-wrap-v1`) needs it as typed in the worker, for bcrypt (D-055; it
+ * never leaves the device). For every other account the reference is dropped unused. JavaScript strings cannot be wiped
  * (D-034 (b)): the caller's copy and the structured-clone copy live until garbage collection.
  * Inside the worker the password exists only as a WASM handle that is zeroized right after
  * Argon2 (SPEC §6).
@@ -19,6 +20,7 @@ import { WorkerEngine, type WorkerLike } from "./rpc";
 import {
   LEGACY_MODE,
   SUPPORTED_MODE,
+  WRAP_MODE,
   decodeChangePassword,
   decodeCompleteReset,
   decodeLegacyLogin,
@@ -147,6 +149,11 @@ export interface UnsaidClient {
    * key from the same (normalized) password with a fresh salt and the offered parameters and
    * posts it with the one-time upgrade token; from then on the account logs in with proofs
    * only. As above, a failed upgrade does not fail the login.
+   *
+   * An account wrapped by `tools/migrate-bcrypt` (`login/start` answers `schnorr-bcrypt-wrap-v1`
+   * with `bcrypt: {cost, salt}`, SPEC §9.6) logs in with a proof as usual; the worker derives its
+   * key from bcrypt of the password as typed (not normalized; nothing is sent). The server then
+   * offers the upgrade to `schnorr-v1`, handled as above.
    */
   login(input: LoginInput): Promise<LoginResult>;
   /**
@@ -218,7 +225,11 @@ const REGISTER_REMAP = {
 } as const;
 
 /** In `login`, the salt, challenge id, nonce and KDF JSON came from the server. */
-const LOGIN_REMAP = { invalid_encoding: "invalid_response", invalid_argument: "invalid_response" } as const;
+const LOGIN_REMAP = {
+  invalid_encoding: "invalid_response",
+  invalid_argument: "invalid_response",
+  bcrypt_cost_out_of_range: "invalid_response",
+} as const;
 
 function fromStatus(res: Response): UnsaidClientError {
   const status = res.status;
@@ -412,9 +423,11 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
           return await legacyLogin(ticket, prepared.username, password);
         }
         // `hold`: the worker keeps the password and the key until `login/finish` answers, in case
-        // it offers an upgrade (SPEC §9.5). A failed `login` frees them itself.
+        // it offers an upgrade (SPEC §9.5). A failed `login` frees them itself. A wrapped record
+        // derives its key from bcrypt of the password as typed (SPEC §9.6): only then is it sent.
+        const wrapped = start.mode === WRAP_MODE ? { typed: password } : {};
         const proof = await engine
-          .call("login", { ticket, challenge: { realm, ...start }, hold: true })
+          .call("login", { ticket, challenge: { realm, ...start }, hold: true, ...wrapped })
           .catch((e: unknown) => {
             throw fromEngine(e, LOGIN_REMAP);
           });
@@ -464,7 +477,8 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
             throw fromEngine(e, REGISTER_REMAP);
           });
         const start = decodeLoginStart(await post("/password/change/start", {}, 200));
-        // A `legacy-bcrypt` account has no key to prove with: it upgrades at its next login.
+        // A `legacy-bcrypt` account has no key to prove with, and a wrapped one's key needs the
+        // password as typed: both upgrade at their next login instead.
         if (start.mode !== SUPPORTED_MODE) {
           throw new UnsaidClientError("unsupported_mode");
         }

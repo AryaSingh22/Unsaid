@@ -15,6 +15,8 @@ export interface UserRecordDoc {
   kdf?: Record<string, unknown>;
   public_key?: string;
   legacy_hash?: string;
+  /** `schnorr-bcrypt-wrap-v1` only: the old hash's public parameters and the wrap time (D-055). */
+  bcrypt?: Record<string, unknown>;
   email: string;
   status: string;
   record_rev: number;
@@ -100,8 +102,9 @@ export interface UserStore {
    * The password-change and upgrade swap (SPEC §9.3, §9.5, M5), one atomic compare-and-swap: if
    * the record of `userId` is `active` and its `record_rev` is still `expectedRev` (read when the
    * proof was verified), set `salt`, `kdf`, `public_key` from `next`, `mode = "schnorr-v1"`,
-   * `record_version = 1`, `record_rev` + 1, `updated_at = now` (RFC 3339) and resolve `true`;
-   * otherwise change nothing and resolve `false` (the router answers `409 conflict`).
+   * `record_version = 1`, `record_rev` + 1, `updated_at = now` (RFC 3339), delete `bcrypt` (a
+   * wrapped record's parameters, SPEC §9.6) and resolve `true`; otherwise change nothing and
+   * resolve `false` (the router answers `409 conflict`).
    */
   swapCredentials(userId: string, expectedRev: number, next: NewCredentials, now: string): Promise<boolean>;
   /**

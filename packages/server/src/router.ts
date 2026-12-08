@@ -18,11 +18,14 @@
 //   is 401) → one atomic `activate` (401 for an unknown, used, replaced or expired token) → 200
 //   `ok`, no session (SPEC §9.1).
 // - `login/start`: per-IP bucket (429) → strict decode (400) → one record parse in WASM on both
-//   paths, the record's or the fake template's parameters (D-046) → store the challenge → 200.
+//   paths, the record's or the fake template's parameters (D-046) → store the challenge → 200
+//   (with `bcrypt: {cost, salt}` for a `schnorr-bcrypt-wrap-v1` record, SPEC §9.6).
 // - `login/finish`: strict decode (400; a malformed challenge id is 401) → consume the challenge
 //   atomically (401) → expiry, username and purpose (401) → count the attempt before verifying
 //   (429 during backoff, D-041) → load the record → client binding, strict `R`/`s`, equal-work
-//   verification (401) → on a counted 401 at the threshold, lock the record → on success, clear
+//   verification (401; a wrapped record past `wrap.maxAgeDays` fails like an inactive one, here
+//   and on `password/change` and `upgrade`, SPEC §9.6) → on a counted 401 at the threshold, lock
+//   the record → on success, clear
 //   the counter, ask `onPrimaryAuthSuccess` → if `done` and the verified record is older than
 //   the defaults (`upgradeParams`, SPEC §9.5), store an `upgrade` challenge for its username →
 //   replace any session → 200 `ok`, with `upgrade: {kdf, mode, challenge_id, nonce, expires_at}`
@@ -46,8 +49,9 @@
 //   session user's username and purpose `upgrade` (401) → count the attempt (429 during backoff)
 //   → re-read the record by user id → client binding, strict `R`/`s`, equal-work verification of
 //   the *old* key with the new record as `ACTION` (401) → on a counted 401 at the threshold, lock
-//   → clear the counter → compare-and-swap on the `record_rev` just verified (409 if lost) → 200
-//   `ok`; sessions are kept (SPEC §9.5, D-053). Token form (SPEC §9.6 step 4): the token hashed in
+//   → clear the counter → compare-and-swap on the `record_rev` just verified (409 if lost; a
+//   wrapped record's `bcrypt` is deleted in the same update) → 200 `ok`; sessions are kept
+//   (SPEC §9.5, D-053). Token form (SPEC §9.6 step 4): the token hashed in
 //   WASM → one atomic `upgradeLegacy` on the session user's record: the live token matches, the
 //   record becomes `schnorr-v1`, `legacy_hash` and the token are deleted, all in one update (401
 //   otherwise; not a proof verification, so not counted) → 200 `ok`; sessions are kept.
@@ -200,6 +204,12 @@ export interface UnsaidRouterOptions {
    * of your imported hashes so both take the same time. Integer 4…16, default 12.
    */
   legacy?: { dummyCost?: number };
+  /**
+   * Instant bcrypt wrapping (SPEC §9.6, D-055). `maxAgeDays`: how long a record wrapped by
+   * `tools/migrate-bcrypt` may wait for its upgrade to `schnorr-v1` (which happens at its first
+   * login); after that it no longer logs in and its owner must reset. Integer ≥ 1, default 180.
+   */
+  wrap?: { maxAgeDays?: number };
   /** Session lifetimes (SPEC §10.5). Defaults: absolute 24 h, idle 2 h. */
   sessions?: { absoluteSecs?: number; idleSecs?: number };
   /** Second-factor hook (SPEC §10.5). Default: always `"done"`. */
@@ -379,6 +389,31 @@ function rfc3339(secs: number): string {
   return new Date(secs * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
 }
 
+/** What `loginStartParams` returns (SPEC §8.4): `bcrypt` only for a wrapped record (SPEC §9.6). */
+interface StartParams {
+  salt: string;
+  kdf: unknown;
+  mode: string;
+  bcrypt?: { cost: number; salt: string };
+}
+
+/**
+ * The `login/start`-shaped body (SPEC §8.4): `{challenge_id, nonce, salt, kdf, mode, expires_at}`
+ * plus `bcrypt` when the parameters carry it.
+ */
+function startBody(id: string, nonce: string, p: StartParams, expiresAt: number): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    challenge_id: id,
+    nonce,
+    salt: p.salt,
+    kdf: p.kdf,
+    mode: p.mode,
+    expires_at: rfc3339(expiresAt),
+  };
+  if (p.bcrypt !== undefined) body["bcrypt"] = p.bcrypt;
+  return body;
+}
+
 function randomB64(n: number): string {
   return randomBytes(n).toString("base64url");
 }
@@ -431,6 +466,7 @@ const OPTION_KEYS = {
     "kdf",
     "rateLimit",
     "legacy",
+    "wrap",
     "sessions",
     "onPrimaryAuthSuccess",
     "log",
@@ -439,6 +475,7 @@ const OPTION_KEYS = {
   mail: ["verifyUrl", "resetUrl", "send"],
   kdf: ["default", "ceiling"],
   legacy: ["dummyCost"],
+  wrap: ["maxAgeDays"],
   rateLimit: ["ip"],
   "rateLimit.ip": ["capacity", "periodSecs"],
   sessions: ["absoluteSecs", "idleSecs"],
@@ -474,6 +511,13 @@ function checkOptionShape(options: unknown): void {
     const cost = (o["legacy"] as Record<string, unknown>)["dummyCost"];
     if (cost !== undefined && typeof cost !== "number") {
       throw new TypeError("unsaidRouter: legacy.dummyCost must be a number");
+    }
+  }
+  if (o["wrap"] !== undefined) {
+    onlyKnownKeys(o["wrap"], OPTION_KEYS.wrap, "wrap");
+    const days = (o["wrap"] as Record<string, unknown>)["maxAgeDays"];
+    if (days !== undefined && typeof days !== "number") {
+      throw new TypeError("unsaidRouter: wrap.maxAgeDays must be a number");
     }
   }
   if (o["kdf"] !== undefined) {
@@ -579,6 +623,13 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
     }
     // Outside 4..16 this throws the WASM `UnsaidError` (`invalid_config`).
     ctx.setLegacyDummyCost(dummyCost);
+  }
+  const wrapDays = options.wrap?.maxAgeDays;
+  if (wrapDays !== undefined) {
+    if (!Number.isInteger(wrapDays) || wrapDays < 1 || wrapDays > 100 * 365) {
+      throw new TypeError("unsaidRouter: wrap.maxAgeDays must be an integer in 1..36500");
+    }
+    ctx.setWrapMaxAgeSecs(wrapDays * 86_400);
   }
 
   const nowSecs = (): number => Math.floor(now() / 1000);
@@ -756,21 +807,12 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
     // paths; an unknown name gets the fake template (fake salt, default KDF).
     const stored = await users.findByUsername(username);
     const json = JSON.stringify(stored);
-    const { salt, kdf, mode } = JSON.parse(
-      ctx.loginStartParams(username, stored === null ? undefined : json),
-    ) as { salt: string; kdf: unknown; mode: string };
+    const params = JSON.parse(ctx.loginStartParams(username, stored === null ? undefined : json)) as StartParams;
     const expiresAt = nowSecs() + CHALLENGE_TTL_SECS;
     const challenge = { id: randomB64(16), nonce: randomB64(32), username, purpose: "login" as const, expiresAt };
     await challenges.put(challenge);
     emit(c, "ok");
-    res.status(200).json({
-      challenge_id: challenge.id,
-      nonce: challenge.nonce,
-      salt,
-      kdf,
-      mode,
-      expires_at: rfc3339(expiresAt),
-    });
+    res.status(200).json(startBody(challenge.id, challenge.nonce, params, expiresAt));
   });
 
   // POST /login/finish (SPEC §8.3, §8.4, §10.1, §10.4).
@@ -800,7 +842,7 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
         // One stringify and one record parse on both paths (R2 I1).
         const record = await users.findByUsername(username);
         const json = JSON.stringify(record);
-        userId = ctx.verifyLoginProof(finish, challenge, record === null ? undefined : json);
+        userId = ctx.verifyLoginProof(finish, challenge, record === null ? undefined : json, nowSecs());
         verifiedJson = json;
       } catch (e) {
         // A counted rejection at the threshold locks the record, known name or not (D-041).
@@ -851,11 +893,7 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
     const userId = await sessionUser(req, c);
     const stored = await sessionRecord(userId);
     const username = stored.username;
-    const { salt, kdf, mode } = JSON.parse(ctx.loginStartParams(username, JSON.stringify(stored))) as {
-      salt: string;
-      kdf: unknown;
-      mode: string;
-    };
+    const params = JSON.parse(ctx.loginStartParams(username, JSON.stringify(stored))) as StartParams;
     const expiresAt = nowSecs() + CHALLENGE_TTL_SECS;
     const challenge = {
       id: randomB64(16),
@@ -866,14 +904,7 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
     };
     await challenges.put(challenge);
     emit(c, "ok");
-    res.status(200).json({
-      challenge_id: challenge.id,
-      nonce: challenge.nonce,
-      salt,
-      kdf,
-      mode,
-      expires_at: rfc3339(expiresAt),
-    });
+    res.status(200).json(startBody(challenge.id, challenge.nonce, params, expiresAt));
   });
 
   // POST /password/change (SPEC §9.3, §8.5, §10.4): verify against the current record, swap it
@@ -904,7 +935,13 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
       try {
         // The record as it is now; its `record_rev` is the compare-and-swap key.
         const record = await users.findByUserId(userId);
-        ctx.verifyChangeProof(change, challenge, username, record === null ? undefined : JSON.stringify(record));
+        ctx.verifyChangeProof(
+          change,
+          challenge,
+          username,
+          record === null ? undefined : JSON.stringify(record),
+          nowSecs(),
+        );
         // `verifyChangeProof` never accepts a missing record.
         if (record === null) throw new Fault(500, "internal_error", "verified without a record");
         expectedRev = record.record_rev;
@@ -972,7 +1009,7 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
       try {
         // The record as it is now; its `record_rev` is the compare-and-swap key.
         const record = await users.findByUserId(userId);
-        ctx.verifyUpgradeProof(up, challenge, username, record === null ? undefined : JSON.stringify(record));
+        ctx.verifyUpgradeProof(up, challenge, username, record === null ? undefined : JSON.stringify(record), nowSecs());
         // `verifyUpgradeProof` never accepts a missing record.
         if (record === null) throw new Fault(500, "internal_error", "verified without a record");
         expectedRev = record.record_rev;

@@ -83,7 +83,7 @@ fn server_login(
         NOW + 60.0,
     )?;
     ctx.check_login_challenge(&finish, &challenge, NOW)?;
-    ctx.verify_login_proof(&finish, &challenge, record)
+    ctx.verify_login_proof(&finish, &challenge, record, NOW)
 }
 
 fn js_error(e: WasmError) -> JsValue {

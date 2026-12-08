@@ -144,6 +144,34 @@ impl InMemoryUserStore {
         );
         Ok(true)
     }
+
+    /// Replaces a `legacy-bcrypt` record with its wrapped form (SPEC §9.6 instant wrapping,
+    /// built by [`crate::wrap_legacy_record`]), as `tools/migrate-bcrypt` does in MongoDB: a
+    /// compare-and-swap on `record_rev` that also drops any upgrade token. Applies only if the
+    /// stored record of `wrapped.username` is still `legacy-bcrypt` with `record_rev` =
+    /// `wrapped.record_rev - 1` and the same id, and `wrapped` is a wrapped record; returns
+    /// whether it did.
+    ///
+    /// # Errors
+    /// [`BackendError::UserStore`] if the lock is poisoned.
+    pub fn wrap_legacy(&self, wrapped: UserRecord) -> Result<bool, BackendError> {
+        let mut users = self.users.lock().map_err(|_| BackendError::UserStore)?;
+        let Some(r) = users.by_name.get_mut(&wrapped.username) else {
+            return Ok(false);
+        };
+        if r.record.mode != RecordMode::LegacyBcrypt
+            || wrapped.mode != RecordMode::SchnorrBcryptWrapV1
+            || wrapped.legacy_hash.is_some()
+            || r.record.user_id != wrapped.user_id
+            || r.record.email != wrapped.email
+            || r.record.record_rev.wrapping_add(1) != wrapped.record_rev
+        {
+            return Ok(false);
+        }
+        r.record = wrapped;
+        r.upgrade = None;
+        Ok(true)
+    }
 }
 
 impl UserStore for InMemoryUserStore {
@@ -259,6 +287,7 @@ impl UserStore for InMemoryUserStore {
         r.record.kdf = Some(new.kdf);
         r.record.public_key = Some(new.public_key);
         r.record.legacy_hash = None;
+        r.record.bcrypt = None;
         r.upgrade = None;
         r.record.mode = RecordMode::SchnorrV1;
         r.record.record_version = UserRecord::VERSION;
@@ -380,6 +409,7 @@ impl UserStore for InMemoryUserStore {
         r.record.public_key = Some(new.public_key);
         // Legacy data and any upgrade token go with the old mode (SPEC §9.4).
         r.record.legacy_hash = None;
+        r.record.bcrypt = None;
         r.upgrade = None;
         r.record.mode = RecordMode::SchnorrV1;
         r.record.record_version = UserRecord::VERSION;
@@ -434,6 +464,7 @@ impl UserStore for InMemoryUserStore {
         // One step: consume the token, swap to schnorr-v1, delete the bcrypt hash (SPEC §9.6).
         r.upgrade = None;
         r.record.legacy_hash = None;
+        r.record.bcrypt = None;
         r.record.salt = Some(new.salt);
         r.record.kdf = Some(new.kdf);
         r.record.public_key = Some(new.public_key);

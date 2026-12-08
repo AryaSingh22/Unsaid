@@ -1,11 +1,10 @@
 //! The lazy bcrypt migration (SPEC §9.6 "lazy path", D-024, D-054): stored legacy hashes, the
 //! one-time password check of `POST /legacy/login`, and the upgrade token it hands out.
 //!
-//! **bcrypt** comes from the `bcrypt` crate built without default features (D-054): only its
-//! raw EksBlowfish function `bcrypt(cost, salt, password) -> [u8; 24]` is used. Parsing the
-//! modular-crypt string, the NUL terminator and 72-byte truncation, and the constant-time
-//! comparison are done here, so the preconditions of that function (cost below 32, 1–72 input
-//! bytes) hold by construction and nothing can panic.
+//! **bcrypt** is `unsaid_core::bcrypt_digest` (the `bcrypt` crate's raw EksBlowfish function
+//! with the NUL terminator and 72-byte truncation, D-054; in core since S18, D-055, because the
+//! client needs the same function for wrap mode). Parsing the modular-crypt string and the
+//! constant-time comparison are done here.
 //!
 //! **Equal work (SPEC §9.6 step 2, §10.2).** [`verify_legacy_login`] always runs exactly one
 //! bcrypt: against the record's `legacy_hash` for an existing `legacy-bcrypt` record, otherwise
@@ -19,7 +18,7 @@ use core::fmt;
 use serde::de::{self, Deserializer, Visitor};
 use serde::{Deserialize, Serialize, Serializer};
 use subtle::{Choice, ConstantTimeEq};
-use unsaid_core::NormalizedUsername;
+use unsaid_core::{BCRYPT_MAX_COST, BCRYPT_MIN_COST, NormalizedUsername, bcrypt_digest};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::config::ServerConfig;
@@ -30,11 +29,11 @@ use crate::secret::ServerSecret;
 use crate::serde_util::string_enum;
 
 /// Lowest bcrypt cost accepted in a stored hash or as the dummy cost (bcrypt's own minimum).
-pub const LEGACY_BCRYPT_MIN_COST: u32 = 4;
+pub const LEGACY_BCRYPT_MIN_COST: u32 = BCRYPT_MIN_COST;
 
 /// Highest bcrypt cost accepted in a stored hash or as the dummy cost: the bound SPEC §6 sets
 /// for wrap mode (D-021), so one `legacy/login` can never cost more than a wrap login (D-054).
-pub const LEGACY_BCRYPT_MAX_COST: u32 = 16;
+pub const LEGACY_BCRYPT_MAX_COST: u32 = BCRYPT_MAX_COST;
 
 /// The dummy cost unless configured (D-054): bcrypt's common default. Set it to the cost of the
 /// imported hashes (SPEC §9.6 step 2: "a dummy hash (same cost)").
@@ -235,20 +234,9 @@ impl LegacyHash {
     /// Whether `password` (the raw bytes as typed) matches, in constant time over the digest.
     /// bcrypt reads the bytes plus a NUL terminator, truncated to 72 bytes.
     fn matches(&self, password: &[u8]) -> Choice {
-        let mut key = Zeroizing::new([0u8; 72]);
-        let n = password.len().min(72);
-        if let (Some(dst), Some(src)) = (key.get_mut(..n), password.get(..n)) {
-            dst.copy_from_slice(src);
-        }
-        // `n + 1` bytes: the password and its NUL, unless that would exceed 72.
-        let used = (n + 1).min(72);
-        let input = key.get(..used).unwrap_or(&[0]);
-        // Preconditions of `bcrypt::bcrypt`: cost < 32 (bounded at parse and in the config) and
-        // 1..=72 input bytes (`used` is at least 1).
-        let mut out = Zeroizing::new(bcrypt::bcrypt(self.cost, self.salt, input));
-        let ok = out.get(..23).unwrap_or(&[]).ct_eq(&self.digest);
-        out.zeroize();
-        ok
+        // The cost is in `4..=16` (bounded at parse and in the config), so this cannot fail.
+        bcrypt_digest(password, self.cost, &self.salt)
+            .map_or(Choice::from(0), |h| h.ct_eq_bytes(&self.digest))
     }
 }
 
@@ -423,6 +411,23 @@ mod tests {
         assert!(bool::from(full.matches(&long[..72])));
         assert!(!bool::from(full.matches(&long[..71])));
         assert!(!bool::from(h.matches(&long)));
+    }
+
+    #[test]
+    fn digest_is_what_the_client_recomputes() {
+        // SPEC §9.6: `h_bytes` (the stored digest) = bcrypt of the password as typed, so a
+        // wrapped key derived from either is the same.
+        let h = LegacyHash::parse(VECTOR).unwrap();
+        let client = bcrypt_digest(b"correctbatteryhorsestapler", h.cost(), h.salt()).unwrap();
+        assert!(bool::from(client.ct_eq_bytes(h.digest())));
+        // Same for the $2a$ vectors.
+        let a = LegacyHash::parse("$2a$04$UuTkLRZZ6QofpDOlMz32MuuxEHA43WOemOYHPz6.SjsVsyO1tDU96")
+            .unwrap();
+        assert!(bool::from(
+            bcrypt_digest(b"password", 4, a.salt())
+                .unwrap()
+                .ct_eq_bytes(a.digest())
+        ));
     }
 
     #[test]

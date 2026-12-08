@@ -316,6 +316,7 @@ fn only_an_upgrade_proof_over_an_upgrade_challenge_of_the_session_user_is_accept
         kdf: kdf_v1(),
         mode: RecordMode::SchnorrV1,
         expires_at: offer.expires_at,
+        bcrypt: None,
     };
     let e = s
         .login_finish(&ALICE.finish_request(&st, None))
@@ -345,6 +346,7 @@ fn st_change_with<L: RateLimiter>(s: &TestServer<L>, offer: &UpgradeOffer) {
         kdf: kdf_v1(),
         mode: RecordMode::SchnorrV1,
         expires_at: offer.expires_at,
+        bcrypt: None,
     };
     let e = s
         .password_change(&ALICE.username, &ALICE.change_request(&st, &ALICE_V2))

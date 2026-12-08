@@ -38,6 +38,12 @@
 //!   gets a 32-byte single-use upgrade token (SHA-256 stored on the record, 5 min); the token
 //!   form of `upgrade` ([`UpgradeBody`]) then consumes it, swaps the record to `schnorr-v1` and
 //!   deletes the bcrypt hash in one atomic [`UserStore::upgrade_legacy`].
+//! - Instant wrapping (SPEC §9.6, D-055): [`wrap_legacy_record`] turns a `legacy-bcrypt` record
+//!   into a `schnorr-bcrypt-wrap-v1` one whose key is derived from the old hash's bcrypt digest
+//!   (`tools/migrate-bcrypt` applies it through `unsaid-wasm`). Such a record logs in with a
+//!   proof in the wrap transcript, gets `login/start`'s `bcrypt` field ([`StartParams`]), is
+//!   always offered the upgrade to `schnorr-v1`, and stops logging in after
+//!   [`ServerConfig::wrap_max_age_secs`] (default 180 days).
 //! - The storage-free steps of `login/finish`, `password/change`, `upgrade`, `verify` and
 //!   `password/reset/complete` are public free
 //!   functions, [`check_challenge`], [`decode_login_proof`], [`verify_login_proof`],
@@ -90,6 +96,7 @@ mod serde_util;
 mod server;
 mod store;
 mod verify;
+mod wrap;
 
 pub use config::{ConfigError, DEFAULT_CHALLENGE_TTL_SECS, ServerConfig};
 pub use error::{AuthFault, InternalFault, RequestFault, ServerError};
@@ -116,10 +123,10 @@ pub use reset::{RESET_MAIL_WINDOW_SECS, RESET_MAILS_PER_WINDOW, RESET_TTL_SECS, 
 pub use secret::ServerSecret;
 pub use server::{
     ChangeVerified, LegacyLoginSuccess, LoginProof, LoginSuccess, PasswordChanged, PasswordReset,
-    Registration, ResetRequested, Server, Upgraded, Verified, check_challenge, check_new_record,
-    check_upgrade_record, decode_change_proof, decode_login_proof, decode_reset_token,
-    decode_upgrade_proof, decode_upgrade_token, decode_verify_token, start_params, upgrade_due,
-    verify_change_proof, verify_login_proof, verify_upgrade_proof,
+    Registration, ResetRequested, Server, StartParams, Upgraded, Verified, check_challenge,
+    check_new_record, check_upgrade_record, decode_change_proof, decode_login_proof,
+    decode_reset_token, decode_upgrade_proof, decode_upgrade_token, decode_verify_token,
+    start_params, upgrade_due, verify_change_proof, verify_login_proof, verify_upgrade_proof,
 };
 pub use store::{
     Admission, Attempt, BackendError, Challenge, ChallengePurpose, ChallengeStore, Clock,
@@ -127,3 +134,4 @@ pub use store::{
     UserStore,
 };
 pub use verify::{PENDING_TTL_SECS, RegistrationMail, VerificationToken, VerificationTokenHash};
+pub use wrap::{BcryptStart, DEFAULT_WRAP_MAX_AGE_SECS, WrapError, WrapParams, wrap_legacy_record};

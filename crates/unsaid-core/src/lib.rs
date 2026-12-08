@@ -48,6 +48,7 @@ compile_error!(
     "the `deterministic-rng` feature is test-only and needs RUSTFLAGS=\"--cfg unsaid_test_vectors\" (D-038)"
 );
 
+mod bcrypt;
 #[cfg(feature = "deterministic-rng")]
 pub mod deterministic;
 pub mod encoding;
@@ -62,10 +63,11 @@ mod session;
 mod time;
 mod transcript;
 
+pub use bcrypt::{BCRYPT_MAX_COST, BCRYPT_MIN_COST, BcryptDigest, bcrypt_digest};
 pub use error::Error;
 pub use fixed::{ChallengeId, Nonce, Salt};
 pub use group::{Commitment, PublicKey, Response, SecretKey};
-pub use kdf::{KDF_OUTPUT_LEN, derive_keypair, kdf_salt_input};
+pub use kdf::{KDF_OUTPUT_LEN, derive_keypair, derive_wrapped_keypair, kdf_salt_input};
 pub use kdf_params::{KdfAlgorithm, KdfParams, KdfWindow, kdf_v1};
 pub use normalize::{
     MAX_INPUT_LEN, MAX_NORMALIZED_LEN, NormalizedPassword, NormalizedUsername, normalize_password,

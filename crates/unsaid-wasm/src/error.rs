@@ -80,6 +80,7 @@ impl From<unsaid_core::Error> for WasmError {
             E::InvalidKdfWindow => "invalid_kdf_window",
             E::KdfFailed => "kdf_failed",
             E::InvalidProof => "invalid_proof",
+            E::BcryptCostOutOfRange => "bcrypt_cost_out_of_range",
             // Decoding failures of a value from the network: base64url, length, point, scalar,
             // timestamp. `Error` is non-exhaustive, so new variants land here too.
             _ => "invalid_encoding",

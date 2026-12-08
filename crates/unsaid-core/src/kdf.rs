@@ -15,8 +15,8 @@ use curve25519_dalek::scalar::Scalar;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
-    Error, KdfAlgorithm, KdfParams, KdfWindow, NormalizedPassword, NormalizedUsername, PublicKey,
-    Salt, SecretKey,
+    BcryptDigest, Error, KdfAlgorithm, KdfParams, KdfWindow, NormalizedPassword,
+    NormalizedUsername, PublicKey, Salt, SecretKey,
 };
 
 /// Argon2id output length in bytes (SPEC §6). 64 bytes are reduced wide, which avoids the bias
@@ -95,11 +95,41 @@ pub fn derive_keypair(
     kdf: &KdfParams,
     window: &KdfWindow,
 ) -> Result<(SecretKey, PublicKey), Error> {
+    derive_from(pw.as_bytes(), realm, username_norm, salt, kdf, window)
+}
+
+/// Derives the key pair of a `schnorr-bcrypt-wrap-v1` record (SPEC §9.6 "instant wrapping"):
+/// exactly [`derive_keypair`] with the bcrypt digest `h` as the Argon2id password input instead
+/// of a normalized password. Used by the migration tool (with `h` decoded from the stored hash)
+/// and by the client at login (with `h` = [`crate::bcrypt_digest`] of the password as typed).
+///
+/// # Errors
+/// As [`derive_keypair`].
+pub fn derive_wrapped_keypair(
+    h: &BcryptDigest,
+    realm: &[u8],
+    username_norm: &NormalizedUsername,
+    salt: &Salt,
+    kdf: &KdfParams,
+    window: &KdfWindow,
+) -> Result<(SecretKey, PublicKey), Error> {
+    derive_from(h.as_bytes(), realm, username_norm, salt, kdf, window)
+}
+
+/// The shared body of [`derive_keypair`] and [`derive_wrapped_keypair`] (steps 1–5 above).
+fn derive_from(
+    input: &[u8],
+    realm: &[u8],
+    username_norm: &NormalizedUsername,
+    salt: &Salt,
+    kdf: &KdfParams,
+    window: &KdfWindow,
+) -> Result<(SecretKey, PublicKey), Error> {
     window.check(kdf)?;
     let salt_in = kdf_salt_input(realm, username_norm, salt)?;
 
     let mut kdf_out = Zeroizing::new([0u8; KDF_OUTPUT_LEN]);
-    argon2id(pw.as_bytes(), &salt_in, kdf, &mut kdf_out)?;
+    argon2id(input, &salt_in, kdf, &mut kdf_out)?;
 
     let mut x = Scalar::from_bytes_mod_order_wide(&kdf_out);
     let secret = SecretKey::from_scalar(x);
@@ -300,6 +330,41 @@ mod tests {
                 &USER,
                 &salt(1),
                 &params(u32::MAX, 2, 1),
+                &KdfWindow::DEFAULT
+            ),
+            Err(Error::KdfParamsOutOfWindow)
+        ));
+    }
+
+    #[test]
+    fn wrapped_key_is_argon2id_over_the_bcrypt_digest() {
+        // SPEC §9.6: x = wide_reduce(Argon2id(h_bytes, salt_in(realm, username, salt), kdf_v1)).
+        let h = crate::bcrypt_digest(b"correct horse", 4, &[3; 16]).unwrap();
+        let (sk, pk) = derive_wrapped_keypair(
+            &h,
+            REALM,
+            &USER,
+            &salt(1),
+            &KdfParams::V1,
+            &KdfWindow::DEFAULT,
+        )
+        .unwrap();
+        assert_eq!(sk.public_key(), pk);
+        let salt_in = kdf_salt_input(REALM, &USER, &salt(1)).unwrap();
+        let mut out = [0u8; KDF_OUTPUT_LEN];
+        argon2id(h.as_bytes(), &salt_in, &KdfParams::V1, &mut out).unwrap();
+        let x = SecretKey::from_scalar(Scalar::from_bytes_mod_order_wide(&out)).unwrap();
+        assert_eq!(x.public_key(), pk);
+        // Not the key of the password itself (the wrap input is `h`, not the password).
+        assert_ne!(pk, baseline());
+        // The window is checked first, as for every derivation.
+        assert!(matches!(
+            derive_wrapped_keypair(
+                &h,
+                REALM,
+                &USER,
+                &salt(1),
+                &params(8, 1, 1),
                 &KdfWindow::DEFAULT
             ),
             Err(Error::KdfParamsOutOfWindow)

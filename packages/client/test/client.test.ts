@@ -200,6 +200,15 @@ describe("server responses are untrusted", () => {
     ["a kdf with an extra field", { kdf: { ...DEFAULT_KDF, salt: "x" } }],
     ["a bad expires_at", { expires_at: 1765000000 }],
     ["a numeric mode", { mode: 1 }],
+    // `bcrypt` exactly for wrap records, strictly shaped, cost 4..16 (SPEC §6, §8.4, §9.6).
+    ["bcrypt on a schnorr-v1 record", { bcrypt: { cost: 12, salt: "AAAAAAAAAAAAAAAAAAAAAA" } }],
+    ["a wrap record without bcrypt", { mode: "schnorr-bcrypt-wrap-v1" }],
+    ["a wrap bcrypt cost of 3", { mode: "schnorr-bcrypt-wrap-v1", bcrypt: { cost: 3, salt: "AAAAAAAAAAAAAAAAAAAAAA" } }],
+    ["a wrap bcrypt cost of 17", { mode: "schnorr-bcrypt-wrap-v1", bcrypt: { cost: 17, salt: "AAAAAAAAAAAAAAAAAAAAAA" } }],
+    ["a fractional wrap bcrypt cost", { mode: "schnorr-bcrypt-wrap-v1", bcrypt: { cost: 12.5, salt: "AAAAAAAAAAAAAAAAAAAAAA" } }],
+    ["a short wrap bcrypt salt", { mode: "schnorr-bcrypt-wrap-v1", bcrypt: { cost: 12, salt: "AAAA" } }],
+    ["an extra wrap bcrypt field", { mode: "schnorr-bcrypt-wrap-v1", bcrypt: { cost: 12, salt: "AAAAAAAAAAAAAAAAAAAAAA", v: "2b" } }],
+    ["a wrap bcrypt that is not an object", { mode: "schnorr-bcrypt-wrap-v1", bcrypt: [12, "AAAAAAAAAAAAAAAAAAAAAA"] }],
   ])("login/start with %s is invalid_response", async (_name, patch) => {
     const { server, worker, client } = setup();
     server.overrides.set("/login/start", () => new Response(startBody(patch), { status: 200 }));
@@ -213,7 +222,7 @@ describe("server responses are untrusted", () => {
 
   it.each([
     ["an OPAQUE record", { mode: "opaque-v1" }],
-    ["a wrap record", { mode: "schnorr-bcrypt-wrap-v1", bcrypt: { cost: 12, salt: "AAAAAAAAAAAAAAAAAAAAAA" } }],
+    ["an unknown mode", { mode: "schnorr-v2" }],
   ])("%s is unsupported_mode", async (_name, patch) => {
     const { server, client } = setup();
     server.overrides.set("/login/start", () => new Response(startBody(patch), { status: 200 }));

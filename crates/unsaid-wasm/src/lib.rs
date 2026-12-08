@@ -2,7 +2,8 @@
 //! (`--target nodejs`) (SPEC §15, D-007, D-042).
 //!
 //! - **Client** ([`client`]): [`normalize_password`], [`normalize_username`],
-//!   [`normalize_email`], [`derive_keypair`], [`prove`]. Secrets stay in WASM behind opaque handles
+//!   [`normalize_email`], [`derive_keypair`], [`derive_wrapped_keypair`] (wrap mode, SPEC §9.6),
+//!   [`prove`]. Secrets stay in WASM behind opaque handles
 //!   ([`NormalizedPassword`], [`KeyPair`]); `free()` zeroizes them.
 //! - **Server** ([`server`]): stateless helpers for a transport that keeps its own storage
 //!   (the TypeScript server, S11): strict decoders (reset requests included, S15), the fake salt,
@@ -31,8 +32,8 @@ mod error;
 pub mod server;
 
 pub use client::{
-    KeyPair, NormalizedPassword, Proof, derive_keypair, normalize_email, normalize_password,
-    normalize_username, prove,
+    KeyPair, NormalizedPassword, Proof, derive_keypair, derive_wrapped_keypair, normalize_email,
+    normalize_password, normalize_username, prove,
 };
 pub use error::WasmError;
 pub use server::{
@@ -41,7 +42,7 @@ pub use server::{
     decode_login_finish_request, decode_login_start_request, decode_password_change_start_request,
     decode_reset_request, decode_user_record, decode_verify_request, lock_after_failures,
     pending_ttl_secs, reset_mail_window_secs, reset_mails_per_window, reset_ttl_secs,
-    upgrade_token_ttl_secs,
+    upgrade_token_ttl_secs, wrap_legacy_record,
 };
 
 #[cfg(test)]
@@ -133,7 +134,7 @@ mod tests {
         ctx.check_login_challenge(&f, &c, T0).unwrap();
         let rec = record(&k.public_key(), "active");
         assert_eq!(
-            ctx.verify_login_proof(&f, &c, Some(rec)).unwrap(),
+            ctx.verify_login_proof(&f, &c, Some(rec), T0).unwrap(),
             "AAECAwQFBgcICQoLDA0ODw"
         );
     }
@@ -157,7 +158,7 @@ mod tests {
                 "active",
             )),
         ] {
-            let e = ctx.verify_login_proof(&f, &c, rec).unwrap_err();
+            let e = ctx.verify_login_proof(&f, &c, rec, T0).unwrap_err();
             assert_eq!(auth_status(&e), (Some(401), "invalid_credentials"), "{e:?}");
         }
         // Expired, wrong purpose, another user's challenge.
@@ -171,7 +172,7 @@ mod tests {
         let e = ctx.check_login_challenge(&f, &bob, T0).unwrap_err();
         assert_eq!(auth_status(&e), (Some(401), "invalid_credentials"));
         let e = ctx
-            .verify_login_proof(&f, &bob, Some(good.clone()))
+            .verify_login_proof(&f, &bob, Some(good.clone()), T0)
             .unwrap_err();
         assert_eq!(auth_status(&e), (Some(401), "invalid_credentials"));
         // A challenge other than the one named in the request.
@@ -184,20 +185,20 @@ mod tests {
         let evil = login_proof(k, Some("origin:https://evil.example"));
         let f = finish(&evil, Some("origin:https://evil.example"));
         let e = ctx
-            .verify_login_proof(&f, &c, Some(good.clone()))
+            .verify_login_proof(&f, &c, Some(good.clone()), T0)
             .unwrap_err();
         assert_eq!(auth_status(&e), (Some(401), "invalid_credentials"));
         // web-unbound refused when the deployment requires origin binding.
         let f = finish(&proof, None);
         let e = server_ctx(true)
-            .verify_login_proof(&f, &c, Some(good.clone()))
+            .verify_login_proof(&f, &c, Some(good.clone()), T0)
             .unwrap_err();
         assert_eq!(auth_status(&e), (Some(401), "invalid_credentials"));
         // ... and an origin-bound proof is accepted there.
         let bound = login_proof(k, Some("origin:https://example.com"));
         let f = finish(&bound, Some("origin:https://example.com"));
         server_ctx(true)
-            .verify_login_proof(&f, &c, Some(good))
+            .verify_login_proof(&f, &c, Some(good), T0)
             .unwrap();
     }
 
@@ -208,10 +209,12 @@ mod tests {
         let f = finish(&login_proof(k, None), None);
         let c = challenge("login");
         let broken = record(&k.public_key(), "active").replace("schnorr-v1", "schnorr-v9");
-        let e = ctx.verify_login_proof(&f, &c, Some(broken)).unwrap_err();
+        let e = ctx
+            .verify_login_proof(&f, &c, Some(broken), T0)
+            .unwrap_err();
         assert_eq!(e.status(), Some(500));
         let bob = record(&k.public_key(), "active").replace(r#""alice""#, r#""bob""#);
-        let e = ctx.verify_login_proof(&f, &c, Some(bob)).unwrap_err();
+        let e = ctx.verify_login_proof(&f, &c, Some(bob), T0).unwrap_err();
         assert_eq!(e.status(), Some(500));
     }
 
@@ -529,7 +532,7 @@ mod tests {
             .unwrap();
         let rec = record(&k.public_key(), "active");
         assert_eq!(
-            ctx.verify_change_proof(&change, &c, "alice", Some(rec))
+            ctx.verify_change_proof(&change, &c, "alice", Some(rec), T0)
                 .unwrap(),
             "AAECAwQFBgcICQoLDA0ODw"
         );
@@ -551,7 +554,7 @@ mod tests {
         let body = change_body(&login_proof(k, None), &new);
         let change = ctx.decode_password_change_request(body.as_bytes()).unwrap();
         let e = ctx
-            .verify_change_proof(&change, &c, "alice", Some(good.clone()))
+            .verify_change_proof(&change, &c, "alice", Some(good.clone()), T0)
             .unwrap_err();
         assert_eq!(auth_status(&e), (Some(401), "invalid_credentials"));
         // A change proof for another new record.
@@ -559,7 +562,7 @@ mod tests {
         let body = change_body(&change_proof(k, "change-password", Some(&new)), &other);
         let change = ctx.decode_password_change_request(body.as_bytes()).unwrap();
         let e = ctx
-            .verify_change_proof(&change, &c, "alice", Some(good.clone()))
+            .verify_change_proof(&change, &c, "alice", Some(good.clone()), T0)
             .unwrap_err();
         assert_eq!(auth_status(&e), (Some(401), "invalid_credentials"));
         // A login challenge, or another user's, for a change.
@@ -570,7 +573,13 @@ mod tests {
             .unwrap_err();
         assert_eq!(auth_status(&e), (Some(401), "invalid_credentials"));
         let e = ctx
-            .verify_change_proof(&change, &challenge("login"), "alice", Some(good.clone()))
+            .verify_change_proof(
+                &change,
+                &challenge("login"),
+                "alice",
+                Some(good.clone()),
+                T0,
+            )
             .unwrap_err();
         assert_eq!(auth_status(&e), (Some(401), "invalid_credentials"));
         let e = ctx
@@ -588,6 +597,7 @@ mod tests {
                 &c,
                 "alice",
                 Some(record(&k.public_key(), "locked")),
+                T0,
             )
             .unwrap_err();
         assert_eq!(auth_status(&e), (Some(401), "invalid_credentials"));
@@ -639,7 +649,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             raised
-                .verify_upgrade_proof(&up, &c, "alice", Some(old.clone()))
+                .verify_upgrade_proof(&up, &c, "alice", Some(old.clone()), T0)
                 .unwrap(),
             "AAECAwQFBgcICQoLDA0ODw"
         );
@@ -648,7 +658,7 @@ mod tests {
         let body = change_body(&change_proof(k, "change-password", Some(&new)), &new);
         let wrong = raised.decode_upgrade_request(body.as_bytes()).unwrap();
         let e = raised
-            .verify_upgrade_proof(&wrong, &c, "alice", Some(old.clone()))
+            .verify_upgrade_proof(&wrong, &c, "alice", Some(old.clone()), T0)
             .unwrap_err();
         assert_eq!(auth_status(&e), (Some(401), "invalid_credentials"));
         let e = raised
@@ -656,7 +666,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(auth_status(&e), (Some(401), "invalid_credentials"));
         let e = raised
-            .verify_upgrade_proof(&up, &challenge("login"), "alice", Some(old))
+            .verify_upgrade_proof(&up, &challenge("login"), "alice", Some(old), T0)
             .unwrap_err();
         assert_eq!(auth_status(&e), (Some(401), "invalid_credentials"));
 
@@ -952,6 +962,129 @@ mod tests {
                 .status(),
             Some(400)
         );
+    }
+
+    #[test]
+    fn wrap_then_login_through_the_helpers() {
+        // The tool's step (SPEC §9.6 instant wrapping): the hash is gone, the record is wrapped.
+        let wrapped = wrap_legacy_record(&legacy_record("active"), REALM, None, T0).unwrap();
+        assert!(!wrapped.contains("legacy_hash") && !wrapped.contains("Muh7DAHskb6QbtCvdxcie"));
+        assert_eq!(decode_user_record(&wrapped).unwrap(), wrapped);
+        let r: serde_json::Value = serde_json::from_str(&wrapped).unwrap();
+        assert_eq!(r["mode"], "schnorr-bcrypt-wrap-v1");
+        assert_eq!(r["record_rev"], 1);
+        assert_eq!(r["bcrypt"]["cost"], 4);
+        assert_eq!(r["bcrypt"]["variant"], "2b");
+        assert_eq!(r["bcrypt"]["wrapped_at"], "2027-01-15T08:00:00Z");
+        // Only legacy records; a strict record decode first.
+        let e = wrap_legacy_record(&wrapped, REALM, None, T0).unwrap_err();
+        assert_eq!(e.code(), "invalid_argument");
+        assert_eq!(
+            wrap_legacy_record("{}", REALM, None, T0)
+                .unwrap_err()
+                .code(),
+            "internal_error"
+        );
+        let low = r#"{"alg":"argon2id","m_kib":19456,"t":1,"p":1}"#;
+        let e =
+            wrap_legacy_record(&legacy_record("active"), REALM, Some(low.into()), T0).unwrap_err();
+        assert_eq!(e.code(), "kdf_params_out_of_window");
+
+        // login/start: the record's salt, kdf and mode, plus bcrypt {cost, salt}.
+        let mut ctx = server_ctx(false);
+        let start: serde_json::Value = serde_json::from_str(
+            &ctx.login_start_params("alice", Some(wrapped.clone()))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(start["mode"], "schnorr-bcrypt-wrap-v1");
+        assert_eq!(start["salt"], r["salt"]);
+        assert_eq!(
+            start["bcrypt"],
+            serde_json::json!({"cost": 4, "salt": r["bcrypt"]["salt"]})
+        );
+
+        // The client: bcrypt of the password as typed, then the record's salt and kdf.
+        let wrap_key = |password: &str| {
+            derive_wrapped_keypair(
+                password.to_owned(),
+                4,
+                start["bcrypt"]["salt"].as_str().unwrap(),
+                REALM,
+                "Alice",
+                start["salt"].as_str().unwrap(),
+                &start["kdf"].to_string(),
+                None,
+            )
+        };
+        let k = wrap_key("correctbatteryhorsestapler").unwrap();
+        assert_eq!(k.public_key(), r["public_key"].as_str().unwrap());
+        let proof = |k: &KeyPair, mode: &str| {
+            prove(k, "login", None, REALM, "alice", mode, None, CID, NONCE).unwrap()
+        };
+        let c = challenge("login");
+        let ok = finish(&proof(&k, "schnorr-bcrypt-wrap-v1"), None);
+        assert_eq!(
+            ctx.verify_login_proof(&ok, &c, Some(wrapped.clone()), T0)
+                .unwrap(),
+            "AAECAwQFBgcICQoLDA0ODw"
+        );
+        // Always offered the upgrade to schnorr-v1.
+        assert!(
+            ctx.upgrade_params(&wrapped)
+                .unwrap()
+                .unwrap()
+                .contains("schnorr-v1")
+        );
+        // The schnorr-v1 transcript, or a wrong password, is the uniform 401.
+        for bad in [
+            finish(&proof(&k, "schnorr-v1"), None),
+            finish(
+                &proof(
+                    &wrap_key("correctbatteryhorsestaple").unwrap(),
+                    "schnorr-bcrypt-wrap-v1",
+                ),
+                None,
+            ),
+        ] {
+            let e = ctx
+                .verify_login_proof(&bad, &c, Some(wrapped.clone()), T0)
+                .unwrap_err();
+            assert_eq!(auth_status(&e), (Some(401), "invalid_credentials"));
+        }
+        // Past the upgrade period even the right proof fails (SPEC §9.6).
+        ctx.set_wrap_max_age_secs(100.0).unwrap();
+        assert!(
+            ctx.verify_login_proof(&ok, &c, Some(wrapped.clone()), T0 + 99.0)
+                .is_ok()
+        );
+        let e = ctx
+            .verify_login_proof(&ok, &c, Some(wrapped), T0 + 100.0)
+            .unwrap_err();
+        assert_eq!(auth_status(&e), (Some(401), "invalid_credentials"));
+        assert_eq!(
+            ctx.set_wrap_max_age_secs(0.0).unwrap_err().code(),
+            "invalid_config"
+        );
+        assert_eq!(
+            ctx.set_wrap_max_age_secs(1.5).unwrap_err().code(),
+            "invalid_argument"
+        );
+
+        // Client-side input checks: cost window, empty password, out-of-window kdf.
+        let salt = start["bcrypt"]["salt"].as_str().unwrap();
+        let e = derive_wrapped_keypair("pw".into(), 17, salt, REALM, "alice", SALT, KDF, None)
+            .err()
+            .unwrap();
+        assert_eq!(e.code(), "bcrypt_cost_out_of_range");
+        let e = derive_wrapped_keypair(String::new(), 4, salt, REALM, "alice", SALT, KDF, None)
+            .err()
+            .unwrap();
+        assert_eq!(e.code(), "empty_string");
+        let e = derive_wrapped_keypair("pw".into(), 4, salt, REALM, "alice", SALT, low, None)
+            .err()
+            .unwrap();
+        assert_eq!(e.code(), "kdf_params_out_of_window");
     }
 
     #[test]

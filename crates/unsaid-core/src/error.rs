@@ -62,4 +62,7 @@ pub enum Error {
     /// (SPEC §8.3).
     #[error("proof verification failed")]
     InvalidProof,
+    /// A bcrypt cost outside `4..=16` (SPEC §6 wrap mode, D-021): nothing was computed.
+    #[error("bcrypt cost outside the accepted range")]
+    BcryptCostOutOfRange,
 }
