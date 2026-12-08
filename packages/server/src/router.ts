@@ -53,11 +53,15 @@
 //   the *old* key with the new record as `ACTION` (401) → on a counted 401 at the threshold, lock
 //   → clear the counter → compare-and-swap on the `record_rev` just verified (409 if lost; a
 //   wrapped record's `bcrypt` is deleted in the same update) → 200 `ok`; sessions are kept
-//   (SPEC §9.5, D-053). Token form (SPEC §9.6 step 4): the token hashed in
+//   (SPEC §9.5, D-053). Token form (SPEC §9.6 step 4; only with `legacy.enabled`, otherwise
+//   the uniform 401, R3 I5, D-060): the token hashed in
 //   WASM → one atomic `upgradeLegacy` on the session user's record: the live token matches, the
 //   record becomes `schnorr-v1`, `legacy_hash` and the token are deleted, all in one update (401
 //   otherwise; not a proof verification, so not counted) → 200 `ok`; sessions are kept.
-// - `legacy/login` (SPEC §9.6 lazy path, D-024, D-054): per-IP bucket (429) → strict decode,
+// - `legacy/login` (SPEC §9.6 lazy path, D-024, D-054; mounted only with `legacy.enabled`,
+//   otherwise 404, R3 I5, D-060): per-IP bucket (429) → a process-wide slot for the bcrypt check
+//   (at most 2 in flight; over that the uniform 429 with `Retry-After: 1`, the same for every
+//   username; released right after the check) → strict decode,
 //   username normalization (400; the password goes into WASM and the body bytes are wiped) →
 //   count the attempt (429 during backoff, exactly as `login/finish`) → load the record → one
 //   bcrypt with equal work: the record's `legacy_hash`, or a dummy hash of `legacy.dummyCost` for
@@ -214,11 +218,15 @@ export interface UnsaidRouterOptions {
    */
   rateLimit?: { ip?: IpRate };
   /**
-   * The lazy bcrypt migration (SPEC §9.6, D-054). `dummyCost` is the bcrypt cost of the dummy
-   * hash that `legacy/login` checks unknown and non-legacy usernames against; set it to the cost
-   * of your imported hashes so both take the same time. Integer 4…16, default 12.
+   * The lazy bcrypt migration (SPEC §9.6, D-054, D-060). Off by default: `POST /legacy/login` is
+   * mounted, and the token form of `POST /upgrade` accepted, only with `enabled: true` (without
+   * it the route is a plain 404, which says nothing about any account). Turn it on only while
+   * imported `legacy-bcrypt` accounts remain (clients need `legacyLogin: true` too, D-057).
+   * `dummyCost` is the bcrypt cost of the dummy hash that `legacy/login` checks unknown and
+   * non-legacy usernames against; set it to the cost of your imported hashes so both take the
+   * same time. Integer 4…16, default 12; only together with `enabled: true`.
    */
-  legacy?: { dummyCost?: number };
+  legacy?: { enabled?: boolean; dummyCost?: number };
   /**
    * Instant bcrypt wrapping (SPEC §9.6, D-055). `maxAgeDays`: how long a record wrapped by
    * `tools/migrate-bcrypt` may wait for its upgrade to `schnorr-v1` (which happens at its first
@@ -277,6 +285,14 @@ const MAX_RATE_FIELD = 1_000_000;
 const MAX_SESSION_SECS = 366 * 24 * 60 * 60;
 /** Attempts at `revokeAllForUser` after a successful swap before answering 500 (R3 I1). */
 const REVOKE_ATTEMPTS = 3;
+/**
+ * Most `legacy/login` bcrypt checks in flight per process (R3 I5, D-060). Each is one synchronous
+ * bcrypt in WASM on the event loop (cost 12 ≈ 250 ms), so this bounds how much bcrypt work can be
+ * queued ahead of every other request.
+ */
+const LEGACY_MAX_IN_FLIGHT = 2;
+/** `Retry-After` of a `legacy/login` refused for lack of a slot. */
+const LEGACY_RETRY_AFTER_SECS = 1;
 
 /** What `requireSession()` needs from a router. */
 interface SessionHandle {
@@ -329,6 +345,12 @@ const TRAP_EXIT_GRACE_MS = 1_000;
  * flags) is undefined, and a verifier must stop rather than keep answering on it.
  */
 let wasmTrapped = false;
+
+/**
+ * `legacy/login` bcrypt checks in flight, process-wide (R3 I5, D-060): every router in the
+ * process shares the one event loop and WASM instance that run them.
+ */
+let legacyInFlight = 0;
 
 /**
  * A trap inside the WASM module: a Rust panic (`unreachable` under `panic = "abort"`), an
@@ -491,7 +513,7 @@ const OPTION_KEYS = {
   ],
   mail: ["verifyUrl", "resetUrl", "send"],
   kdf: ["default", "ceiling"],
-  legacy: ["dummyCost"],
+  legacy: ["enabled", "dummyCost"],
   wrap: ["maxAgeDays"],
   rateLimit: ["ip"],
   "rateLimit.ip": ["capacity", "periodSecs"],
@@ -525,9 +547,18 @@ function checkOptionShape(options: unknown): void {
   if (o["sessions"] !== undefined) onlyKnownKeys(o["sessions"], OPTION_KEYS.sessions, "sessions");
   if (o["legacy"] !== undefined) {
     onlyKnownKeys(o["legacy"], OPTION_KEYS.legacy, "legacy");
-    const cost = (o["legacy"] as Record<string, unknown>)["dummyCost"];
+    const legacy = o["legacy"] as Record<string, unknown>;
+    const cost = legacy["dummyCost"];
     if (cost !== undefined && typeof cost !== "number") {
       throw new TypeError("unsaidRouter: legacy.dummyCost must be a number");
+    }
+    const enabled = legacy["enabled"];
+    if (enabled !== undefined && typeof enabled !== "boolean") {
+      throw new TypeError("unsaidRouter: legacy.enabled must be a boolean");
+    }
+    // A cost for a route that is not mounted is a misconfiguration, not a no-op (R2 I3).
+    if (cost !== undefined && enabled !== true) {
+      throw new TypeError("unsaidRouter: legacy.dummyCost needs legacy.enabled: true");
     }
   }
   if (o["wrap"] !== undefined) {
@@ -633,6 +664,7 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
   } finally {
     secret.fill(0);
   }
+  const legacyEnabled = options.legacy?.enabled === true;
   const dummyCost = options.legacy?.dummyCost;
   if (dummyCost !== undefined) {
     if (!Number.isInteger(dummyCost) || dummyCost < 0 || dummyCost > 0xffff_ffff) {
@@ -1029,6 +1061,8 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
       // OQ-10: the session the offering login created (its user's challenge or token, below).
       const userId = await sessionUser(req, c);
       if (up.form === "token") {
+        // Without the lazy migration no token was ever issued (R3 I5, D-060).
+        if (!legacyEnabled) throw new Fault(401, "invalid_credentials", "legacy migration not enabled");
         // SPEC §9.6 step 4: bound to this user; consumed in the same update that swaps the
         // record to schnorr-v1 and deletes the bcrypt hash.
         const next = JSON.parse(up.newRecord) as NewCredentials;
@@ -1083,9 +1117,38 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
   });
 
   // POST /legacy/login (SPEC §9.6 lazy path, D-024, D-054): an imported account's password,
-  // once; on success a session and a token-authorized upgrade offer.
-  post("/legacy/login", "legacy_login", async (body, c, req, res) => {
+  // once; on success a session and a token-authorized upgrade offer. Mounted only with
+  // `legacy.enabled` (R3 I5, D-060).
+  if (legacyEnabled) post("/legacy/login", "legacy_login", async (body, c, req, res) => {
     await takeIpToken("legacy_login", c);
+    // A process-wide slot for the synchronous bcrypt below, before anything depends on the
+    // username: over the cap, the same 429 for everyone (D-060).
+    if (legacyInFlight >= LEGACY_MAX_IN_FLIGHT) {
+      throw new Fault(429, "rate_limited", "legacy checks at capacity", LEGACY_RETRY_AFTER_SECS);
+    }
+    legacyInFlight++;
+    let slot = true;
+    const releaseSlot = (): void => {
+      if (slot) {
+        slot = false;
+        legacyInFlight--;
+      }
+    };
+    try {
+      await legacyLogin(body, c, req, res, releaseSlot);
+    } finally {
+      releaseSlot();
+    }
+  });
+
+  /** `legacy/login` after the per-IP bucket and the slot; calls `releaseSlot` after bcrypt. */
+  async function legacyLogin(
+    body: Uint8Array,
+    c: Ctx,
+    req: Request,
+    res: Response,
+    releaseSlot: () => void,
+  ): Promise<void> {
     let login: LegacyLogin;
     try {
       // The password goes into WASM (wiped there); never a JS string here.
@@ -1108,7 +1171,11 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
       try {
         // One stringify and one record parse on both paths; one bcrypt (dummy or real).
         const record = await users.findByUsername(username);
-        userId = ctx.verifyLegacyLogin(login, record === null ? undefined : JSON.stringify(record));
+        try {
+          userId = ctx.verifyLegacyLogin(login, record === null ? undefined : JSON.stringify(record));
+        } finally {
+          releaseSlot();
+        }
         // `verifyLegacyLogin` never accepts a missing record.
         if (record === null) throw new Fault(500, "internal_error", "verified without a record");
         // The session below is bound to this revision (R3 I1).
@@ -1156,7 +1223,7 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
     } finally {
       login.free();
     }
-  });
+  }
 
   // POST /password/reset/request (SPEC §8.4, §9.4, §10.3, §10.4): always 202 check_email; the
   // same work on every path; a mail only when a token was issued (D-052).

@@ -33,7 +33,7 @@ interface LegacyOffer {
 
 /** A router whose dummy bcrypt has the imported hashes' cost, with Carol and Dave imported. */
 async function legacyHarness(opts: Partial<UnsaidRouterOptions> = {}): Promise<Harness> {
-  const h = await harness({ legacy: { dummyCost: 4 }, ...opts });
+  const h = await harness({ legacy: { enabled: true, dummyCost: 4 }, ...opts });
   await importLegacy(h, "carol", CAROL_HASH, "AwMDAwMDAwMDAwMDAwMDAw");
   await importLegacy(h, "dave", DAVE_HASH, "BAQEBAQEBAQEBAQEBAQEBA");
   return h;
@@ -316,9 +316,97 @@ describe("legacy/login and the token upgrade (SPEC §9.6)", () => {
     const h = await harness();
     const base = { realm: "example.com", expectedOrigin: "https://example.com", serverSecret: "A".repeat(43), stores: h.stores };
     const mail = { verifyUrl: "https://example.com/v", resetUrl: "https://example.com/r", send: async () => undefined };
-    for (const legacy of [{ dummyCost: 3 }, { dummyCost: 17 }, { dummyCost: 4.5 }, { dummyCost: "12" }, { cost: 12 }]) {
+    for (const legacy of [
+      { enabled: true, dummyCost: 3 },
+      { enabled: true, dummyCost: 17 },
+      { enabled: true, dummyCost: 4.5 },
+      { enabled: true, dummyCost: "12" },
+      { enabled: true, cost: 12 },
+      { enabled: "yes" },
+      // A cost without the route is a misconfiguration (D-060).
+      { dummyCost: 10 },
+      { enabled: false, dummyCost: 10 },
+    ]) {
       expect(() => unsaidRouter({ ...base, mail, legacy } as unknown as UnsaidRouterOptions)).toThrow();
     }
-    expect(() => unsaidRouter({ ...base, mail, legacy: { dummyCost: 10 } })).not.toThrow();
+    expect(() => unsaidRouter({ ...base, mail, legacy: { enabled: true, dummyCost: 10 } })).not.toThrow();
+    expect(() => unsaidRouter({ ...base, mail, legacy: { enabled: false } })).not.toThrow();
+  });
+});
+
+describe("the legacy route is opt-in and its bcrypt checks are capped (R3 I5, D-060)", () => {
+  for (const [name, opts] of [
+    ["without the legacy option", {}],
+    ["with legacy.enabled: false", { legacy: { enabled: false } }],
+  ] as const) {
+    it(`${name}, /legacy/login is a plain 404 and the token form of /upgrade is the uniform 401`, async () => {
+      const h = await harness(opts);
+      await importLegacy(h, "carol", CAROL_HASH, "AwMDAwMDAwMDAwMDAwMDAw");
+      const known = await legacyLogin(h, "carol", CAROL_PASSWORD);
+      const unknown = await legacyLogin(h, "nobody", "x");
+      expect(known.status).toBe(404);
+      expect(unknown.status).toBe(404);
+      // The same answer for a known and an unknown name, and no bcrypt or log line at all.
+      expect(known.text).toBe(unknown.text);
+      expect(h.logs.filter((e) => e.event === "legacy_login")).toHaveLength(0);
+
+      // A session (Alice) cannot use the token form either.
+      expect((await h.register("alice")).status).toBe(202);
+      await h.activate("alice");
+      const cookie = sessionCookieOf(await h.login("alice", PASSWORD)) ?? "";
+      const up = await h.post("/upgrade", { upgrade_token: "A".repeat(43), new: carolNew() }, { cookie });
+      expect(up.status).toBe(401);
+      expect(up.text).toBe(UNIFORM_401);
+      expect(h.logs.at(-1)?.reason).toBe("legacy migration not enabled");
+    });
+  }
+
+  it("answers the uniform 429 with Retry-After when 2 checks are in flight, for every username", async () => {
+    let parked = 0;
+    const entered: (() => void)[] = [];
+    const release: (() => void)[] = [];
+    const h = await harness({ legacy: { enabled: true, dummyCost: 4 } }, (s) => ({
+      ...s,
+      users: new Proxy(s.users, {
+        get(t, prop) {
+          if (prop === "findByUsername") {
+            return async (username: string) => {
+              const r = await t.findByUsername(username);
+              if (parked < 2) {
+                parked++;
+                entered.shift()?.();
+                await new Promise<void>((resolve) => release.push(resolve));
+              }
+              return r;
+            };
+          }
+          const v: unknown = Reflect.get(t, prop, t);
+          return typeof v === "function" ? (v as (...a: unknown[]) => unknown).bind(t) : v;
+        },
+      }),
+    }));
+    await importLegacy(h, "carol", CAROL_HASH, "AwMDAwMDAwMDAwMDAwMDAw");
+    await importLegacy(h, "dave", DAVE_HASH, "BAQEBAQEBAQEBAQEBAQEBA");
+    // Two legacy logins hold both slots (parked inside the check, before bcrypt).
+    const inside = [new Promise<void>((r) => entered.push(r)), new Promise<void>((r) => entered.push(r))];
+    const a = legacyLogin(h, "carol", CAROL_PASSWORD, "198.51.100.1").then((r) => r);
+    const b = legacyLogin(h, "dave", DAVE_PASSWORD, "198.51.100.2").then((r) => r);
+    await Promise.all(inside);
+    // A third, for a known or an unknown name, is refused at once, identically.
+    for (const [u, p] of [
+      ["carol", CAROL_PASSWORD],
+      ["nobody", "x"],
+    ] as const) {
+      const r = await legacyLogin(h, u, p, "198.51.100.3");
+      expect(r.status).toBe(429);
+      expect(r.text).toBe('{"error":"rate_limited"}');
+      expect(r.headers["retry-after"]).toBe("1");
+    }
+    expect(h.logs.at(-1)?.reason).toBe("legacy checks at capacity");
+    for (const r of release) r();
+    expect((await a).status).toBe(200);
+    expect((await b).status).toBe(200);
+    // The slots are free again.
+    expect((await legacyLogin(h, "nobody", "x", "198.51.100.3")).status).toBe(401);
   });
 });

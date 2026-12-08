@@ -64,7 +64,7 @@ async function setup(): Promise<{ app: Express; db: Db; users: Collection<UserDo
       serverSecret: Buffer.alloc(32, 0x42).toString("base64url"),
       stores,
       mail: { verifyUrl: `${ORIGIN}/verify`, resetUrl: `${ORIGIN}/reset`, send: async () => undefined },
-      legacy: { dummyCost: 4 },
+      legacy: { enabled: true, dummyCost: 4 },
       log: () => undefined,
       now: () => clock.t,
     }),

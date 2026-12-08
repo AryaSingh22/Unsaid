@@ -197,7 +197,7 @@ describe("a session never outlives the swap it raced (R3 I1)", () => {
 
   it("reset × legacy/login: a legacy login parked after storing its token gets the uniform 401", async () => {
     let park: ReturnType<typeof parking> | undefined;
-    const h = await harness({ legacy: { dummyCost: 4 } }, (s) => ({
+    const h = await harness({ legacy: { enabled: true, dummyCost: 4 } }, (s) => ({
       ...s,
       users: override<UserStore>(s.users, {
         setUpgradeToken: async (...a: Parameters<UserStore["setUpgradeToken"]>) => {
