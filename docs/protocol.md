@@ -2,7 +2,7 @@
 
 > **Scope.** The wire protocol for the Schnorr modes `schnorr-v1` and `schnorr-bcrypt-wrap-v1`
 > (SPEC §7–§10): every HTTP message, the transcript, the error model and the lifecycle flows.
-> OPAQUE (`opaque-v1`, SPEC §11) has its own message flow and is documented when S19–S20 build it.
+> OPAQUE (`opaque-v1`, SPEC §11) has its own message flow, summarized in [§12](#12-mode-3-opaque-v1-pointer).
 >
 > **Authority.** SPEC.md is normative. This document spells SPEC out byte by byte. If the two disagree,
 > SPEC wins and the disagreement is a bug to report. Where SPEC is silent, this document does
@@ -849,3 +849,30 @@ SPEC (D-030 and the entries named below). SPEC is normative; this table is only 
 | OQ-23 | Fake salt / dummy key input | normalized username | SPEC §10.2 |
 | OQ-24 | wrap `h_bytes` | raw 23-byte digest; record `bcrypt.variant`, raw salt bytes | SPEC §9.6 |
 | OQ-25 | wrap mode reveals existence | accepted, documented | SPEC §2.4 |
+
+---
+
+## 12. Mode 3 (`opaque-v1`), pointer
+
+OPAQUE is RFC 9807 through opaque-ke `=4.0.1`; its bytes are opaque-ke's own encodings, base64url
+on the wire, so this document does not repeat them. The normative text is SPEC §11; the fixed
+inputs are in D-062:
+
+- **Ciphersuite:** Ristretto255 OPRF (RFC 9497, SHA-512), TripleDH over Ristretto255 with SHA-512,
+  Argon2id at `kdf_v1` as the key-stretching function (fixed per mode; no KDF negotiation).
+- **Lengths (bytes):** `RegistrationRequest` 32, `RegistrationResponse` 64, `RegistrationUpload` and
+  `opaque_record` 192, `CredentialRequest` 96, `CredentialResponse` 320, `CredentialFinalization`
+  64, `opaque_server_setup` 128. Every decoder is exact (D-062 (8)) and fuzzed (`fuzz/fuzz_targets/opaque.rs`).
+- **Identifiers and context:** client identity `username_norm`, server identity `REALM`, context
+  `unsaid/opaque-v1`; credential identifier `"unsaid/v1/opaque-credential" || u32_le(len) REALM ||
+  u32_le(len) username_norm` (the account's OPRF key). A taken name at `/opaque/register/start` is
+  answered under the fake identifier `"unsaid/v1/opaque-fake-credential" || HMAC-SHA256(server_secret,
+  "unsaid/opaque-fake-cred/" || username_norm)` (R4 C1, D-066).
+- **Flows:** registration `/opaque/register/start` → `/opaque/register/finish` (the §9.1 path);
+  login `/login/start` (answers `mode: "opaque-v1"`) → `/opaque/login/start` (counted) →
+  `/opaque/login/finish`; change `/password/change/start` → `/opaque/password/change/start` (counted,
+  session) → `/opaque/password/change`; reset `/password/reset/request` →
+  `/opaque/password/reset/start` (token checked, not consumed) → `/opaque/password/reset/complete`.
+  Shapes and error codes: SPEC §11. The server's login state is stored sealed with the challenge
+  (SPEC §11, R4 I1, D-067).
+
