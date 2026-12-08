@@ -5,13 +5,22 @@
 // - `user_ref`: HMAC-SHA256(server_secret, "unsaid/log-user/" || username_norm), on every
 //   pre-auth event, whether or not the user exists. Computed in WASM, so the secret never lives
 //   in JS.
-// - `user_id`: only after successful authentication.
+// - `user_id`: only after successful authentication: a successful `login/finish`, and every
+//   event of a session-authenticated endpoint (`password/change/start`, `password/change`) once
+//   the session checked out.
 // - `ip`: coarse, /24 for IPv4 and /48 for IPv6.
 
 import { isIPv4, isIPv6 } from "node:net";
 
 /** The endpoint an event belongs to; `mail` is the registration mail queue (D-050). */
-export type UnsaidLogEventType = "register" | "verify" | "login_start" | "login_finish" | "mail";
+export type UnsaidLogEventType =
+  | "register"
+  | "verify"
+  | "login_start"
+  | "login_finish"
+  | "password_change_start"
+  | "password_change"
+  | "mail";
 
 /** How a request ended (the response code, or `ok` / `check_email` / `second_factor_required`). */
 export type UnsaidLogResult =
@@ -21,6 +30,7 @@ export type UnsaidLogResult =
   | "invalid_request"
   | "invalid_credentials"
   | "forbidden_origin"
+  | "conflict"
   | "rate_limited"
   | "internal_error";
 
@@ -34,7 +44,7 @@ export interface UnsaidLogEvent {
   ip: string;
   /** Pre-auth user reference (base64url HMAC), when the request carried a valid username. */
   user_ref?: string;
-  /** The authenticated user, on success only. */
+  /** The authenticated user: a successful login, or a request with a live session. */
   user_id?: string;
   /** Data-free internal reason (an `UnsaidError` reason or a fixed string). Never echoed. */
   reason?: string;

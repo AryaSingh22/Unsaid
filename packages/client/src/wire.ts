@@ -92,6 +92,17 @@ export function decodeLoginFinish(body: unknown): LoginResult {
   throw invalid();
 }
 
+/** The outcome of a successful `password/change` (SPEC §8.5, §9.3). */
+export type ChangePasswordResult = { readonly status: "ok" };
+
+/** Decodes `200 {"status":"ok"}` of `password/change`. */
+export function decodeChangePassword(body: unknown): ChangePasswordResult {
+  if (!isObject(body)) throw invalid();
+  exactKeys(body, ["status"]);
+  if (body["status"] !== "ok") throw invalid();
+  return { status: "ok" };
+}
+
 /** The outcome of `register` (SPEC §8.4, §10.3): always the same, taken name or not. */
 export type RegisterResult = { readonly status: "check_email" };
 

@@ -36,9 +36,10 @@ pub use client::{
 };
 pub use error::WasmError;
 pub use server::{
-    LoginFinish, ServerContext, StoredChallenge, account_counter_ttl_secs, backoff_secs,
-    decode_login_finish_request, decode_login_start_request, decode_user_record,
-    decode_verify_request, lock_after_failures, pending_ttl_secs,
+    LoginFinish, PasswordChange, ServerContext, StoredChallenge, account_counter_ttl_secs,
+    backoff_secs, decode_login_finish_request, decode_login_start_request,
+    decode_password_change_start_request, decode_user_record, decode_verify_request,
+    lock_after_failures, pending_ttl_secs,
 };
 
 #[cfg(test)]
@@ -480,6 +481,151 @@ mod tests {
             .err()
             .unwrap();
         assert_eq!(e.code(), "invalid_argument");
+    }
+
+    fn change_body(proof: &Proof, new: &str) -> String {
+        format!(
+            r#"{{"challenge_id":"{CID}","commitment":"{}","response":"{}","new":{new}}}"#,
+            proof.commitment(),
+            proof.response()
+        )
+    }
+
+    fn change_proof(k: &KeyPair, purpose: &str, new: Option<&str>) -> Proof {
+        prove(
+            k,
+            purpose,
+            new.map(str::to_owned),
+            REALM,
+            "alice",
+            "schnorr-v1",
+            None,
+            CID,
+            NONCE,
+        )
+        .unwrap()
+    }
+
+    /// The new record of the change tests (another key; any valid point will do).
+    fn new_record_json() -> String {
+        format!(
+            r#"{{"salt":"AQEBAQEBAQEBAQEBAQEBAQ","kdf":{KDF},"public_key":"CoXyL66jFVOhJq5YkUtAB9b6KjXtR2DpmAjiFU_ZBEg"}}"#
+        )
+    }
+
+    #[test]
+    fn change_round_trip_through_the_server_helpers() {
+        let k = alice();
+        let ctx = server_ctx(false);
+        let new = new_record_json();
+        let body = change_body(&change_proof(k, "change-password", Some(&new)), &new);
+        let change = ctx.decode_password_change_request(body.as_bytes()).unwrap();
+        assert_eq!(change.challenge_id(), CID);
+        assert_eq!(change.new_record().unwrap(), new);
+        let c = challenge("change-password");
+        ctx.check_change_challenge(&change, &c, "alice", T0)
+            .unwrap();
+        let rec = record(&k.public_key(), "active");
+        assert_eq!(
+            ctx.verify_change_proof(&change, &c, "alice", Some(rec))
+                .unwrap(),
+            "AAECAwQFBgcICQoLDA0ODw"
+        );
+        decode_password_change_start_request(b"{}").unwrap();
+        for bad in [&b"[]"[..], br#"{"username":"alice"}"#, b"null"] {
+            let e = decode_password_change_start_request(bad).unwrap_err();
+            assert_eq!(auth_status(&e), (Some(400), "invalid_request"));
+        }
+    }
+
+    #[test]
+    fn change_rejects_login_proofs_other_records_and_crossed_challenges() {
+        let k = alice();
+        let ctx = server_ctx(false);
+        let new = new_record_json();
+        let good = record(&k.public_key(), "active");
+        let c = challenge("change-password");
+        // A login-purpose proof carried in a change body.
+        let body = change_body(&login_proof(k, None), &new);
+        let change = ctx.decode_password_change_request(body.as_bytes()).unwrap();
+        let e = ctx
+            .verify_change_proof(&change, &c, "alice", Some(good.clone()))
+            .unwrap_err();
+        assert_eq!(auth_status(&e), (Some(401), "invalid_credentials"));
+        // A change proof for another new record.
+        let other = new.replace("AQEBAQEBAQEBAQEBAQEBAQ", "AgICAgICAgICAgICAgICAg");
+        let body = change_body(&change_proof(k, "change-password", Some(&new)), &other);
+        let change = ctx.decode_password_change_request(body.as_bytes()).unwrap();
+        let e = ctx
+            .verify_change_proof(&change, &c, "alice", Some(good.clone()))
+            .unwrap_err();
+        assert_eq!(auth_status(&e), (Some(401), "invalid_credentials"));
+        // A login challenge, or another user's, for a change.
+        let body = change_body(&change_proof(k, "change-password", Some(&new)), &new);
+        let change = ctx.decode_password_change_request(body.as_bytes()).unwrap();
+        let e = ctx
+            .check_change_challenge(&change, &challenge("login"), "alice", T0)
+            .unwrap_err();
+        assert_eq!(auth_status(&e), (Some(401), "invalid_credentials"));
+        let e = ctx
+            .verify_change_proof(&change, &challenge("login"), "alice", Some(good.clone()))
+            .unwrap_err();
+        assert_eq!(auth_status(&e), (Some(401), "invalid_credentials"));
+        let e = ctx
+            .check_change_challenge(&change, &c, "bob", T0)
+            .unwrap_err();
+        assert_eq!(auth_status(&e), (Some(401), "invalid_credentials"));
+        // Expired; locked record; a stored username that is not normalized is a broken value.
+        let e = ctx
+            .check_change_challenge(&change, &c, "alice", T0 + 60.0)
+            .unwrap_err();
+        assert_eq!(auth_status(&e), (Some(401), "invalid_credentials"));
+        let e = ctx
+            .verify_change_proof(
+                &change,
+                &c,
+                "alice",
+                Some(record(&k.public_key(), "locked")),
+            )
+            .unwrap_err();
+        assert_eq!(auth_status(&e), (Some(401), "invalid_credentials"));
+        let e = ctx
+            .check_change_challenge(&change, &c, "Alice", T0)
+            .unwrap_err();
+        assert_eq!(e.status(), None);
+        // A change challenge is no good for login.
+        let f = finish(&login_proof(k, None), None);
+        let e = ctx.check_login_challenge(&f, &c, T0).unwrap_err();
+        assert_eq!(auth_status(&e), (Some(401), "invalid_credentials"));
+    }
+
+    #[test]
+    fn change_body_validates_new_first() {
+        let ctx = server_ctx(false);
+        let new = new_record_json();
+        let proof = change_proof(alice(), "change-password", Some(&new));
+        let good = change_body(&proof, &new);
+        // `new` out of window or malformed: 400, even with a malformed challenge id.
+        for bad in [
+            good.replace(r#""m_kib":19456"#, r#""m_kib":1024"#),
+            good.replace("CoXyL66jFVOhJq5YkUtAB9b6KjXtR2DpmAjiFU_ZBEg", "AAAA"),
+            good.replace(r#"BEg"}}"#, r#"BEg","policy_proof":"x"}}"#),
+            good.replace(r#""m_kib":19456"#, r#""m_kib":1024"#)
+                .replace(CID, "x"),
+        ] {
+            assert_ne!(bad, good);
+            let e = ctx
+                .decode_password_change_request(bad.as_bytes())
+                .err()
+                .unwrap();
+            assert_eq!(auth_status(&e), (Some(400), "invalid_request"), "{bad}");
+        }
+        // A good `new` with a malformed challenge id: the uniform 401.
+        let e = ctx
+            .decode_password_change_request(good.replace(CID, "x").as_bytes())
+            .err()
+            .unwrap();
+        assert_eq!(auth_status(&e), (Some(401), "invalid_credentials"));
     }
 
     #[test]

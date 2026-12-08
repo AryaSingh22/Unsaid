@@ -36,12 +36,18 @@ function random(n: number): string {
 
 /**
  * An in-memory Unsaid server following the D-042 helper order. Registered records are made
- * `active` directly (email verification is S13).
+ * `active` directly (email verification is S13). The "session" is the username of the last
+ * successful login (the real cookie is the browser's business), so `password/change` works.
  */
 export class MockServer {
   readonly ctx = new wasm.ServerContext(REALM, ORIGIN, false, crypto.getRandomValues(new Uint8Array(32)));
   readonly records = new Map<string, string>();
-  readonly challenges = new Map<string, { nonce: string; username: string; expiresAt: number }>();
+  readonly challenges = new Map<
+    string,
+    { nonce: string; username: string; purpose: "login" | "change-password"; expiresAt: number }
+  >();
+  /** The logged-in user, or `undefined`. */
+  session: string | undefined;
   readonly calls: Call[] = [];
   readonly overrides = new Map<string, Override>();
   now = Math.floor(Date.now() / 1000);
@@ -94,7 +100,7 @@ export class MockServer {
         const id = random(16);
         const nonce = random(32);
         const expiresAt = this.now + 60;
-        this.challenges.set(id, { nonce, username, expiresAt });
+        this.challenges.set(id, { nonce, username, purpose: "login", expiresAt });
         return json(200, {
           challenge_id: id,
           nonce,
@@ -109,9 +115,50 @@ export class MockServer {
         const c = this.challenges.get(finish.challengeId);
         this.challenges.delete(finish.challengeId);
         if (c === undefined) return json(401, { error: "invalid_credentials" });
-        const stored = new wasm.StoredChallenge(finish.challengeId, c.nonce, c.username, "login", c.expiresAt);
+        const stored = new wasm.StoredChallenge(finish.challengeId, c.nonce, c.username, c.purpose, c.expiresAt);
         this.ctx.checkLoginChallenge(finish, stored, this.now);
         this.ctx.verifyLoginProof(finish, stored, this.records.get(finish.username));
+        this.session = finish.username;
+        return json(200, { status: "ok" });
+      }
+      case "/password/change/start": {
+        wasm.decodePasswordChangeStartRequest(body);
+        const username = this.session;
+        const stored = username === undefined ? undefined : this.records.get(username);
+        if (username === undefined || stored === undefined) return json(401, { error: "invalid_credentials" });
+        const record = JSON.parse(stored) as Record<string, unknown>;
+        const id = random(16);
+        const nonce = random(32);
+        const expiresAt = this.now + 60;
+        this.challenges.set(id, { nonce, username, purpose: "change-password", expiresAt });
+        return json(200, {
+          challenge_id: id,
+          nonce,
+          salt: record["salt"],
+          kdf: record["kdf"],
+          mode: record["mode"],
+          expires_at: rfc3339(expiresAt),
+        });
+      }
+      case "/password/change": {
+        const change = this.ctx.decodePasswordChangeRequest(body);
+        const username = this.session;
+        if (username === undefined) return json(401, { error: "invalid_credentials" });
+        const c = this.challenges.get(change.challengeId);
+        this.challenges.delete(change.challengeId);
+        if (c === undefined) return json(401, { error: "invalid_credentials" });
+        const stored = new wasm.StoredChallenge(change.challengeId, c.nonce, c.username, c.purpose, c.expiresAt);
+        this.ctx.checkChangeChallenge(change, stored, username, this.now);
+        const current = this.records.get(username);
+        this.ctx.verifyChangeProof(change, stored, username, current);
+        const record = JSON.parse(current ?? "{}") as Record<string, unknown>;
+        const next = JSON.parse(change.newRecord) as Record<string, unknown>;
+        this.records.set(
+          username,
+          wasm.decodeUserRecord(
+            JSON.stringify({ ...record, ...next, record_rev: (record["record_rev"] as number) + 1 }),
+          ),
+        );
         return json(200, { status: "ok" });
       }
       default:

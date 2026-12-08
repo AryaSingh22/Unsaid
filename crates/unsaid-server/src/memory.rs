@@ -5,9 +5,9 @@ use std::collections::hash_map::Entry;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use unsaid_core::{ChallengeId, NormalizedUsername, Timestamp};
+use unsaid_core::{ChallengeId, NewRecord, NormalizedUsername, Timestamp};
 
-use crate::record::{NormalizedEmail, Status, UserId, UserRecord};
+use crate::record::{NormalizedEmail, RecordMode, Status, UserId, UserRecord};
 use crate::store::{
     BackendError, Challenge, ChallengeStore, Clock, PendingVerification, RegisterOutcome, UserStore,
 };
@@ -178,6 +178,30 @@ impl UserStore for InMemoryUserStore {
             r.record.updated_at = now;
         }
         Ok(())
+    }
+
+    fn swap_credentials(
+        &self,
+        username: &NormalizedUsername,
+        expected_rev: u64,
+        new: &NewRecord,
+        now: Timestamp,
+    ) -> Result<bool, BackendError> {
+        let mut users = self.users.lock().map_err(|_| BackendError::UserStore)?;
+        let Some(r) = users.by_name.get_mut(username) else {
+            return Ok(false);
+        };
+        if r.record.status != Status::Active || r.record.record_rev != expected_rev {
+            return Ok(false);
+        }
+        r.record.salt = new.salt;
+        r.record.kdf = new.kdf;
+        r.record.public_key = new.public_key;
+        r.record.mode = RecordMode::SchnorrV1;
+        r.record.record_version = UserRecord::VERSION;
+        r.record.record_rev = r.record.record_rev.wrapping_add(1);
+        r.record.updated_at = now;
+        Ok(true)
     }
 }
 

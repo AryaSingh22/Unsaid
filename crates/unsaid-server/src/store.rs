@@ -5,7 +5,7 @@
 //! production stores (MongoDB, S11) live behind the TypeScript server, which calls the verify
 //! helpers through WASM (S09) rather than these traits (D-040).
 
-use unsaid_core::{ChallengeId, Nonce, NormalizedUsername, Timestamp};
+use unsaid_core::{ChallengeId, NewRecord, Nonce, NormalizedUsername, Timestamp};
 
 use crate::limit::{IpEndpoint, IpKey};
 use crate::record::{UserId, UserRecord};
@@ -37,7 +37,7 @@ pub enum BackendError {
 pub enum ChallengePurpose {
     /// `login/finish`.
     Login,
-    /// `password/change` (S14).
+    /// `password/change` (SPEC §9.3).
     ChangePassword,
     /// `upgrade` (S16).
     Upgrade,
@@ -140,6 +140,23 @@ pub trait UserStore {
     /// # Errors
     /// [`BackendError`].
     fn lock(&self, username: &NormalizedUsername, now: Timestamp) -> Result<(), BackendError>;
+
+    /// The password-change swap (SPEC §9.3, M5), one atomic compare-and-swap: if the record of
+    /// `username` exists, is `active` and its `record_rev` is still `expected_rev` (the value read
+    /// when the proof was verified), sets `salt`, `kdf` and `public_key` from `new`,
+    /// `mode = schnorr-v1`, `record_version` = [`UserRecord::VERSION`], increments `record_rev`,
+    /// sets `updated_at` to `now`, and returns `true`. Otherwise changes nothing and returns
+    /// `false` (the caller answers `409 conflict`).
+    ///
+    /// # Errors
+    /// [`BackendError`].
+    fn swap_credentials(
+        &self,
+        username: &NormalizedUsername,
+        expected_rev: u64,
+        new: &NewRecord,
+        now: Timestamp,
+    ) -> Result<bool, BackendError>;
 }
 
 /// Challenges (SPEC §10.7).

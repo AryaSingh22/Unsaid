@@ -9,7 +9,13 @@
  * without verification.
  */
 
-import type { PendingVerification, RegisterOutcome, UserRecordDoc, UserStore } from "@unsaid/server";
+import type {
+  NewCredentials,
+  PendingVerification,
+  RegisterOutcome,
+  UserRecordDoc,
+  UserStore,
+} from "@unsaid/server";
 
 /** Wraps `users` so a created record is activated right away. */
 export function autoActivate(users: UserStore): UserStore {
@@ -22,5 +28,8 @@ export function autoActivate(users: UserStore): UserStore {
     },
     activate: (tokenHash: string, now: string) => users.activate(tokenHash, now),
     lock: (username: string, now: string) => users.lock(username, now),
+    findByUserId: (userId: string) => users.findByUserId(userId),
+    swapCredentials: (userId: string, expectedRev: number, next: NewCredentials, now: string) =>
+      users.swapCredentials(userId, expectedRev, next, now),
   };
 }

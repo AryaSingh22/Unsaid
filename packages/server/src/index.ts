@@ -25,6 +25,7 @@ export type {
   ChallengeStore,
   IpEndpoint,
   IpRate,
+  NewCredentials,
   NewSession,
   PendingVerification,
   RateLimitStore,

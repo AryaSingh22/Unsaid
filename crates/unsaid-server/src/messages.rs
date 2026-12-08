@@ -1,9 +1,9 @@
 //! §8.4 message bodies (JSON) and the §8.5 status/error bodies.
 //!
 //! Requests are strict: only a JSON object; unknown, missing or duplicate fields, wrong types and
-//! `null` for an optional field are `400 invalid_request`. Proof fields of `login/finish`
-//! (`challenge_id`, `commitment`, `response`, `client_binding`) stay strings here and are decoded
-//! by [`crate::Server::login_finish`], because a bad proof field in a well-formed body is the
+//! `null` for an optional field are `400 invalid_request`. Proof fields of `login/finish` and
+//! `password/change` (`challenge_id`, `commitment`, `response`, `client_binding`) stay strings
+//! here and are decoded by the server, because a bad proof field in a well-formed body is the
 //! uniform 401, not a 400 (SPEC §8.5 exception).
 
 use core::fmt;
@@ -154,6 +154,82 @@ impl Drop for VerifyRequest {
     }
 }
 
+/// `POST /password/change/start` `{}` (SPEC §9.3, OQ-8): an empty object and nothing else. The
+/// user comes from the session, never from the body.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
+pub struct PasswordChangeStartRequest {}
+
+map_only_serde!(
+    PasswordChangeStartRequest,
+    "an empty password change start request object"
+);
+
+/// The `new` payload of `password/change` (and later `upgrade`, `reset/complete`):
+/// `{salt, kdf, public_key}` (SPEC §8.4, §9.3). Every field is public and strictly decoded here;
+/// [`crate::check_new_record`] applies the KDF window. `policy_proof` is not accepted until the
+/// policy circuit exists (Phase 7): a payload that carries it is `400`, as for `register`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
+pub struct NewRecordPayload {
+    /// The new record's salt.
+    pub salt: Salt,
+    /// The new record's KDF parameters.
+    pub kdf: KdfParams,
+    /// The new record's `X'`.
+    pub public_key: PublicKey,
+}
+
+map_only_serde!(NewRecordPayload, "a new record object");
+
+/// `POST /password/change` `{challenge_id, commitment, response, client_binding?, new}`
+/// (SPEC §9.3).
+///
+/// `new` is decoded strictly with the body, so an invalid `new` is `400` before the challenge is
+/// touched (SPEC §8.5). The proof fields stay strings, as in [`LoginFinishRequest`]: a bad one in
+/// a well-formed body is the uniform 401. `Debug` redacts `response`, and the string is wiped
+/// on drop (CLAUDE.md rules 3–4).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
+pub struct PasswordChangeRequest {
+    /// base64url `challenge_id` from `password/change/start`.
+    pub challenge_id: String,
+    /// base64url `R`.
+    pub commitment: String,
+    /// base64url `s`.
+    pub response: String,
+    /// The client binding, if any (SPEC §13.3, OQ-19). Absent means `web-unbound`; `null` is
+    /// refused.
+    #[serde(
+        default,
+        deserialize_with = "some_only",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub client_binding: Option<String>,
+    /// The record the proof authorizes (the transcript `ACTION`, SPEC §8.1).
+    pub new: NewRecordPayload,
+}
+
+map_only_serde!(PasswordChangeRequest, "a password change request object");
+
+impl fmt::Debug for PasswordChangeRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PasswordChangeRequest")
+            .field("challenge_id", &self.challenge_id)
+            .field("commitment", &self.commitment)
+            .field("response", &"<redacted>")
+            .field("client_binding", &self.client_binding)
+            .field("new", &self.new)
+            .finish()
+    }
+}
+
+impl Drop for PasswordChangeRequest {
+    fn drop(&mut self) {
+        self.response.zeroize();
+    }
+}
+
 /// `{"status": …}` success bodies (SPEC §8.5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct StatusBody {
@@ -186,6 +262,8 @@ impl ErrorBody {
     pub const INVALID_CREDENTIALS: Self = Self {
         error: "invalid_credentials",
     };
+    /// `409`: a compare-and-swap was lost (SPEC §8.5, OQ-20).
+    pub const CONFLICT: Self = Self { error: "conflict" };
     /// `429`.
     pub const RATE_LIMITED: Self = Self {
         error: "rate_limited",
@@ -253,7 +331,60 @@ mod tests {
     }
 
     #[test]
+    fn change_start_request_is_exactly_an_empty_object() {
+        decode_request::<PasswordChangeStartRequest>(b"{}").unwrap();
+        decode_request::<PasswordChangeStartRequest>(b" { } ").unwrap();
+        for bad in [&b"[]"[..], b"null", br#"{"username":"alice"}"#, b"", b"{"] {
+            let e = decode_request::<PasswordChangeStartRequest>(bad).unwrap_err();
+            assert_eq!(e.status(), 400);
+        }
+    }
+
+    const CHANGE: &str = r#"{"challenge_id":"AAAAAAAAAAAAAAAAAAAAAA","commitment":"c","response":"r","new":{"salt":"AQIDBAUGBwgJCgsMDQ4PEA","kdf":{"alg":"argon2id","m_kib":19456,"t":2,"p":1},"public_key":"2LmlPKmG5p52t8nSeQK1dDIHOHwZLlzDWdvcO4eLtCY"}}"#;
+
+    #[test]
+    fn change_request_shapes() {
+        let r: PasswordChangeRequest = decode_request(CHANGE.as_bytes()).unwrap();
+        assert_eq!(r.client_binding, None);
+        assert_eq!(serde_json::to_string(&r).unwrap(), CHANGE);
+        for bad in [
+            // `new` is decoded strictly: bad salt, identity key, extra field, policy proof, array.
+            CHANGE.replace("AQIDBAUGBwgJCgsMDQ4PEA", "AQID"),
+            CHANGE.replace(
+                "2LmlPKmG5p52t8nSeQK1dDIHOHwZLlzDWdvcO4eLtCY",
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            ),
+            CHANGE.replace(r#""p":1}"#, r#""p":1},"x":1"#),
+            CHANGE.replace(r#""p":1}"#, r#""p":1},"policy_proof":"p""#),
+            CHANGE.replace(
+                r#"{"salt":"AQIDBAUGBwgJCgsMDQ4PEA","#,
+                r#"["AQIDBAUGBwgJCgsMDQ4PEA","#,
+            ),
+            // The outer body.
+            CHANGE.replace(r#""r","#, r#""r","client_binding":null,"#),
+            CHANGE.replace(r#""r","#, r#""r","username":"alice","#),
+            CHANGE.replace(r#""commitment":"c","#, ""),
+            "{}".to_owned(),
+        ] {
+            let e = decode_request::<PasswordChangeRequest>(bad.as_bytes()).unwrap_err();
+            assert_eq!(e.status(), 400, "{bad}");
+        }
+        let dbg = format!(
+            "{:?}",
+            decode_request::<PasswordChangeRequest>(
+                CHANGE.replace(r#""r","#, r#""SECRET-S","#).as_bytes()
+            )
+            .unwrap()
+        );
+        assert!(!dbg.contains("SECRET-S"), "{dbg}");
+    }
+
+    #[test]
     fn bodies() {
+        assert_eq!(
+            serde_json::to_string(&ErrorBody::CONFLICT).unwrap(),
+            r#"{"error":"conflict"}"#
+        );
         assert_eq!(
             serde_json::to_string(&StatusBody::CHECK_EMAIL).unwrap(),
             r#"{"status":"check_email"}"#

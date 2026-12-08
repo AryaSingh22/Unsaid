@@ -1,5 +1,6 @@
 /**
- * `createUnsaidClient()` (SPEC §15.1): registration and login over the SPEC §8.4 messages.
+ * `createUnsaidClient()` (SPEC §15.1): registration, login and password change over the
+ * SPEC §8.4 messages.
  *
  * The password goes to the Web Worker in the very first step (`prepare`), before any network
  * request, and the main thread keeps no reference to it afterwards. JavaScript strings cannot
@@ -12,11 +13,13 @@ import { EngineError, type Prepared } from "./engine";
 import { UnsaidClientError, toErrorCode, type UnsaidErrorCode } from "./errors";
 import { WorkerEngine, type WorkerLike } from "./rpc";
 import {
+  decodeChangePassword,
   decodeLoginFinish,
   decodeLoginStart,
   decodeRegister,
   isObject,
   toBase64Url,
+  type ChangePasswordResult,
   type LoginResult,
   type RegisterResult,
 } from "./wire";
@@ -73,6 +76,20 @@ export interface LoginInput {
   readonly password: string;
 }
 
+/** Input of {@link UnsaidClient.changePassword}. */
+export interface ChangePasswordInput {
+  /** The current password, as typed. Never sent. */
+  readonly oldPassword: string;
+  /** The new password, as typed; normalized like any password (SPEC §5). Never sent. */
+  readonly newPassword: string;
+  /**
+   * The signed-in user's username, as typed. Optional: defaults to the username of the last
+   * successful {@link UnsaidClient.login} on this client. Pass it after a page reload. It must
+   * be the session's user, or the change fails with `invalid_credentials`.
+   */
+  readonly username?: string;
+}
+
 /** An Unsaid client. Every method rejects with {@link UnsaidClientError}. */
 export interface UnsaidClient {
   /**
@@ -85,6 +102,14 @@ export interface UnsaidClient {
    * On `ok` the server has set the session cookie.
    */
   login(input: LoginInput): Promise<LoginResult>;
+  /**
+   * Changes the password of the signed-in user (SPEC §9.3): derives the new key with a fresh
+   * salt and this client's KDF, then `password/change/start`, proves knowledge of the old
+   * password over the new record, `password/change`. Needs a live session cookie. On `ok`
+   * every session of the user has ended and the server has set a new cookie for this one. A
+   * `conflict` means the record changed meanwhile (another change won): start again.
+   */
+  changePassword(input: ChangePasswordInput): Promise<ChangePasswordResult>;
   /** Terminates the worker. Later calls start a new one. */
   close(): void;
 }
@@ -169,6 +194,8 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
   const credentials = options.credentials ?? "same-origin";
   const doFetch = options.fetch ?? ((input: string, init: RequestInit) => globalThis.fetch(input, init));
   const engine = new WorkerEngine(options.worker ?? defaultWorker);
+  /** The normalized username of the last successful `login` (public; for `changePassword`). */
+  let signedIn: string | undefined;
 
   /** POSTs `body` and returns the parsed JSON of an `expected`-status answer. */
   async function post(path: string, body: Record<string, unknown>, expected: number): Promise<unknown> {
@@ -265,7 +292,61 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
           },
           200,
         );
-        return decodeLoginFinish(body);
+        const result = decodeLoginFinish(body);
+        signedIn = prepared.username;
+        return result;
+      } finally {
+        if (unconsumed !== undefined) {
+          discard(unconsumed);
+        }
+      }
+    },
+
+    async changePassword(input) {
+      if (!isObject(input) || (input.username !== undefined && typeof input.username !== "string")) {
+        throw new UnsaidClientError("invalid_config");
+      }
+      const username = input.username ?? signedIn;
+      if (username === undefined) {
+        throw new UnsaidClientError("invalid_config");
+      }
+      const prepared = await engine
+        .call("prepareChange", { username, oldPassword: input.oldPassword, newPassword: input.newPassword })
+        .catch((e: unknown) => {
+          throw fromEngine(e);
+        });
+      let unconsumed: number | undefined = prepared.ticket;
+      try {
+        // The new key first: the challenge's 60 s then cover only one derivation.
+        const salt = toBase64Url(crypto.getRandomValues(new Uint8Array(16)));
+        const { publicKey } = await engine
+          .call("deriveNew", { ticket: prepared.ticket, realm, salt, kdf: kdfJson })
+          .catch((e: unknown) => {
+            throw fromEngine(e, REGISTER_REMAP);
+          });
+        const start = decodeLoginStart(await post("/password/change/start", {}, 200));
+        // From here the worker owns the ticket: `change` frees it whatever happens.
+        unconsumed = undefined;
+        const proof = await engine
+          .call("change", {
+            ticket: prepared.ticket,
+            challenge: { realm, ...start },
+            next: { salt, kdf: kdfJson, publicKey },
+          })
+          .catch((e: unknown) => {
+            throw fromEngine(e, LOGIN_REMAP);
+          });
+        const body = await post(
+          "/password/change",
+          {
+            challenge_id: start.challengeId,
+            commitment: proof.commitment,
+            response: proof.response,
+            new: { salt, kdf: kdfWire, public_key: publicKey },
+          },
+          200,
+        );
+        return decodeChangePassword(body);
       } finally {
         if (unconsumed !== undefined) {
           discard(unconsumed);

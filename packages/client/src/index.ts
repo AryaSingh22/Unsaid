@@ -5,12 +5,14 @@
  * const unsaid = createUnsaidClient({ baseUrl: "/unsaid", realm: "example.com" });
  * await unsaid.register({ username, email, password });
  * await unsaid.login({ username, password });
+ * await unsaid.changePassword({ oldPassword, newPassword });
  * ```
  */
 
 export {
   createUnsaidClient,
   DEFAULT_KDF,
+  type ChangePasswordInput,
   type KdfParams,
   type LoginInput,
   type RegisterInput,
@@ -25,4 +27,4 @@ export {
   type UnsaidErrorField,
 } from "./errors";
 export type { WorkerLike } from "./rpc";
-export type { LoginResult, RegisterResult } from "./wire";
+export type { ChangePasswordResult, LoginResult, RegisterResult } from "./wire";

@@ -16,8 +16,15 @@
 //!   username/purpose/expiry checks, the client-binding accept set, strict proof decoding, and
 //!   verification against the stored key or the dummy key `X_dummy` with equal work. Every
 //!   authentication failure is the same [`ServerError::InvalidCredentials`].
-//! - The storage-free steps of `login/finish` and `verify` are public free functions,
-//!   [`check_challenge`], [`decode_login_proof`], [`verify_login_proof`] and
+//! - [`Server::password_change_start`] and [`Server::password_change`] (SPEC §9.3): for the
+//!   session's user (the transport authenticates the session), a `change-password` challenge;
+//!   then `new` validated first, the login checks with purpose `change-password`, the attempt
+//!   counted, the proof verified with the new record as `ACTION`, and one compare-and-swap on
+//!   `record_rev` ([`UserStore::swap_credentials`]; a lost swap is `409`,
+//!   [`ServerError::Conflict`]). The transport then revokes every session and issues a new one.
+//! - The storage-free steps of `login/finish`, `password/change` and `verify` are public free
+//!   functions, [`check_challenge`], [`decode_login_proof`], [`verify_login_proof`],
+//!   [`check_new_record`], [`decode_change_proof`], [`verify_change_proof`] and
 //!   [`decode_verify_token`], for transports that keep their own
 //!   storage (the TypeScript server through `unsaid-wasm`, D-042). [`Server`] calls the same
 //!   functions, so the two paths cannot drift.
@@ -72,14 +79,16 @@ pub use limit::{
 pub use memory::SystemClock;
 pub use memory::{InMemoryChallengeStore, InMemoryUserStore, ManualClock};
 pub use messages::{
-    ErrorBody, LoginFinishRequest, LoginStartRequest, LoginStartResponse, RegisterRequest,
-    StatusBody, VerifyRequest, decode_request,
+    ErrorBody, LoginFinishRequest, LoginStartRequest, LoginStartResponse, NewRecordPayload,
+    PasswordChangeRequest, PasswordChangeStartRequest, RegisterRequest, StatusBody, VerifyRequest,
+    decode_request,
 };
 pub use record::{NormalizedEmail, RecordMode, Status, UserId, UserRecord};
 pub use secret::ServerSecret;
 pub use server::{
-    LoginProof, LoginSuccess, Registration, Server, Verified, check_challenge, decode_login_proof,
-    decode_verify_token, verify_login_proof,
+    ChangeVerified, LoginProof, LoginSuccess, PasswordChanged, Registration, Server, Verified,
+    check_challenge, check_new_record, decode_change_proof, decode_login_proof,
+    decode_verify_token, verify_change_proof, verify_login_proof,
 };
 pub use store::{
     Admission, Attempt, BackendError, Challenge, ChallengePurpose, ChallengeStore, Clock,
