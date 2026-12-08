@@ -1,12 +1,13 @@
 /**
- * `/bench`: times the client's KDF + proof on this device (SPEC §17) and prints a row for
- * `docs/benchmarks.md`. Nothing is sent to the server.
+ * `/bench`: times the client's side of one login on this device (SPEC §17), for Mode 1, Mode 3
+ * and bcrypt wrap (S21), and prints a row for `docs/benchmarks.md`. Nothing is sent to the
+ * server (Mode 3's server answers from inside the page, untimed).
  */
 
 import { useState, type ReactNode } from "react";
 import { DEFAULT_KDF } from "@unsaid/client";
 
-import { loadWasm, runOnce, type BenchSample } from "./bench-core";
+import { BENCH_MODES, PHASES, benchMode, loadWasm, runOnce, type BenchMode, type BenchSample } from "./bench-core";
 import { ms, summarizeSamples, type BenchSummary, type Summary } from "./stats";
 
 type Thread = "worker" | "main";
@@ -14,11 +15,11 @@ type Thread = "worker" | "main";
 type State =
   | { kind: "idle" }
   | { kind: "running"; done: number }
-  | { kind: "done"; samples: BenchSample[]; wasmLoadMs: number }
+  | { kind: "done"; mode: BenchMode; thread: Thread; samples: BenchSample[]; wasmLoadMs: number }
   | { kind: "error" };
 
 /** Runs the benchmark in a Web Worker, like `@unsaid/client` does. */
-function runInWorker(runs: number, onSample: (s: BenchSample) => void): Promise<number> {
+function runInWorker(mode: BenchMode, runs: number, onSample: (s: BenchSample) => void): Promise<number> {
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL("./bench.worker.ts", import.meta.url), { type: "module", name: "bench" });
     let wasmLoadMs = 0;
@@ -38,17 +39,17 @@ function runInWorker(runs: number, onSample: (s: BenchSample) => void): Promise<
       worker.terminate();
       reject(new Error("bench worker failed"));
     });
-    worker.postMessage({ runs });
+    worker.postMessage({ runs, mode });
   });
 }
 
 /** Runs the benchmark on the main thread (blocks the page between paints). */
-async function runOnMain(runs: number, onSample: (s: BenchSample) => void): Promise<number> {
+async function runOnMain(mode: BenchMode, runs: number, onSample: (s: BenchSample) => void): Promise<number> {
   const wasmLoadMs = await loadWasm();
-  runOnce();
+  runOnce(mode);
   for (let i = 0; i < runs; i++) {
     await new Promise((r) => setTimeout(r, 0));
-    onSample(runOnce());
+    onSample(runOnce(mode));
   }
   return wasmLoadMs;
 }
@@ -73,9 +74,9 @@ function range(s: Summary): string {
 }
 
 /** A `docs/benchmarks.md` table row; the device name is for the person running it to fill in. */
-function markdownRow(summary: BenchSummary, thread: Thread, runs: number, env: Env): string {
+function markdownRow(summary: BenchSummary, mode: BenchMode, thread: Thread, runs: number, env: Env): string {
   const date = new Date().toISOString().slice(0, 10);
-  return `| ${date} | <device> | ${env.userAgent} | ${thread} | ${runs} | ${ms(summary.kdf.median)} | ${ms(
+  return `| ${date} | <device> | ${env.userAgent} | ${mode} | ${thread} | ${runs} | ${ms(summary.kdf.median)} | ${ms(
     summary.proof.median,
   )} | ${range(summary.total)} |`;
 }
@@ -84,6 +85,7 @@ function markdownRow(summary: BenchSummary, thread: Thread, runs: number, env: E
 export function Bench(): ReactNode {
   const [runs, setRuns] = useState(5);
   const [thread, setThread] = useState<Thread>("worker");
+  const [mode, setMode] = useState<BenchMode>("schnorr-v1");
   const [state, setState] = useState<State>({ kind: "idle" });
 
   const start = async (): Promise<void> => {
@@ -94,8 +96,8 @@ export function Bench(): ReactNode {
       setState({ kind: "running", done: samples.length });
     };
     try {
-      const wasmLoadMs = thread === "worker" ? await runInWorker(runs, onSample) : await runOnMain(runs, onSample);
-      setState({ kind: "done", samples, wasmLoadMs });
+      const wasmLoadMs = thread === "worker" ? await runInWorker(mode, runs, onSample) : await runOnMain(mode, runs, onSample);
+      setState({ kind: "done", mode, thread, samples, wasmLoadMs });
     } catch {
       setState({ kind: "error" });
     }
@@ -109,8 +111,10 @@ export function Bench(): ReactNode {
     <section>
       <h1>Benchmark</h1>
       <p className="note">
-        Times what the client does on every login: Argon2id ({kdf}, <code>kdf_v1</code>) plus the Schnorr proof, in
-        WASM. One untimed warm-up run first. Targets (SPEC §17): ≤ 400 ms desktop, ≤ 1.5 s mid-range Android.
+        Times what the client does on every login, in WASM: Argon2id ({kdf}, <code>kdf_v1</code>) plus the Schnorr
+        proof (Mode 1), the OPAQUE login with the same Argon2id as its key-stretching function (Mode 3), or bcrypt
+        then Argon2id then the proof (bcrypt wrap). One untimed warm-up run first. Targets (SPEC §17): ≤ 400 ms
+        desktop, ≤ 1.5 s mid-range Android.
       </p>
       <form
         onSubmit={(e) => {
@@ -128,6 +132,16 @@ export function Bench(): ReactNode {
             value={runs}
             onChange={(e) => setRuns(Math.min(50, Math.max(1, Number(e.target.value) || 1)))}
           />
+        </label>
+        <label>
+          Mode
+          <select name="mode" value={mode} onChange={(e) => setMode(benchMode(e.target.value))}>
+            {BENCH_MODES.map((m) => (
+              <option key={m} value={m}>
+                {PHASES[m].title}
+              </option>
+            ))}
+          </select>
         </label>
         <label>
           Thread
@@ -161,7 +175,7 @@ export function Bench(): ReactNode {
             <tbody>
               {(["kdf", "proof", "total"] as const).map((k) => (
                 <tr key={k}>
-                  <td>{k === "kdf" ? "KDF (normalize + Argon2id + key)" : k === "proof" ? "Proof" : "Total"}</td>
+                  <td>{k === "total" ? "Total" : PHASES[state.mode][k]}</td>
                   <td>{ms(summary[k].median)}</td>
                   <td>{ms(summary[k].min)}</td>
                   <td>{ms(summary[k].max)}</td>
@@ -174,9 +188,9 @@ export function Bench(): ReactNode {
             {env.deviceMemoryGiB === null ? "" : ` · ~${env.deviceMemoryGiB} GiB memory`}
           </p>
           <p>Row for docs/benchmarks.md:</p>
-          <pre data-testid="bench-row">{markdownRow(summary, thread, state.samples.length, env)}</pre>
+          <pre data-testid="bench-row">{markdownRow(summary, state.mode, state.thread, state.samples.length, env)}</pre>
           <pre data-testid="bench-json">
-            {JSON.stringify({ thread, kdf: DEFAULT_KDF, wasmLoadMs: state.wasmLoadMs, summary, samples: state.samples, env })}
+            {JSON.stringify({ mode: state.mode, thread: state.thread, kdf: DEFAULT_KDF, wasmLoadMs: state.wasmLoadMs, summary, samples: state.samples, env })}
           </pre>
         </div>
       )}

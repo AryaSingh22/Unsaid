@@ -29,3 +29,9 @@ opt-level = 3
 
 [profile.release.package.blake2]
 opt-level = 3
+
+# Criterion benches measure native code at full speed (S21, D-065), as a crate user's own release
+# build would compile it. `opt-level = "z"` above is for the WASM bundle only; natively it made
+# the Schnorr verification about 90x slower (2.56 ms instead of 29 us).
+[profile.bench]
+opt-level = 3

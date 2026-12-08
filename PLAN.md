@@ -97,7 +97,7 @@ Next: <next card id>
 | S19 | unsaid-opaque crate | 4 | ✅ (D-062; `cargo audit` not run locally, check CI) |
 | S20a | OPAQUE through WASM + packages: register + login | 4 | ✅ (D-063; change/reset + Playwright e2e → S20b) |
 | S20b | OPAQUE change + reset + Playwright e2e | 4 | ✅ (D-064) |
-| S21 | Mutual auth check + benchmarks | 4 | ⬜ |
+| S21 | Mutual auth check + benchmarks | 4 | ✅ (D-065; real Android row incl. `bcrypt-wrap-12` still open, Q2) |
 | R4 | OPAQUE review | 4 | ⬜ |
 | S22 | Attack lab shell + network inspector | 5 | ⬜ |
 | S23 | Replay + breach/dictionary demos | 5 | ⬜ |

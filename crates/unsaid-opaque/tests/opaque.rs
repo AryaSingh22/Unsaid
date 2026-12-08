@@ -298,6 +298,76 @@ fn wrong_server_setup_or_realm_fails_client_side() {
     );
 }
 
+// Byte layout of the 320-byte `CredentialResponse` (opaque-ke 4.x, UnsaidOpaqueV1): the OPRF
+// part (evaluated element, masking nonce, masked envelope + server key) comes first, then the
+// server's key-exchange message KE2 = server nonce || server ephemeral key || server MAC.
+const KE2_NONCE: core::ops::Range<usize> = 192..224;
+const KE2_MAC: core::ops::Range<usize> = 256..320;
+
+/// Starts a client login and answers it with the real server: (client state, response).
+fn honest_response(
+    server: &OpaqueServer,
+    rec: &[u8],
+) -> (unsaid_opaque::ClientLoginState, Vec<u8>) {
+    let start = client_login_start(&mut OsRng, PW).unwrap();
+    let s = server
+        .login_start(&mut OsRng, USER, Some(&record(rec)), &start.message)
+        .unwrap();
+    assert_eq!(s.message.len(), LOGIN_RESPONSE_LEN);
+    (start.state, s.message)
+}
+
+/// S21 (SPEC §11 "the client checks the server's key-exchange message; a mismatch aborts the
+/// login"). A wrong `ServerSetup` also changes the OPRF key, so the test above fails at the
+/// envelope already. Here the OPRF part and the envelope are the honest server's, untouched;
+/// only KE2 is altered (a man in the middle, or a server without the right key-exchange key).
+/// The password is right, so only the server-authentication check can reject.
+#[test]
+fn client_rejects_a_tampered_server_key_exchange_message() {
+    let server = server();
+    let rec = register(&server, USER, PW);
+
+    // Control: the honest response is accepted.
+    let (state, response) = honest_response(&server, &rec);
+    client_login_finish(&mut OsRng, state, PW, REALM, USER, &response).unwrap();
+
+    // One flipped bit anywhere in the server MAC, or in the server nonce it covers.
+    for i in [
+        KE2_MAC.start,
+        KE2_MAC.start + 31,
+        KE2_MAC.end - 1,
+        KE2_NONCE.start,
+        KE2_NONCE.end - 1,
+    ] {
+        let (state, mut response) = honest_response(&server, &rec);
+        response[i] ^= 0x01;
+        assert_eq!(
+            client_login_finish(&mut OsRng, state, PW, REALM, USER, &response).unwrap_err(),
+            OpaqueError::AuthFailed,
+            "byte {i}"
+        );
+    }
+
+    // KE2 of another, genuine run spliced onto this run's OPRF part: a valid server MAC, but
+    // over another transcript.
+    let (state, mut response) = honest_response(&server, &rec);
+    let (_, other) = honest_response(&server, &rec);
+    response[KE2_NONCE.start..].copy_from_slice(&other[KE2_NONCE.start..]);
+    assert_eq!(
+        client_login_finish(&mut OsRng, state, PW, REALM, USER, &response).unwrap_err(),
+        OpaqueError::AuthFailed
+    );
+
+    // A whole genuine response replayed to a later login (its OPRF answer and MAC belong to
+    // the earlier client message).
+    let (_, earlier) = honest_response(&server, &rec);
+    let (state, _) = honest_response(&server, &rec);
+    assert_eq!(
+        client_login_finish(&mut OsRng, state, PW, REALM, USER, &earlier).unwrap_err(),
+        OpaqueError::AuthFailed
+    );
+}
+
 #[test]
 fn strict_decoding_rejects_trailing_truncated_and_garbage_input() {
     let server = server();

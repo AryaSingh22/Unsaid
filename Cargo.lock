@@ -1217,6 +1217,7 @@ dependencies = [
 name = "unsaid-opaque"
 version = "0.0.0"
 dependencies = [
+ "criterion",
  "opaque-ke",
  "rand_core 0.6.4",
  "sha2 0.10.9",
