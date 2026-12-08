@@ -600,6 +600,81 @@ mod tests {
         assert_eq!(auth_status(&e), (Some(401), "invalid_credentials"));
     }
 
+    const KDF_V2: &str = r#"{"alg":"argon2id","m_kib":19456,"t":3,"p":1}"#;
+
+    #[test]
+    fn upgrade_round_trip_through_the_server_helpers() {
+        let k = alice();
+        let raised = ServerContext::new(
+            REALM,
+            ORIGIN,
+            false,
+            vec![0x42; 32],
+            None,
+            Some(KDF_V2.to_owned()),
+        )
+        .unwrap();
+        let old = record(&k.public_key(), "active");
+        // Offered for a kdf_v1 record under a raised default; never under the v1 default, nor
+        // once the record has the new parameters (SPEC §9.5).
+        assert_eq!(
+            raised.upgrade_params(&old).unwrap().as_deref(),
+            Some(r#"{"kdf":{"alg":"argon2id","m_kib":19456,"t":3,"p":1},"mode":"schnorr-v1"}"#)
+        );
+        assert_eq!(server_ctx(false).upgrade_params(&old).unwrap(), None);
+        let current = old.replace(r#""t":2"#, r#""t":3"#);
+        assert_eq!(raised.upgrade_params(&current).unwrap(), None);
+        assert_eq!(raised.upgrade_params("{}").unwrap_err().status(), Some(500));
+
+        let new = new_record_json().replace(KDF, KDF_V2);
+        let body = change_body(&change_proof(k, "upgrade", Some(&new)), &new);
+        let up = raised.decode_upgrade_request(body.as_bytes()).unwrap();
+        assert_eq!(up.challenge_id(), CID);
+        assert_eq!(up.new_record().unwrap(), new);
+        let c = challenge("upgrade");
+        raised
+            .check_upgrade_challenge(&up, &c, "alice", T0)
+            .unwrap();
+        assert_eq!(
+            raised
+                .verify_upgrade_proof(&up, &c, "alice", Some(old.clone()))
+                .unwrap(),
+            "AAECAwQFBgcICQoLDA0ODw"
+        );
+
+        // A change-password proof, or a change challenge, is no good for an upgrade.
+        let body = change_body(&change_proof(k, "change-password", Some(&new)), &new);
+        let wrong = raised.decode_upgrade_request(body.as_bytes()).unwrap();
+        let e = raised
+            .verify_upgrade_proof(&wrong, &c, "alice", Some(old.clone()))
+            .unwrap_err();
+        assert_eq!(auth_status(&e), (Some(401), "invalid_credentials"));
+        let e = raised
+            .check_upgrade_challenge(&up, &challenge("change-password"), "alice", T0)
+            .unwrap_err();
+        assert_eq!(auth_status(&e), (Some(401), "invalid_credentials"));
+        let e = raised
+            .verify_upgrade_proof(&up, &challenge("login"), "alice", Some(old))
+            .unwrap_err();
+        assert_eq!(auth_status(&e), (Some(401), "invalid_credentials"));
+
+        // `new` below the default, or an `upgrade_token` (S17): 400 before the challenge id.
+        let low = new_record_json();
+        let body = change_body(&change_proof(k, "upgrade", Some(&low)), &low).replace(CID, "x");
+        let e = raised
+            .decode_upgrade_request(body.as_bytes())
+            .err()
+            .unwrap();
+        assert_eq!(auth_status(&e), (Some(400), "invalid_request"));
+        let body = change_body(&change_proof(k, "upgrade", Some(&new)), &new)
+            .replace(r#""new":"#, r#""upgrade_token":"t","new":"#);
+        let e = raised
+            .decode_upgrade_request(body.as_bytes())
+            .err()
+            .unwrap();
+        assert_eq!(auth_status(&e), (Some(400), "invalid_request"));
+    }
+
     #[test]
     fn change_body_validates_new_first() {
         let ctx = server_ctx(false);

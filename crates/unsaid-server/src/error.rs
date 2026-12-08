@@ -24,6 +24,10 @@ pub enum RequestFault {
     /// `kdf` lies outside the accepted window (SPEC §6).
     #[error("kdf outside the accepted window")]
     KdfOutOfWindow,
+    /// An `upgrade` whose `new.kdf` is below the server's current default in some cost: it would
+    /// leave the record due for another upgrade (SPEC §9.5, D-053).
+    #[error("upgrade kdf below the current default")]
+    KdfBelowDefault,
 }
 
 /// Why an authentication failed (SPEC §10.1). Logged, never echoed.

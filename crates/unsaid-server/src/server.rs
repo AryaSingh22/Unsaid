@@ -1,6 +1,6 @@
 //! The server state machine: `register`, `verify`, `login/start`, `login/finish`,
 //! `password/change/start`, `password/change`, `password/reset/request`,
-//! `password/reset/complete` (SPEC §8.3, §8.4, §9.1, §9.3, §9.4, §10).
+//! `password/reset/complete`, `upgrade` (SPEC §8.3, §8.4, §9.1, §9.3, §9.4, §9.5, §10).
 
 use std::net::IpAddr;
 
@@ -16,9 +16,10 @@ use crate::config::ServerConfig;
 use crate::error::{AuthFault, InternalFault, RequestFault, ServerError};
 use crate::limit::{IpEndpoint, IpKey};
 use crate::messages::{
-    LoginFinishRequest, LoginStartRequest, LoginStartResponse, NewRecordPayload,
-    PasswordChangeRequest, PasswordChangeStartRequest, PasswordResetCompleteRequest,
-    PasswordResetRequest, RegisterRequest, StatusBody, VerifyRequest,
+    LoginFinishRequest, LoginFinishResponse, LoginStartRequest, LoginStartResponse,
+    NewRecordPayload, PasswordChangeRequest, PasswordChangeStartRequest,
+    PasswordResetCompleteRequest, PasswordResetRequest, RegisterRequest, StatusBody, UpgradeOffer,
+    UpgradeRequest, VerifyRequest,
 };
 use crate::record::{NormalizedEmail, RecordMode, Status, UserId, UserRecord};
 use crate::reset::{RESET_TTL_SECS, ResetMail};
@@ -70,10 +71,33 @@ impl Registration {
 pub struct LoginSuccess {
     /// The authenticated user.
     pub user_id: UserId,
+    /// The upgrade offer, when the record is older than the server's defaults (SPEC §9.5). Its
+    /// `upgrade` challenge is already stored.
+    pub upgrade: Option<UpgradeOffer>,
 }
 
 impl LoginSuccess {
-    /// `200 {"status":"ok"}` (`upgrade` arrives with S16).
+    /// `200 {"status":"ok"}`, plus `upgrade` when one is offered (SPEC §8.4, §9.5).
+    pub const fn response(&self) -> LoginFinishResponse {
+        LoginFinishResponse {
+            status: "ok",
+            upgrade: self.upgrade,
+        }
+    }
+}
+
+/// Result of a successful [`Server::upgrade`] (SPEC §9.5).
+///
+/// The record is already swapped. Sessions are left as they are: the password did not change,
+/// only how its key is derived and stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Upgraded {
+    /// The upgraded user.
+    pub user_id: UserId,
+}
+
+impl Upgraded {
+    /// `200 {"status":"ok"}`.
     pub const fn response(&self) -> StatusBody {
         StatusBody::OK
     }
@@ -132,8 +156,8 @@ impl PasswordReset {
     }
 }
 
-/// What [`verify_change_proof`] read from the record it verified against: the swap's
-/// compare-and-swap key (SPEC §9.3).
+/// What [`verify_change_proof`] and [`verify_upgrade_proof`] read from the record they verified
+/// against: the swap's compare-and-swap key (SPEC §9.3, §9.5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChangeVerified {
     /// The record's user.
@@ -340,7 +364,8 @@ where
     /// refuses during backoff and otherwise counts the attempt before anything is verified
     /// (SPEC §10.4); check the client binding (SPEC §13.3); decode `R` and `s` strictly;
     /// verify with equal work for known and unknown users ([`verify_login_proof`]). A success
-    /// clears the counter. A rejection that reaches the lock threshold calls
+    /// clears the counter and, if the record is older than the defaults ([`upgrade_due`]),
+    /// stores an `upgrade` challenge and offers it (SPEC §9.5). A rejection that reaches the lock threshold calls
     /// [`UserStore::lock`], for known and unknown usernames alike; a locked record then rejects
     /// even a correct proof.
     ///
@@ -372,17 +397,31 @@ where
             }
             Err(_) => {}
         }
-        result
+        let (user_id, due) = result?;
+        let upgrade = if due {
+            let c = self.issue_challenge(username, ChallengePurpose::Upgrade)?;
+            Some(UpgradeOffer {
+                kdf: *self.config.default_kdf(),
+                mode: RecordMode::SchnorrV1,
+                challenge_id: c.id,
+                nonce: c.nonce,
+                expires_at: c.expires_at,
+            })
+        } else {
+            None
+        };
+        Ok(LoginSuccess { user_id, upgrade })
     }
 
     /// The part of `login/finish` after the attempt was counted: binding, strict proof
     /// decoding, record lookup and verification. Every failure here is a counted failure.
+    /// Returns the user and whether its (verified) record is due for an upgrade.
     fn finish_counted(
         &self,
         username: &NormalizedUsername,
         req: &LoginFinishRequest,
         challenge: &Challenge,
-    ) -> Result<LoginSuccess, ServerError> {
+    ) -> Result<(UserId, bool), ServerError> {
         let proof = decode_login_proof(&self.config, req)?;
         let record = self.users.find_by_username(username)?;
         let user_id = verify_login_proof(
@@ -393,7 +432,11 @@ where
             &proof,
             record.as_ref(),
         )?;
-        Ok(LoginSuccess { user_id })
+        // Only reached for a real, active record whose proof verified.
+        let due = record
+            .as_ref()
+            .is_some_and(|r| upgrade_due(&self.config, r));
+        Ok((user_id, due))
     }
 
     /// `POST /password/change/start` `{}` (SPEC §9.3, OQ-8) for the session's user.
@@ -451,26 +494,87 @@ where
         req: &PasswordChangeRequest,
     ) -> Result<PasswordChanged, ServerError> {
         let new = check_new_record(&self.config, &req.new)?;
-        let challenge_id = ChallengeId::from_base64(&req.challenge_id)
-            .map_err(|_| AuthFault::MalformedChallengeId)?;
+        let user_id = self.proven_swap(
+            session_user,
+            &req.challenge_id,
+            ChallengePurpose::ChangePassword,
+            &new,
+            |config| decode_change_proof(config, req),
+        )?;
+        Ok(PasswordChanged { user_id })
+    }
+
+    /// `POST /upgrade` (SPEC §9.5, OQ-10, OQ-17) for the session's user, with the proof form
+    /// (the `upgrade_token` form arrives with S17).
+    ///
+    /// The order of [`Server::password_change`]: the `new` payload first
+    /// ([`check_upgrade_record`]: the KDF window, and costs at least the current default; `400`
+    /// without touching the challenge); then consume the challenge; expiry, username (the
+    /// session's) and purpose `upgrade`; count the attempt; binding and strict `R`, `s`; verify
+    /// the *old* key with `purpose = upgrade` and `ACTION` = the new record
+    /// ([`verify_upgrade_proof`]); lock at the threshold or clear the counter; one
+    /// compare-and-swap on the `record_rev` read for verification. Sessions stay as they are
+    /// ([`Upgraded`]).
+    ///
+    /// # Errors
+    /// `400` for an invalid `new`; the uniform `401` for every authentication failure; `409` if
+    /// the record changed after verification; `429` during backoff; `500` for a backend failure.
+    pub fn upgrade(
+        &self,
+        session_user: &NormalizedUsername,
+        req: &UpgradeRequest,
+    ) -> Result<Upgraded, ServerError> {
+        let new = check_upgrade_record(&self.config, &req.new)?;
+        let user_id = self.proven_swap(
+            session_user,
+            &req.challenge_id,
+            ChallengePurpose::Upgrade,
+            &new,
+            |config| decode_upgrade_proof(config, req),
+        )?;
+        Ok(Upgraded { user_id })
+    }
+
+    /// The shared body of `password/change` and `upgrade` after `new` was validated: decode
+    /// `challenge_id`; **consume** the challenge; expiry, username and `purpose`; count the
+    /// attempt (SPEC §10.4: every proof verification counts, so a stolen session gets no free
+    /// guesses); `decode` the binding and `R`, `s`; read the record and verify with `purpose`
+    /// and `ACTION` = `new`; lock at the threshold or clear the counter, as in `login/finish`;
+    /// then one compare-and-swap on the `record_rev` read for verification.
+    fn proven_swap<'c>(
+        &'c self,
+        session_user: &NormalizedUsername,
+        challenge_id: &str,
+        purpose: ChallengePurpose,
+        new: &NewRecord,
+        decode: impl FnOnce(&'c ServerConfig) -> Result<LoginProof<'c>, ServerError>,
+    ) -> Result<UserId, ServerError> {
+        let challenge_id =
+            ChallengeId::from_base64(challenge_id).map_err(|_| AuthFault::MalformedChallengeId)?;
         let now = self.clock.now()?;
         let challenge = self
             .challenges
             .consume(&challenge_id)?
             .ok_or(AuthFault::UnknownChallenge)?;
-        check_challenge(
-            &challenge,
-            session_user,
-            ChallengePurpose::ChangePassword,
-            now,
-        )?;
+        check_challenge(&challenge, session_user, purpose, now)?;
         let lock_if_rejected = match self.limiter.begin_attempt(session_user, now)? {
             Attempt::Verify { lock_if_rejected } => lock_if_rejected,
             Attempt::Limited { retry_after_secs } => {
                 return Err(ServerError::RateLimited { retry_after_secs });
             }
         };
-        let result = self.change_counted(session_user, req, &challenge, &new);
+        let result = decode(&self.config).and_then(|proof| {
+            let record = self.users.find_by_username(session_user)?;
+            verify_swap_proof(
+                &self.config,
+                &self.secret,
+                session_user,
+                &challenge,
+                swap_purpose(purpose, *new)?,
+                &proof,
+                record.as_ref(),
+            )
+        });
         match &result {
             Ok(_) => self.limiter.record_success(session_user)?,
             Err(ServerError::InvalidCredentials(_)) if lock_if_rejected => {
@@ -481,35 +585,11 @@ where
         let verified = result?;
         if !self
             .users
-            .swap_credentials(session_user, verified.record_rev, &new, now)?
+            .swap_credentials(session_user, verified.record_rev, new, now)?
         {
             return Err(ServerError::Conflict);
         }
-        Ok(PasswordChanged {
-            user_id: verified.user_id,
-        })
-    }
-
-    /// The part of `password/change` after the attempt was counted (as
-    /// [`Server::finish_counted`]).
-    fn change_counted(
-        &self,
-        username: &NormalizedUsername,
-        req: &PasswordChangeRequest,
-        challenge: &Challenge,
-        new: &NewRecord,
-    ) -> Result<ChangeVerified, ServerError> {
-        let proof = decode_change_proof(&self.config, req)?;
-        let record = self.users.find_by_username(username)?;
-        verify_change_proof(
-            &self.config,
-            &self.secret,
-            username,
-            challenge,
-            new,
-            &proof,
-            record.as_ref(),
-        )
+        Ok(verified.user_id)
     }
 
     /// `POST /password/reset/request` (SPEC §8.4, §9.4, §10.3, §10.4, D-052).
@@ -691,9 +771,9 @@ pub fn decode_reset_token(
     Ok(token.hash())
 }
 
-/// The proof fields of a `login/finish` or `password/change` request after the client-binding
-/// check (SPEC §13.3) and strict decoding of `R` and `s`. Only [`decode_login_proof`] and
-/// [`decode_change_proof`] build one, so verification never sees a binding outside the accepted
+/// The proof fields of a `login/finish`, `password/change` or `upgrade` request after the
+/// client-binding check (SPEC §13.3) and strict decoding of `R` and `s`. Only
+/// [`decode_login_proof`], [`decode_change_proof`] and [`decode_upgrade_proof`] build one, so verification never sees a binding outside the accepted
 /// set.
 #[derive(Clone, Debug)]
 pub struct LoginProof<'c> {
@@ -712,6 +792,23 @@ pub struct LoginProof<'c> {
 pub fn decode_login_proof<'c>(
     config: &'c ServerConfig,
     req: &LoginFinishRequest,
+) -> Result<LoginProof<'c>, ServerError> {
+    decode_proof_fields(
+        config,
+        req.client_binding.as_deref(),
+        &req.commitment,
+        &req.response,
+    )
+}
+
+/// [`decode_login_proof`] for an `upgrade` request (SPEC §9.5, OQ-19: the binding rules are
+/// those of login).
+///
+/// # Errors
+/// As [`decode_login_proof`].
+pub fn decode_upgrade_proof<'c>(
+    config: &'c ServerConfig,
+    req: &UpgradeRequest,
 ) -> Result<LoginProof<'c>, ServerError> {
     decode_proof_fields(
         config,
@@ -778,6 +875,60 @@ pub fn check_new_record(
     })
 }
 
+/// Whether `record` is older than the server's current defaults and is offered an upgrade at
+/// login (SPEC §9.5): its `record_version` is below [`UserRecord::VERSION`], its mode is not
+/// `schnorr-v1`, or any of its KDF costs is below the matching cost of the current default
+/// `kdf` (D-053). A record whose costs all reach the default is never offered one, even if they
+/// differ from it.
+pub fn upgrade_due(config: &ServerConfig, record: &UserRecord) -> bool {
+    record.record_version < UserRecord::VERSION
+        || record.mode != RecordMode::SchnorrV1
+        || !record.kdf.all_at_least(config.default_kdf())
+}
+
+/// Validates an `upgrade`'s `new` payload (SPEC §8.5, §9.5): [`check_new_record`], and every
+/// KDF cost at least the current default's, so the upgraded record is not due again (D-053).
+/// Run **first**, as for every endpoint that carries `new`.
+///
+/// # Errors
+/// `400` ([`RequestFault::KdfOutOfWindow`], [`RequestFault::KdfBelowDefault`]).
+pub fn check_upgrade_record(
+    config: &ServerConfig,
+    new: &NewRecordPayload,
+) -> Result<NewRecord, ServerError> {
+    let checked = check_new_record(config, new)?;
+    if !checked.kdf.all_at_least(config.default_kdf()) {
+        return Err(RequestFault::KdfBelowDefault.into());
+    }
+    Ok(checked)
+}
+
+/// The verification step of `upgrade` (SPEC §9.5): as [`verify_change_proof`], with
+/// `purpose = upgrade`, so a login or change-password proof never verifies here. `challenge`
+/// must have passed [`check_challenge`] for `username` and [`ChallengePurpose::Upgrade`].
+///
+/// # Errors
+/// As [`verify_change_proof`].
+pub fn verify_upgrade_proof(
+    config: &ServerConfig,
+    secret: &ServerSecret,
+    username: &NormalizedUsername,
+    challenge: &Challenge,
+    new: &NewRecord,
+    proof: &LoginProof<'_>,
+    record: Option<&UserRecord>,
+) -> Result<ChangeVerified, ServerError> {
+    verify_swap_proof(
+        config,
+        secret,
+        username,
+        challenge,
+        Purpose::Upgrade(*new),
+        proof,
+        record,
+    )
+}
+
 /// The verification step of `password/change` (SPEC §9.3): as [`verify_login_proof`], with
 /// `purpose = change-password` and `ACTION` = `new` (SPEC §8.1), so a login proof, or a change
 /// proof for another `new` record, never verifies. Returns the record's user id and the
@@ -798,12 +949,43 @@ pub fn verify_change_proof(
     proof: &LoginProof<'_>,
     record: Option<&UserRecord>,
 ) -> Result<ChangeVerified, ServerError> {
+    verify_swap_proof(
+        config,
+        secret,
+        username,
+        challenge,
+        Purpose::ChangePassword(*new),
+        proof,
+        record,
+    )
+}
+
+/// The transcript purpose of a swapping endpoint's challenge purpose, carrying `new`.
+fn swap_purpose(purpose: ChallengePurpose, new: NewRecord) -> Result<Purpose, ServerError> {
+    match purpose {
+        ChallengePurpose::ChangePassword => Ok(Purpose::ChangePassword(new)),
+        ChallengePurpose::Upgrade => Ok(Purpose::Upgrade(new)),
+        ChallengePurpose::Login => Err(ServerError::Internal(InternalFault::Invariant)),
+    }
+}
+
+/// Shared by [`verify_change_proof`] and [`verify_upgrade_proof`]: the equal-work verification
+/// with `purpose`, returning the record's user and `record_rev` on success.
+fn verify_swap_proof(
+    config: &ServerConfig,
+    secret: &ServerSecret,
+    username: &NormalizedUsername,
+    challenge: &Challenge,
+    purpose: Purpose,
+    proof: &LoginProof<'_>,
+    record: Option<&UserRecord>,
+) -> Result<ChangeVerified, ServerError> {
     let accepted = verify_proof(
         config,
         secret,
         username,
         record,
-        Purpose::ChangePassword(*new),
+        purpose,
         proof.binding,
         challenge,
         &proof.proof,
@@ -855,7 +1037,7 @@ pub fn verify_login_proof(
 }
 
 /// The equation step of SPEC §8.3 with the equal-work rule of §10.2, shared by every
-/// proof-carrying endpoint (login, change-password; upgrade in S16).
+/// proof-carrying endpoint (login, change-password, upgrade).
 ///
 /// Both paths compute `X_dummy`, compress it, and decode one 32-byte key: the stored `X`
 /// when a record exists, otherwise `X_dummy`'s own encoding. The key used is chosen with

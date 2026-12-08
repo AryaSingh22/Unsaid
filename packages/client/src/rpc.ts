@@ -15,6 +15,8 @@ import {
   type NewRecordWire,
   type Prepared,
   type ProofResult,
+  type UpgradeChallenge,
+  type UpgradeResult,
 } from "./engine";
 
 /** Each operation's arguments and result. */
@@ -22,7 +24,11 @@ export interface EngineOps {
   prepare: { args: { username: string; password: string }; result: Prepared };
   normalizeEmail: { args: { email: string }; result: string };
   register: { args: { ticket: number; realm: string; salt: string; kdf: string }; result: { publicKey: string } };
-  login: { args: { ticket: number; challenge: LoginChallenge }; result: ProofResult };
+  login: { args: { ticket: number; challenge: LoginChallenge; hold?: boolean }; result: ProofResult };
+  upgrade: {
+    args: { ticket: number; salt: string; kdf: string; challenge: UpgradeChallenge };
+    result: UpgradeResult;
+  };
   prepareChange: { args: { username: string; oldPassword: string; newPassword: string }; result: Prepared };
   deriveNew: { args: { ticket: number; realm: string; salt: string; kdf: string }; result: { publicKey: string } };
   change: { args: { ticket: number; challenge: LoginChallenge; next: NewRecordWire }; result: ProofResult };
@@ -72,7 +78,9 @@ function run(engine: Engine, req: Request): unknown {
     case "register":
       return engine.register(req.args.ticket, req.args.realm, req.args.salt, req.args.kdf);
     case "login":
-      return engine.login(req.args.ticket, req.args.challenge);
+      return engine.login(req.args.ticket, req.args.challenge, req.args.hold === true);
+    case "upgrade":
+      return engine.upgrade(req.args.ticket, req.args.salt, req.args.kdf, req.args.challenge);
     case "prepareChange":
       return engine.prepareChange(req.args.username, req.args.oldPassword, req.args.newPassword);
     case "deriveNew":

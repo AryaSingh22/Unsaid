@@ -22,6 +22,7 @@ export type UnsaidLogEventType =
   | "password_change"
   | "reset_request"
   | "reset_complete"
+  | "upgrade"
   | "mail";
 
 /** How a request ended (the response code, or `ok` / `check_email` / `second_factor_required`). */

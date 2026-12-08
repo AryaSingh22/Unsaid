@@ -1,6 +1,6 @@
 /**
- * `createUnsaidClient()` (SPEC §15.1): registration, login, password change and password reset
- * over the SPEC §8.4 messages.
+ * `createUnsaidClient()` (SPEC §15.1): registration, login (with the record upgrade of SPEC §9.5),
+ * password change and password reset over the SPEC §8.4 messages.
  *
  * The password goes to the Web Worker in the very first step (`prepare`), before any network
  * request, and the main thread keeps no reference to it afterwards. JavaScript strings cannot
@@ -19,6 +19,8 @@ import {
   decodeLoginStart,
   decodeRegister,
   decodeRequestReset,
+  decodeUpgrade,
+  decodeUpgradeOffer,
   isObject,
   toBase64Url,
   type ChangePasswordResult,
@@ -123,6 +125,13 @@ export interface UnsaidClient {
   /**
    * Logs in: `login/start`, derive with the record's salt and KDF, prove, `login/finish`.
    * On `ok` the server has set the session cookie.
+   *
+   * If the server offers an upgrade (SPEC §9.5: the record's KDF parameters are older than its
+   * defaults), the client handles it before resolving: it derives a new key from the same
+   * password with a fresh salt and the offered parameters, proves the old key, and posts
+   * `upgrade` under the new session. The password and the old key stay in the worker until
+   * `login/finish` answers, and are wiped after. An upgrade that fails changes nothing (the
+   * record stays, and the offer comes again at the next login) and does not fail the login.
    */
   login(input: LoginInput): Promise<LoginResult>;
   /**
@@ -274,6 +283,36 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
     });
   }
 
+  /**
+   * Runs an offered upgrade with a ticket held by `login` (SPEC §9.5). Never throws: on any
+   * failure the record stays as it is and the offer comes again at the next login.
+   */
+  async function tryUpgrade(ticket: number, mode: string, raw: unknown): Promise<void> {
+    try {
+      const offer = decodeUpgradeOffer(raw);
+      const salt = toBase64Url(crypto.getRandomValues(new Uint8Array(16)));
+      const up = await engine.call("upgrade", {
+        ticket,
+        salt,
+        kdf: offer.kdf,
+        challenge: { realm, mode, challengeId: offer.challengeId, nonce: offer.nonce },
+      });
+      const body = await post(
+        "/upgrade",
+        {
+          challenge_id: offer.challengeId,
+          commitment: up.commitment,
+          response: up.response,
+          new: { salt, kdf: JSON.parse(offer.kdf) as unknown, public_key: up.publicKey },
+        },
+        200,
+      );
+      decodeUpgrade(body);
+    } catch {
+      // Deliberately ignored: the login itself succeeded.
+    }
+  }
+
   /** Discards a ticket the flow did not consume; the worker frees it. */
   function discard(ticket: number): void {
     engine.call("discard", { ticket }).catch(() => undefined);
@@ -308,13 +347,13 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
         throw new UnsaidClientError("invalid_config");
       }
       const prepared = await prepare(input.username, input.password);
-      let unconsumed: number | undefined = prepared.ticket;
+      const ticket = prepared.ticket;
       try {
         const start = decodeLoginStart(await post("/login/start", { username: prepared.username }, 200));
-        // From here the worker owns the ticket: `login` frees it whatever happens.
-        unconsumed = undefined;
+        // `hold`: the worker keeps the password and the key until `login/finish` answers, in case
+        // it offers an upgrade (SPEC §9.5). A failed `login` frees them itself.
         const proof = await engine
-          .call("login", { ticket: prepared.ticket, challenge: { realm, ...start } })
+          .call("login", { ticket, challenge: { realm, ...start }, hold: true })
           .catch((e: unknown) => {
             throw fromEngine(e, LOGIN_REMAP);
           });
@@ -328,13 +367,15 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
           },
           200,
         );
-        const result = decodeLoginFinish(body);
+        const { result, upgrade } = decodeLoginFinish(body);
         signedIn = prepared.username;
+        if (result.status === "ok" && upgrade !== undefined) {
+          await tryUpgrade(ticket, start.mode, upgrade);
+        }
         return result;
       } finally {
-        if (unconsumed !== undefined) {
-          discard(unconsumed);
-        }
+        // Wipes the password and key if no upgrade used them (a no-op otherwise).
+        await engine.call("discard", { ticket }).catch(() => undefined);
       }
     },
 

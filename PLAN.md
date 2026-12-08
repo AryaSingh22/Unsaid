@@ -89,7 +89,7 @@ Next: <next card id>
 | S13 | Enumeration-safe registration + email (+ R2 M7) | 3 | ✅ (D-050) |
 | S14 | Password change | 3 | ✅ (D-051) |
 | S15 | Password reset | 3 | ✅ (D-052) |
-| S16 | Record versioning + upgrade flow | 3 | ⬜ |
+| S16 | Record versioning + upgrade flow | 3 | ✅ (D-053) |
 | S17 | bcrypt lazy migration | 3 | ⬜ |
 | S18 | bcrypt instant wrapping | 3 | ⬜ |
 | R3 | Lifecycle security review | 3 | ⬜ |

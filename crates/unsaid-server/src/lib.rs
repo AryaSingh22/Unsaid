@@ -15,7 +15,8 @@
 //! - [`Server::login_finish`] (SPEC §8.3, §10.1, §10.2, §13.3): atomic challenge consume,
 //!   username/purpose/expiry checks, the client-binding accept set, strict proof decoding, and
 //!   verification against the stored key or the dummy key `X_dummy` with equal work. Every
-//!   authentication failure is the same [`ServerError::InvalidCredentials`].
+//!   authentication failure is the same [`ServerError::InvalidCredentials`]. A record older
+//!   than the defaults ([`upgrade_due`]) gets an `upgrade` offer with its own challenge.
 //! - [`Server::password_change_start`] and [`Server::password_change`] (SPEC §9.3): for the
 //!   session's user (the transport authenticates the session), a `change-password` challenge;
 //!   then `new` validated first, the login checks with purpose `change-password`, the attempt
@@ -28,10 +29,14 @@
 //!   every path; then `new` validated first, the token consumed atomically
 //!   ([`UserStore::consume_reset`]) and the record replaced and made `active` with one
 //!   compare-and-swap ([`UserStore::reset_credentials`]). The transport revokes every session.
-//! - The storage-free steps of `login/finish`, `password/change`, `verify` and
+//! - [`Server::upgrade`] (SPEC §9.5, D-053): for the session's user, the `password/change`
+//!   order with purpose `upgrade`, a `new` whose KDF costs reach the current default
+//!   ([`check_upgrade_record`]), and the same compare-and-swap. Sessions are kept.
+//! - The storage-free steps of `login/finish`, `password/change`, `upgrade`, `verify` and
 //!   `password/reset/complete` are public free
 //!   functions, [`check_challenge`], [`decode_login_proof`], [`verify_login_proof`],
-//!   [`check_new_record`], [`decode_change_proof`], [`verify_change_proof`],
+//!   [`upgrade_due`], [`check_new_record`], [`decode_change_proof`], [`verify_change_proof`],
+//!   [`check_upgrade_record`], [`decode_upgrade_proof`], [`verify_upgrade_proof`],
 //!   [`decode_verify_token`] and [`decode_reset_token`], for transports that keep their own
 //!   storage (the TypeScript server through `unsaid-wasm`, D-042). [`Server`] calls the same
 //!   functions, so the two paths cannot drift.
@@ -87,18 +92,20 @@ pub use limit::{
 pub use memory::SystemClock;
 pub use memory::{InMemoryChallengeStore, InMemoryUserStore, ManualClock};
 pub use messages::{
-    ErrorBody, LoginFinishRequest, LoginStartRequest, LoginStartResponse, NewRecordPayload,
-    PasswordChangeRequest, PasswordChangeStartRequest, PasswordResetCompleteRequest,
-    PasswordResetRequest, RegisterRequest, StatusBody, VerifyRequest, decode_request,
+    ErrorBody, LoginFinishRequest, LoginFinishResponse, LoginStartRequest, LoginStartResponse,
+    NewRecordPayload, PasswordChangeRequest, PasswordChangeStartRequest,
+    PasswordResetCompleteRequest, PasswordResetRequest, RegisterRequest, StatusBody, UpgradeOffer,
+    UpgradeRequest, VerifyRequest, decode_request,
 };
 pub use record::{NormalizedEmail, RecordMode, Status, UserId, UserRecord};
 pub use reset::{RESET_MAIL_WINDOW_SECS, RESET_MAILS_PER_WINDOW, RESET_TTL_SECS, ResetMail};
 pub use secret::ServerSecret;
 pub use server::{
     ChangeVerified, LoginProof, LoginSuccess, PasswordChanged, PasswordReset, Registration,
-    ResetRequested, Server, Verified, check_challenge, check_new_record, decode_change_proof,
-    decode_login_proof, decode_reset_token, decode_verify_token, verify_change_proof,
-    verify_login_proof,
+    ResetRequested, Server, Upgraded, Verified, check_challenge, check_new_record,
+    check_upgrade_record, decode_change_proof, decode_login_proof, decode_reset_token,
+    decode_upgrade_proof, decode_verify_token, upgrade_due, verify_change_proof,
+    verify_login_proof, verify_upgrade_proof,
 };
 pub use store::{
     Admission, Attempt, BackendError, Challenge, ChallengePurpose, ChallengeStore, Clock,

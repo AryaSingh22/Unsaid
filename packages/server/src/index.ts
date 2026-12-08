@@ -5,6 +5,7 @@ export {
   WASM_TRAP_EXIT_CODE,
   type AuthenticatedUser,
   type PrimaryAuthDecision,
+  type UnsaidKdfParams,
   type UnsaidRouter,
   type UnsaidRouterOptions,
   type UnsaidSession,
