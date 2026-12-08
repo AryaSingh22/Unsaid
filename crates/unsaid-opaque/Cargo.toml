@@ -20,3 +20,9 @@ zeroize = "1.8"
 
 [dev-dependencies]
 rand_core = { version = "0.6", features = ["getrandom"] }
+# Benchmarks only (S21): the same pin unsaid-core already uses (D-035), no new crate.
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
+
+[[bench]]
+name = "opaque"
+harness = false

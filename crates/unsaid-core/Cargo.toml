@@ -58,6 +58,11 @@ proptest = { version = "1", default-features = false, features = ["std"] }
 name = "kdf"
 harness = false
 
+# One login per mode, client and server (S21, docs/benchmarks.md).
+[[bench]]
+name = "modes"
+harness = false
+
 # Writes test-vectors/v1.json (SPEC §16). Run:
 # RUSTFLAGS="--cfg unsaid_test_vectors" cargo run -p unsaid-core --example gen_vectors --features deterministic-rng
 [[example]]

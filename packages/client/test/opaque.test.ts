@@ -4,6 +4,7 @@
 
 import { afterEach, describe, expect, it } from "vitest";
 import { createUnsaidClient, UnsaidClientError, type UnsaidClient, type UnsaidClientOptions } from "../src/index";
+import { toBase64Url } from "../src/wire";
 import { FakeWorker, MockServer, REALM, wasm } from "./harness";
 
 const PASSWORD = "correct horse battery staple";
@@ -101,10 +102,53 @@ describe("OPAQUE register + login (SPEC §11)", () => {
     await client(server, { mode: "opaque-v1" }).client.register({ username: "alice", email: "alice@example.com", password: PASSWORD });
     // An impostor with the user database but another setup.
     server.ctx.setOpaqueServerSetup(wasm.generateOpaqueServerSetup());
-    const { client: c } = client(server);
+    const { client: c, worker } = client(server);
     const e = await rejection(c.login({ username: "alice", password: PASSWORD }));
     expect(e.code).toBe("invalid_credentials");
     expect(server.bodies("/opaque/login/finish")).toEqual([]);
+    expect(worker.engine.held).toBe(0);
+  });
+
+  it("aborts when a man in the middle alters only the server's key-exchange MAC (S21)", async () => {
+    // The real server answers; the relay flips one bit of the server MAC (the last 64 of the
+    // 320 response bytes). The OPRF answer and the envelope are genuine and the password is
+    // right, so only the client's check of the server's key-exchange message can reject.
+    const server = new MockServer();
+    await client(server, { mode: "opaque-v1" }).client.register({ username: "alice", email: "alice@example.com", password: PASSWORD });
+    let tamper = true;
+    const relay = async (input: string, init: RequestInit): Promise<Response> => {
+      const res = await server.fetch(input, init);
+      const path = input.replace(/^\/unsaid/, "");
+      if (!tamper || (path !== "/opaque/login/start" && path !== "/opaque/password/change/start")) return res;
+      const body = (await res.json()) as Record<string, string>;
+      const b64 = (body["response"] ?? "").replace(/-/g, "+").replace(/_/g, "/");
+      const bytes = Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0));
+      expect(bytes.length).toBe(320);
+      bytes[319] = (bytes[319] ?? 0) ^ 0x01;
+      return new Response(JSON.stringify({ ...body, response: toBase64Url(bytes) }), { status: res.status });
+    };
+
+    const { client: c, worker } = client(server, { fetch: relay });
+    const e = await rejection(c.login({ username: "alice", password: PASSWORD }));
+    expect(e.code).toBe("invalid_credentials");
+    expect(server.bodies("/opaque/login/start")).toHaveLength(1);
+    expect(server.bodies("/opaque/login/finish")).toEqual([]);
+    expect(server.session).toBeUndefined();
+    expect(worker.engine.held).toBe(0);
+
+    // Control: the same client through an honest relay logs in.
+    tamper = false;
+    await expect(c.login({ username: "alice", password: PASSWORD })).resolves.toEqual({ status: "ok" });
+    expect(server.session).toBe("alice");
+    tamper = true;
+
+    // The tampering relay during a password change: nothing is posted, the record is unchanged.
+    const record = server.records.get("alice");
+    const e2 = await rejection(c.changePassword({ oldPassword: PASSWORD, newPassword: "a brand new passphrase" }));
+    expect(e2.code).toBe("invalid_credentials");
+    expect(server.bodies("/opaque/password/change")).toEqual([]);
+    expect(server.records.get("alice")).toBe(record);
+    expect(worker.engine.held).toBe(0);
   });
 
   it("a malformed OPAQUE answer is invalid_response", async () => {

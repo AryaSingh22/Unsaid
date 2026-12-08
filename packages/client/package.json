@@ -11,7 +11,8 @@
   "scripts": {
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "size": "node scripts/bundle-size.mjs"
+    "size": "node scripts/bundle-size.mjs",
+    "bench:server": "node scripts/server-bench.mjs"
   },
   "dependencies": {
     "unsaid-wasm": "link:../../crates/unsaid-wasm/pkg/web"
