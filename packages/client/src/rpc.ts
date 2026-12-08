@@ -40,6 +40,11 @@ export interface EngineOps {
   opaqueRegisterFinish: { args: { ticket: number; realm: string; response: string }; result: { upload: string } };
   opaqueLoginStart: { args: { ticket: number }; result: { message: string } };
   opaqueLoginFinish: { args: { ticket: number; realm: string; response: string }; result: { finalization: string } };
+  opaqueChangeStart: { args: { ticket: number }; result: { request: string; registrationRequest: string } };
+  opaqueChangeFinish: {
+    args: { ticket: number; realm: string; response: string; registrationResponse: string };
+    result: { finalization: string; upload: string };
+  };
   discard: { args: { ticket: number }; result: null };
 }
 
@@ -103,6 +108,15 @@ function run(engine: Engine, req: Request): unknown {
       return engine.opaqueLoginStart(req.args.ticket);
     case "opaqueLoginFinish":
       return engine.opaqueLoginFinish(req.args.ticket, req.args.realm, req.args.response);
+    case "opaqueChangeStart":
+      return engine.opaqueChangeStart(req.args.ticket);
+    case "opaqueChangeFinish":
+      return engine.opaqueChangeFinish(
+        req.args.ticket,
+        req.args.realm,
+        req.args.response,
+        req.args.registrationResponse,
+      );
     case "discard":
       engine.discard(req.args.ticket);
       return null;

@@ -52,6 +52,7 @@ import type {
   RegisterOutcome,
   ResetIssue,
   ResetToken,
+  SchnorrCredentials,
   SessionStore,
   StoredChallengeDoc,
   UnsaidStores,
@@ -59,6 +60,24 @@ import type {
   UserRecordDoc,
   UserStore,
 } from "./stores.js";
+import { isOpaqueCredentials } from "./stores.js";
+
+/**
+ * The `$set` and `$unset` of a credential swap (D-064): the new kind's fields and its `mode`; the
+ * other kind's fields and any legacy data removed, so the record carries exactly one kind.
+ */
+function credentialFields(next: NewCredentials): { set: Record<string, unknown>; unset: Record<string, ""> } {
+  if (isOpaqueCredentials(next)) {
+    return {
+      set: { opaque_record: next.opaque_record, mode: "opaque-v1" },
+      unset: { salt: "", kdf: "", public_key: "", bcrypt: "", legacy_hash: "" },
+    };
+  }
+  return {
+    set: { salt: next.salt, kdf: next.kdf, public_key: next.public_key, mode: "schnorr-v1" },
+    unset: { bcrypt: "", legacy_hash: "", opaque_record: "" },
+  };
+}
 
 /** Options of {@link mongoStores}. */
 export interface MongoStoresOptions {
@@ -288,30 +307,18 @@ class MongoUserStore implements UserStore {
 
   async swapCredentials(userId: string, expectedRev: number, next: NewCredentials, now: string): Promise<boolean> {
     await this.ready;
+    const creds = credentialFields(next);
     // One filtered single-document update: of two changes verified against the same revision,
     // exactly one matches (SPEC §9.3).
     const r = await this.col.updateOne(
       { user_id: userId, status: "active", record_rev: expectedRev },
       {
-        $set: {
-          salt: next.salt,
-          kdf: next.kdf,
-          public_key: next.public_key,
-          mode: "schnorr-v1",
-          record_version: 1,
-          updated_at: now,
-        },
+        $set: { ...creds.set, record_version: 1, updated_at: now },
         $inc: { record_rev: 1 },
         // An upgrade out of wrap mode (SPEC §9.6): the wrap parameters go with the old mode. Any
-        // legacy or OPAQUE data and upgrade token go too, as in `resetCredentials` and the Rust
-        // model (R3 M2): a `schnorr-v1` record carries none of them.
-        $unset: {
-          bcrypt: "",
-          legacy_hash: "",
-          upgrade_token_hash: "",
-          upgrade_token_expires_at: "",
-          opaque_record: "",
-        },
+        // legacy data, the other kind's credentials and an upgrade token go too, as in
+        // `resetCredentials` and the Rust model (R3 M2, D-064).
+        $unset: { ...creds.unset, upgrade_token_hash: "", upgrade_token_expires_at: "" },
       },
     );
     return r.matchedCount === 1;
@@ -491,6 +498,7 @@ class MongoUserStore implements UserStore {
 
   async resetCredentials(userId: string, expectedRev: number, next: NewCredentials, now: string): Promise<boolean> {
     await this.ready;
+    const creds = credentialFields(next);
     // One filtered single-document update, from any status; an expired pending record is gone.
     const r = await this.col.updateOne(
       {
@@ -499,25 +507,15 @@ class MongoUserStore implements UserStore {
         $or: [{ status: { $ne: PENDING } }, { pending_expires_at: { $gt: new Date(now) } }],
       },
       {
-        $set: {
-          salt: next.salt,
-          kdf: next.kdf,
-          public_key: next.public_key,
-          mode: "schnorr-v1",
-          record_version: 1,
-          status: "active",
-          updated_at: now,
-        },
+        $set: { ...creds.set, record_version: 1, status: "active", updated_at: now },
         $inc: { record_rev: 1 },
         // A pending record is now verified (SPEC §9.1 step 7): without its TTL field it no
-        // longer expires. Legacy and OPAQUE data, and an upgrade token, go with the old mode
-        // (SPEC §9.4).
+        // longer expires. Legacy data, the other kind's credentials and an upgrade token go with
+        // the old mode (SPEC §9.4, D-064).
         $unset: {
+          ...creds.unset,
           verify_token_hash: "",
           pending_expires_at: "",
-          bcrypt: "",
-          legacy_hash: "",
-          opaque_record: "",
           upgrade_token_hash: "",
           upgrade_token_expires_at: "",
         },
@@ -536,7 +534,7 @@ class MongoUserStore implements UserStore {
     return r.matchedCount === 1;
   }
 
-  async upgradeLegacy(userId: string, tokenHash: string, next: NewCredentials, now: string): Promise<boolean> {
+  async upgradeLegacy(userId: string, tokenHash: string, next: SchnorrCredentials, now: string): Promise<boolean> {
     await this.ready;
     // One filtered single-document update (SPEC §9.6 step 4): the live token matches, and in
     // the same write the record becomes schnorr-v1, the bcrypt hash is deleted and the token is

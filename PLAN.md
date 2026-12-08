@@ -96,7 +96,7 @@ Next: <next card id>
 | R3f | Lifecycle review fixes (I1–I6; trivial M2, M7, M8, M10; M9 fuzz lines; M3–M5 deferred to S33a) | 3 | ✅ (D-056…D-061; M1 and the rest of M9 open; tag `review-R1` on `7f13309`, `review-R2` on `17c9ed9` and `review-R3` after merge) |
 | S19 | unsaid-opaque crate | 4 | ✅ (D-062; `cargo audit` not run locally, check CI) |
 | S20a | OPAQUE through WASM + packages: register + login | 4 | ✅ (D-063; change/reset + Playwright e2e → S20b) |
-| S20b | OPAQUE change + reset + Playwright e2e | 4 | ⬜ |
+| S20b | OPAQUE change + reset + Playwright e2e | 4 | ✅ (D-064) |
 | S21 | Mutual auth check + benchmarks | 4 | ⬜ |
 | R4 | OPAQUE review | 4 | ⬜ |
 | S22 | Attack lab shell + network inspector | 5 | ⬜ |

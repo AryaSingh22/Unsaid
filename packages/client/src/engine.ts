@@ -20,7 +20,10 @@
  * message; `opaqueRegisterFinish` / `opaqueLoginFinish` consume the ticket (password and state
  * freed whatever happens) and return the public `upload` / `finalization`. `opaqueLoginFinish`
  * verifies the server (mutual authentication): a wrong password and a server that cannot prove
- * itself both fail with `invalid_credentials`, and nothing is returned to send.
+ * itself both fail with `invalid_credentials`, and nothing is returned to send. An OPAQUE password
+ * change (D-064) runs both on one `prepareChange` ticket: `opaqueChangeStart` keeps a login state
+ * for the current password and a registration state for the new one; `opaqueChangeFinish`
+ * consumes the ticket and returns the `finalization` and the new `upload`.
  *
  * A wrapped legacy record (`schnorr-bcrypt-wrap-v1`, SPEC §9.6) is the one case where `login`
  * also receives the password *as typed*: its key is derived from `bcrypt(password as typed)`
@@ -203,6 +206,24 @@ export interface Engine {
    * verifies the server, and returns the `CredentialFinalization` (base64url).
    */
   opaqueLoginFinish(ticket: number, realm: string, response: string): { readonly finalization: string };
+  /**
+   * An OPAQUE password change (SPEC §9.3, §11, D-064) on a `prepareChange` ticket: starts a login
+   * with the current password and a registration with the new one, keeps both states under the
+   * ticket, and returns the `CredentialRequest` and the `RegistrationRequest` (base64url).
+   */
+  opaqueChangeStart(ticket: number): { readonly request: string; readonly registrationRequest: string };
+  /**
+   * Consumes a ticket after `opaqueChangeStart` (everything freed whatever happens): finishes the
+   * login with `response` first, which verifies the current password *and the server* (a failure
+   * is `invalid_credentials`, and nothing is returned to send), then the registration with
+   * `registrationResponse`. Returns the `CredentialFinalization` and the `RegistrationUpload`.
+   */
+  opaqueChangeFinish(
+    ticket: number,
+    realm: string,
+    response: string,
+    registrationResponse: string,
+  ): { readonly finalization: string; readonly upload: string };
   /** Frees `ticket` if it is still held. Idempotent. */
   discard(ticket: number): void;
   /** How many tickets are held (for tests: must be 0 after every flow). */
@@ -440,7 +461,12 @@ export function createEngine(wasm: WasmClientApi): Engine {
     deriveNew(ticket, realm, salt, kdf) {
       const held = tickets.get(ticket);
       const next = held?.newPassword;
-      if (held === undefined || next === undefined) {
+      if (
+        held === undefined ||
+        next === undefined ||
+        held.opaqueLogin !== undefined ||
+        held.opaqueRegistration !== undefined
+      ) {
         throw new EngineError({ code: "internal_error" });
       }
       held.newPassword = undefined;
@@ -500,6 +526,58 @@ export function createEngine(wasm: WasmClientApi): Engine {
         const finalization = guard(() => wasm.opaqueLoginFinish(login, held.password, realm, held.username, response));
         return { finalization };
       } finally {
+        release(held);
+      }
+    },
+
+    opaqueChangeStart(ticket) {
+      const held = tickets.get(ticket);
+      const next = held?.newPassword;
+      if (
+        held === undefined ||
+        next === undefined ||
+        held.oldKey !== undefined ||
+        held.opaqueLogin !== undefined ||
+        held.opaqueRegistration !== undefined
+      ) {
+        throw new EngineError({ code: "internal_error" });
+      }
+      const login = guard(() => wasm.opaqueLoginStart(held.password));
+      let registration: Wasm.OpaqueRegistration;
+      try {
+        registration = guard(() => wasm.opaqueRegisterStart(next));
+      } catch (e) {
+        login.free();
+        throw e;
+      }
+      held.opaqueLogin = login;
+      held.opaqueRegistration = registration;
+      return { request: login.message, registrationRequest: registration.message };
+    },
+
+    opaqueChangeFinish(ticket, realm, response, registrationResponse) {
+      const held = takeOpaque(ticket);
+      const login = held.opaqueLogin;
+      let registration = held.opaqueRegistration;
+      const next = held.newPassword;
+      held.opaqueLogin = undefined;
+      held.opaqueRegistration = undefined;
+      try {
+        if (login === undefined || registration === undefined || next === undefined) {
+          login?.free();
+          throw new EngineError({ code: "internal_error" });
+        }
+        // The current password and the server first (consumes `login`): on failure nothing is
+        // returned, and the new password's registration is dropped unfinished.
+        const finalization = guard(() => wasm.opaqueLoginFinish(login, held.password, realm, held.username, response));
+        const r = registration;
+        registration = undefined;
+        // Consumes `r` whatever happens.
+        const upload = guard(() => wasm.opaqueRegisterFinish(r, next, realm, held.username, registrationResponse));
+        return { finalization, upload };
+      } finally {
+        registration?.free();
+        // Both passwords (`password`, `newPassword`) go here.
         release(held);
       }
     },

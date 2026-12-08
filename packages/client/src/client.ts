@@ -29,6 +29,7 @@ import {
   decodeLegacyUpgradeOffer,
   decodeLoginFinish,
   decodeLoginStart,
+  decodeOpaqueChangeStart,
   decodeOpaqueLoginFinish,
   decodeOpaqueLoginStart,
   decodeOpaqueRegisterStart,
@@ -77,7 +78,9 @@ export interface UnsaidClientOptions {
    * stolen database alone allows no offline guessing; the server needs `opaqueServerSetup`). It
    * only picks the mode of *new* records: `login` always follows the mode `login/start` answers,
    * so one client logs in Schnorr and OPAQUE accounts alike. `kdf` does not apply to OPAQUE
-   * records, whose key-stretching parameters are fixed at `kdf_v1` (D-062).
+   * records, whose key-stretching parameters are fixed at `kdf_v1` (D-062). `completeReset`
+   * also writes a new record, so `mode` picks its kind too; `changePassword` keeps the account's
+   * own kind (D-064).
    */
   readonly mode?: UnsaidRecordMode;
   /** `fetch` credentials mode, so the session cookie is stored. Default `"same-origin"`. */
@@ -200,11 +203,16 @@ export interface UnsaidClient {
    */
   login(input: LoginInput): Promise<LoginResult>;
   /**
-   * Changes the password of the signed-in user (SPEC §9.3): derives the new key with a fresh
-   * salt and this client's KDF, then `password/change/start`, proves knowledge of the old
-   * password over the new record, `password/change`. Needs a live session cookie. On `ok`
-   * every session of the user has ended and the server has set a new cookie for this one. A
-   * `conflict` means the record changed meanwhile (another change won): start again.
+   * Changes the password of the signed-in user (SPEC §9.3): `password/change/start` (which says
+   * the account's mode), derives the new key with a fresh salt and this client's KDF, proves
+   * knowledge of the old password over the new record, `password/change`. Needs a live session
+   * cookie. On `ok` every session of the user has ended and the server has set a new cookie for
+   * this one. A `conflict` means the record changed meanwhile (another change won): start again.
+   *
+   * An OPAQUE account (`password/change/start` answers `opaque-v1`) changes through OPAQUE
+   * instead (D-064): `/opaque/password/change/start`, where the worker checks the old password
+   * and the server, then `/opaque/password/change` with the new password's registration. The
+   * account stays OPAQUE whatever this client's `mode` is; a Schnorr account stays Schnorr.
    */
   changePassword(input: ChangePasswordInput): Promise<ChangePasswordResult>;
   /**
@@ -218,6 +226,11 @@ export interface UnsaidClient {
    * account is active with the new password and every session has ended; nobody is logged in
    * (OQ-22), so call `login` next. `invalid_credentials` means the link is invalid, used or
    * expired; `conflict` means the account changed meanwhile: request a new link.
+   *
+   * A reset writes a new record, so this client's `mode` picks its kind, as for `register`
+   * (D-064): with `mode: "opaque-v1"` it runs OPAQUE registration for the link's username
+   * (`/opaque/register/start`) and posts the upload to `/opaque/password/reset/complete`, and the
+   * account is OPAQUE from then on, whatever it was before (and Schnorr likewise by default).
    */
   completeReset(input: CompleteResetInput): Promise<CompleteResetResult>;
   /**
@@ -465,10 +478,12 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
   }
 
   /**
-   * Registers through `/opaque/register/start|finish` (SPEC §11, D-063) with a prepared ticket,
-   * which is consumed. The password never leaves the worker; the server stores the upload.
+   * Runs `/opaque/register/start` (SPEC §11, D-063) with a prepared ticket, which is consumed, and
+   * returns the `RegistrationUpload` for the prepared username: the body of
+   * `/opaque/register/finish` or `/opaque/password/reset/complete`. The password never leaves the
+   * worker.
    */
-  async function opaqueRegister(prepared: Prepared, email: string): Promise<RegisterResult> {
+  async function opaqueUpload(prepared: Prepared): Promise<string> {
     let unconsumed: number | undefined = prepared.ticket;
     try {
       const { message } = await engine
@@ -486,12 +501,54 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
         .catch((e: unknown) => {
           throw fromEngine(e, OPAQUE_REMAP);
         });
-      return decodeRegister(
-        await post("/opaque/register/finish", { username: prepared.username, email, upload }, 202),
-      );
+      return upload;
     } finally {
       // Wipes the password if the flow stopped before the worker took the ticket.
       if (unconsumed !== undefined) await engine.call("discard", { ticket: unconsumed }).catch(() => undefined);
+    }
+  }
+
+  /** Registers through `/opaque/register/start|finish` (SPEC §11, D-063); consumes the ticket. */
+  async function opaqueRegister(prepared: Prepared, email: string): Promise<RegisterResult> {
+    const upload = await opaqueUpload(prepared);
+    return decodeRegister(await post("/opaque/register/finish", { username: prepared.username, email, upload }, 202));
+  }
+
+  /**
+   * Changes an OPAQUE account's password (SPEC §9.3, §11, D-064) with a `prepareChange` ticket,
+   * which is consumed: `/opaque/password/change/start` (an OPAQUE login for the current password
+   * plus a registration for the new one), then `/opaque/password/change`. The worker checks the
+   * current password *and the server* before anything is sent back: a wrong password or an
+   * impostor server rejects with `invalid_credentials` and the change is never posted.
+   */
+  async function opaqueChange(ticket: number): Promise<ChangePasswordResult> {
+    let unconsumed: number | undefined = ticket;
+    try {
+      const { request, registrationRequest } = await engine
+        .call("opaqueChangeStart", { ticket })
+        .catch((e: unknown) => {
+          throw fromEngine(e);
+        });
+      const start = decodeOpaqueChangeStart(
+        await post("/opaque/password/change/start", { request, registration_request: registrationRequest }, 200),
+      );
+      // From here the worker owns the ticket: `opaqueChangeFinish` frees it whatever happens.
+      unconsumed = undefined;
+      const { finalization, upload } = await engine
+        .call("opaqueChangeFinish", {
+          ticket,
+          realm,
+          response: start.response,
+          registrationResponse: start.registrationResponse,
+        })
+        .catch((e: unknown) => {
+          throw fromEngine(e, OPAQUE_REMAP);
+        });
+      return decodeChangePassword(
+        await post("/opaque/password/change", { challenge_id: start.challengeId, finalization, upload }, 200),
+      );
+    } finally {
+      if (unconsumed !== undefined) discard(unconsumed);
     }
   }
 
@@ -616,19 +673,25 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
         });
       let unconsumed: number | undefined = prepared.ticket;
       try {
-        // The new key first: the challenge's 60 s then cover only one derivation.
+        // The account's mode first, as `login/start` gives it at login (D-064): the new
+        // credentials depend on it. The challenge's 60 s then cover both derivations below.
+        const start = decodeLoginStart(await post("/password/change/start", {}, 200));
+        if (start.mode === OPAQUE_MODE) {
+          // An OPAQUE account changes through OPAQUE; this Schnorr challenge goes unused (D-064).
+          unconsumed = undefined;
+          return await opaqueChange(prepared.ticket);
+        }
+        // A `legacy-bcrypt` account has no key to prove with, and a wrapped one's key needs the
+        // password as typed: both upgrade at their next login instead.
+        if (start.mode !== SUPPORTED_MODE) {
+          throw new UnsaidClientError("unsupported_mode");
+        }
         const salt = toBase64Url(crypto.getRandomValues(new Uint8Array(16)));
         const { publicKey } = await engine
           .call("deriveNew", { ticket: prepared.ticket, realm, salt, kdf: kdfJson })
           .catch((e: unknown) => {
             throw fromEngine(e, REGISTER_REMAP);
           });
-        const start = decodeLoginStart(await post("/password/change/start", {}, 200));
-        // A `legacy-bcrypt` account has no key to prove with, and a wrapped one's key needs the
-        // password as typed: both upgrade at their next login instead.
-        if (start.mode !== SUPPORTED_MODE) {
-          throw new UnsaidClientError("unsupported_mode");
-        }
         // From here the worker owns the ticket: `change` frees it whatever happens.
         unconsumed = undefined;
         const proof = await engine
@@ -679,6 +742,11 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
           const err = fromEngine(e);
           throw err.field === "password" ? new UnsaidClientError(err.code, { field: "newPassword" }) : err;
         });
+      if (registerOpaque) {
+        // OPAQUE registration for the link's username, then the token (SPEC §9.4, §11, D-064).
+        const upload = await opaqueUpload(prepared);
+        return decodeCompleteReset(await post("/opaque/password/reset/complete", { token: input.token, upload }, 200));
+      }
       const salt = toBase64Url(crypto.getRandomValues(new Uint8Array(16)));
       // `register` consumes the ticket whatever happens.
       const { publicKey } = await engine

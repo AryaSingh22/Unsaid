@@ -37,6 +37,26 @@ function random(n: number): string {
 }
 
 /**
+ * `record` with `next`'s credentials swapped in (as `swapCredentials` / `resetCredentials`, D-064):
+ * the matching mode, the other kind's fields removed, `record_rev` + 1.
+ */
+function swapped(record: Record<string, unknown>, next: Record<string, unknown>): string {
+  const {
+    salt: _s,
+    kdf: _k,
+    public_key: _p,
+    opaque_record: _o,
+    bcrypt: _b,
+    legacy_hash: _l,
+    ...rest
+  } = record;
+  const mode = Object.hasOwn(next, "opaque_record") ? "opaque-v1" : "schnorr-v1";
+  return wasm.decodeUserRecord(
+    JSON.stringify({ ...rest, ...next, mode, record_rev: (record["record_rev"] as number) + 1 }),
+  );
+}
+
+/**
  * An in-memory Unsaid server following the D-042 helper order. Registered records are made
  * `active` directly (email verification is S13). The "session" is the username of the last
  * successful login (the real cookie is the browser's business), so `password/change` works.
@@ -49,9 +69,9 @@ export class MockServer {
     {
       nonce: string;
       username: string;
-      purpose: "login" | "change-password" | "upgrade" | "opaque-login";
+      purpose: "login" | "change-password" | "upgrade" | "opaque-login" | "opaque-change";
       expiresAt: number;
-      /** `opaque-login` only: the server's login state and the record revision at start (D-063). */
+      /** OPAQUE only: the server's login state and the record revision at start (D-063, D-064). */
       opaque?: { state: string; rev: number | null };
     }
   >();
@@ -210,6 +230,67 @@ export class MockServer {
           return json(200, { status: "ok" });
         } finally {
           finish.free();
+        }
+      }
+      case "/opaque/password/change/start": {
+        const start = wasm.decodeOpaquePasswordChangeStartRequest(body);
+        try {
+          const username = this.session;
+          const stored = username === undefined ? undefined : this.records.get(username);
+          if (username === undefined || stored === undefined) return json(401, { error: "invalid_credentials" });
+          const started = this.ctx.opaqueChangeStart(start, username, stored);
+          try {
+            const id = random(16);
+            const expiresAt = this.now + 60;
+            const rev = (JSON.parse(stored) as { record_rev: number }).record_rev;
+            this.challenges.set(id, { nonce: random(32), username, purpose: "opaque-change", expiresAt, opaque: { state: started.state, rev } });
+            return json(200, {
+              challenge_id: id,
+              response: started.response,
+              registration_response: started.registrationResponse,
+              expires_at: rfc3339(expiresAt),
+            });
+          } finally {
+            started.free();
+          }
+        } finally {
+          start.free();
+        }
+      }
+      case "/opaque/password/change": {
+        const change = this.ctx.decodeOpaquePasswordChangeRequest(body);
+        try {
+          const username = this.session;
+          if (username === undefined) return json(401, { error: "invalid_credentials" });
+          const c = this.challenges.get(change.challengeId);
+          this.challenges.delete(change.challengeId);
+          if (c?.opaque === undefined) return json(401, { error: "invalid_credentials" });
+          const current = this.records.get(username);
+          this.ctx.verifyOpaqueChange(change, username, change.challengeId, c.username, c.purpose, c.expiresAt, c.opaque.state, current, this.now);
+          const record = JSON.parse(current ?? "{}") as Record<string, unknown>;
+          if (record["record_rev"] !== c.opaque.rev) return json(401, { error: "invalid_credentials" });
+          this.records.set(username, swapped(record, JSON.parse(change.newRecord) as Record<string, unknown>));
+          return json(200, { status: "ok" });
+        } finally {
+          change.free();
+        }
+      }
+      case "/opaque/password/reset/complete": {
+        const reset = this.ctx.decodeOpaqueResetCompleteRequest(body);
+        try {
+          const username = this.resets.get(reset.tokenHash);
+          this.resets.delete(reset.tokenHash);
+          const current = username === undefined ? undefined : this.records.get(username);
+          if (username === undefined || current === undefined) return json(401, { error: "invalid_credentials" });
+          const record = JSON.parse(current) as Record<string, unknown>;
+          this.records.set(
+            username,
+            swapped({ ...record, status: "active" }, JSON.parse(reset.newRecord) as Record<string, unknown>),
+          );
+          this.session = undefined;
+          return json(200, { status: "ok" });
+        } finally {
+          reset.free();
         }
       }
       case "/login/start": {
@@ -371,12 +452,9 @@ export class MockServer {
         const current = username === undefined ? undefined : this.records.get(username);
         if (username === undefined || current === undefined) return json(401, { error: "invalid_credentials" });
         const record = JSON.parse(current) as Record<string, unknown>;
-        const next = JSON.parse(reset.newRecord) as Record<string, unknown>;
         this.records.set(
           username,
-          wasm.decodeUserRecord(
-            JSON.stringify({ ...record, ...next, status: "active", record_rev: (record["record_rev"] as number) + 1 }),
-          ),
+          swapped({ ...record, status: "active" }, JSON.parse(reset.newRecord) as Record<string, unknown>),
         );
         this.session = undefined;
         return json(200, { status: "ok" });

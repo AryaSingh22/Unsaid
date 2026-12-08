@@ -17,6 +17,9 @@
  * - `MONGO_URL`: a MongoDB to use. Without it an in-memory MongoDB starts (data is lost on exit).
  * - `UNSAID_SERVER_SECRET`: base64url of 32 bytes. Required with `MONGO_URL`; otherwise a fresh
  *   random secret per run.
+ * - `UNSAID_OPAQUE_SERVER_SETUP`: base64url of a 128-byte OPAQUE server setup (SPEC §7.2, §11;
+ *   `generateOpaqueServerSetup()` of `@unsaid/server` makes one). Required with `MONGO_URL`;
+ *   otherwise a fresh setup per run.
  * - `UNSAID_DEMO_AUTO_ACTIVATE`: `1` activates new records at once, `0` keeps them
  *   `pending_verification` until the emailed link is used (D-045, D-050). Default: on only for the
  *   throwaway in-memory database in development; with `MONGO_URL` or `NODE_ENV=production` it
@@ -34,7 +37,14 @@ import { fileURLToPath } from "node:url";
 
 import express, { type Request, type Response } from "express";
 import { MongoClient } from "mongodb";
-import { mongoStores, requireSession, unsaidRouter, type UnsaidMail, type UserStore } from "@unsaid/server";
+import {
+  generateOpaqueServerSetup,
+  mongoStores,
+  requireSession,
+  unsaidRouter,
+  type UnsaidMail,
+  type UserStore,
+} from "@unsaid/server";
 
 import { DEFAULT_PORT, DEMO_REALM, UNSAID_BASE } from "../shared/config.js";
 import { autoActivate } from "./auto-activate.js";
@@ -78,6 +88,19 @@ function serverSecret(): string | Uint8Array {
     throw new Error("UNSAID_SERVER_SECRET is required when MONGO_URL is set");
   }
   return new Uint8Array(randomBytes(32));
+}
+
+/**
+ * `opaque_server_setup` (SPEC §7.2, §11): from the environment, or fresh for a throwaway database.
+ * A new setup per restart would make every stored OPAQUE record unusable.
+ */
+function opaqueServerSetup(): string | Uint8Array {
+  const configured = env["UNSAID_OPAQUE_SERVER_SETUP"];
+  if (configured !== undefined) return configured;
+  if (env["MONGO_URL"] !== undefined) {
+    throw new Error("UNSAID_OPAQUE_SERVER_SETUP is required when MONGO_URL is set");
+  }
+  return generateOpaqueServerSetup();
 }
 
 const mongo = await connectMongo();
@@ -172,14 +195,18 @@ async function sendMail(mail: UnsaidMail): Promise<void> {
 }
 
 const secret = serverSecret();
+const opaqueSetup = opaqueServerSetup();
 const unsaid = unsaidRouter({
   realm: DEMO_REALM,
   expectedOrigin: origin,
   serverSecret: secret,
   stores: { ...stores, users },
   mail: { verifyUrl: `${origin}/verify`, resetUrl: `${origin}/reset`, send: sendMail },
+  // Mode 3 next to Mode 1 (SPEC §3, §11): the register page picks the mode of a new account.
+  opaqueServerSetup: opaqueSetup,
 });
 if (secret instanceof Uint8Array) secret.fill(0);
+if (opaqueSetup instanceof Uint8Array) opaqueSetup.fill(0);
 
 const app = express();
 app.disable("x-powered-by");

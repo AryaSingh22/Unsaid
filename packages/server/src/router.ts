@@ -93,7 +93,28 @@
 //   counted again) → the record's `record_rev` still the one read at start (401) → clear the
 //   counter, ask `onPrimaryAuthSuccess` (as `login/finish`; never an upgrade offer) → replace any
 //   session → 200 `ok`.
-//   Schnorr endpoints that consume an `opaque-login` challenge answer the uniform 401.
+// - `opaque/password/change/start` (SPEC §9.3, §11, D-064): strict decode, both messages'
+//   base64url (400) → live session (401) → the session user's record (401 if none) → **count the
+//   attempt** exactly as `opaque/login/start` (429 during backoff; at the threshold lock first)
+//   → re-read the record by user id → one record parse in WASM; only an active `opaque-v1`
+//   record is used, every other case gets the dummy (same shape) → the OPRF evaluation of the
+//   new password's `registration_request` (a message that does not decode is 400) → store an
+//   `opaque-change` challenge for the session user with the login state and the `record_rev`
+//   read → 200 `{challenge_id, response, registration_response, expires_at}`.
+// - `opaque/password/change`: strict decode with the new `upload` checked by opaque-ke first
+//   (400, nothing consumed; a malformed challenge id is 401) → live session (401) → the session
+//   user's record (401 if none) → consume the challenge atomically (401; one without OPAQUE state
+//   is 401) → expiry, the session user's username, purpose `opaque-change`, the client's MAC, an
+//   active `opaque-v1` record (401; not counted again) → the record's `record_rev` still the one
+//   read at start (401) → clear the counter → compare-and-swap to the new `opaque_record` on that
+//   revision (409 if lost) → revoke every session of the user, then a new session for this
+//   browser → 200 + new cookie (as `password/change`).
+// - `opaque/password/reset/complete` (SPEC §9.4, D-064): strict decode with the `upload` checked
+//   first (400, token not consumed) → the token, strictly decoded and hashed in WASM (401) → then
+//   exactly `password/reset/complete`'s path, writing an `opaque-v1` record → 200 `ok`, no
+//   session. The client makes the `upload` with `opaque/register/start` for the link's username.
+//   Schnorr endpoints that consume an `opaque-login` or `opaque-change` challenge answer the
+//   uniform 401; `opaque/login/finish` and `opaque/password/change` refuse each other's (purpose).
 // - `password/reset/request`: per-IP bucket (429) → strict decode, email normalization (400) → a
 //   fresh reset token on every path → one `issueReset` (one record read and one upsert of the
 //   address's reset entry on every path; 3 mails per address per hour; D-052) → queue the reset
@@ -135,6 +156,7 @@ import {
   decodeLoginStartRequest,
   decodeOpaqueLoginFinishRequest,
   decodeOpaqueLoginStartRequest,
+  decodeOpaquePasswordChangeStartRequest,
   decodePasswordChangeStartRequest,
   decodeResetRequest,
   decodeUserRecord,
@@ -143,6 +165,8 @@ import {
   resetTtlSecs,
   upgradeTokenTtlSecs,
   type LegacyLogin,
+  type OpaquePasswordChange,
+  type OpaqueResetComplete,
   type PasswordChange,
   type ResetComplete,
   type Upgrade,
@@ -177,6 +201,7 @@ import type {
   IpRate,
   NewCredentials,
   RegisterOutcome,
+  SchnorrCredentials,
   SessionStore,
   StoredChallengeDoc,
   UnsaidStores,
@@ -263,8 +288,9 @@ export interface UnsaidRouterOptions {
   /**
    * `opaque_server_setup` (SPEC §7.2, §11, D-063): 128 bytes, or their base64url (171 chars),
    * from the secret store; never from the user DB. With it the router mounts the OPAQUE routes
-   * (`/opaque/register/start|finish`, `/opaque/login/start|finish`); without it they are a plain
-   * `404`. Copied into WASM; the router wipes its own copy. Wipe a `Uint8Array` you pass once this
+   * (`/opaque/register/start|finish`, `/opaque/login/start|finish`,
+   * `/opaque/password/change/start`, `/opaque/password/change`,
+   * `/opaque/password/reset/complete`); without them they are a plain `404`. Copied into WASM; the router wipes its own copy. Wipe a `Uint8Array` you pass once this
    * returns. Generate one with `generateOpaqueServerSetup()` of `unsaid-wasm`.
    */
   opaqueServerSetup?: string | Uint8Array;
@@ -664,7 +690,8 @@ interface Ctx {
  * `login/finish`, `password/change/start`, `password/change`, `password/reset/request`,
  * `password/reset/complete`, `upgrade`, `legacy/login`) and, with `opaqueServerSetup`, the
  * OPAQUE ones of SPEC §11 (`opaque/register/start`, `opaque/register/finish`,
- * `opaque/login/start`, `opaque/login/finish`), as an Express sub-app:
+ * `opaque/login/start`, `opaque/login/finish`, `opaque/password/change/start`,
+ * `opaque/password/change`, `opaque/password/reset/complete`), as an Express sub-app:
  * `app.use("/unsaid", unsaidRouter({...}))`.
  * Mounting it also lets `requireSession()` (no argument) find its session store.
  *
@@ -841,11 +868,12 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
   };
 
   /**
-   * A consumed challenge for a Schnorr endpoint. One issued for an OPAQUE login carries no nonce
-   * for a transcript: the uniform 401, before the attempt is counted (as a purpose mismatch).
+   * A consumed challenge for a Schnorr endpoint. One issued for an OPAQUE login or change carries
+   * no nonce for a transcript: the uniform 401, before the attempt is counted (as a purpose
+   * mismatch).
    */
   const schnorrChallenge = (stored: StoredChallengeDoc): StoredChallenge => {
-    if (stored.purpose === "opaque-login") {
+    if (stored.purpose === "opaque-login" || stored.purpose === "opaque-change" || stored.opaque !== undefined) {
       throw new Fault(401, "invalid_credentials", "challenge issued for another purpose");
     }
     return new StoredChallenge(stored.id, stored.nonce, stored.username, stored.purpose, stored.expiresAt);
@@ -908,7 +936,7 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
   post("/register", "register", async (body, c, _req, res) => {
     await takeIpToken("register", c);
     const reg = JSON.parse(ctx.decodeRegisterRequest(body)) as Pick<UserRecordDoc, "username" | "email"> &
-      NewCredentials;
+      SchnorrCredentials;
     const credentials = { mode: "schnorr-v1", salt: reg.salt, kdf: reg.kdf, public_key: reg.public_key };
     await registerPending(c, res, reg, credentials);
   });
@@ -1142,7 +1170,7 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
         if (!legacyEnabled) throw new Fault(401, "invalid_credentials", "legacy migration not enabled");
         // SPEC §9.6 step 4: bound to this user; consumed in the same update that swaps the
         // record to schnorr-v1 and deletes the bcrypt hash.
-        const next = JSON.parse(up.newRecord) as NewCredentials;
+        const next = JSON.parse(up.newRecord) as SchnorrCredentials;
         if (!(await users.upgradeLegacy(userId, up.tokenHash, next, rfc3339(nowSecs())))) {
           throw new Fault(401, "invalid_credentials", "unknown, used or expired upgrade token");
         }
@@ -1405,6 +1433,111 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
         finish.free();
       }
     });
+
+    // POST /opaque/password/change/start (SPEC §9.3, §11, D-064): an OPAQUE login start for the
+    // session user's current password, counted here as `opaque/login/start`, plus the OPRF
+    // evaluation of the new password.
+    post("/opaque/password/change/start", "opaque_password_change_start", async (body, c, req, res) => {
+      const start = decodeOpaquePasswordChangeStartRequest(body);
+      try {
+        const userId = await sessionUser(req, c);
+        const username = (await sessionRecord(userId)).username;
+        // The response lets the client test its password offline, so this is the guess (D-063).
+        const attempt = await limits.beginAttempt(username, nowSecs());
+        if (attempt.kind === "limited") {
+          throw new Fault(429, "rate_limited", "account backoff", attempt.retryAfterSecs);
+        }
+        // Lock first: the locked record is then answered from the dummy (D-063).
+        if (attempt.lockIfRejected) await users.lock(username, rfc3339(nowSecs()));
+        const stored = await users.findByUserId(userId);
+        const started = ctx.opaqueChangeStart(start, username, stored === null ? undefined : JSON.stringify(stored));
+        try {
+          const expiresAt = nowSecs() + CHALLENGE_TTL_SECS;
+          const challenge: StoredChallengeDoc = {
+            id: randomB64(16),
+            nonce: randomB64(32),
+            username,
+            purpose: "opaque-change",
+            expiresAt,
+            opaque: { state: started.state, recordRev: stored === null ? null : stored.record_rev },
+          };
+          await challenges.put(challenge);
+          emit(c, "ok");
+          res.status(200).json({
+            challenge_id: challenge.id,
+            response: started.response,
+            registration_response: started.registrationResponse,
+            expires_at: rfc3339(expiresAt),
+          });
+        } finally {
+          started.free();
+        }
+      } finally {
+        start.free();
+      }
+    });
+
+    // POST /opaque/password/change (SPEC §9.3, §11, D-064): the client's MAC for the current
+    // password, then the new `opaque_record` swapped in with one compare-and-swap; every session
+    // revoked, a new one for this browser.
+    post("/opaque/password/change", "opaque_password_change", async (body, c, req, res) => {
+      // `upload` first: an invalid one is a 400 that consumes nothing (SPEC §8.5).
+      const change: OpaquePasswordChange = ctx.decodeOpaquePasswordChangeRequest(body);
+      try {
+        const userId = await sessionUser(req, c);
+        const username = (await sessionRecord(userId)).username;
+        const stored = await challenges.consume(change.challengeId);
+        if (stored === null) throw new Fault(401, "invalid_credentials", "unknown challenge");
+        if (stored.opaque === undefined) {
+          throw new Fault(401, "invalid_credentials", "challenge issued for another purpose");
+        }
+        // The record as it is now (one stringify and one record parse on both paths).
+        const record = await users.findByUserId(userId);
+        ctx.verifyOpaqueChange(
+          change,
+          username,
+          stored.id,
+          stored.username,
+          stored.purpose,
+          stored.expiresAt,
+          stored.opaque.state,
+          record === null ? undefined : JSON.stringify(record),
+          nowSecs(),
+        );
+        // `verifyOpaqueChange` never accepts a missing record.
+        if (record === null) throw new Fault(500, "internal_error", "verified without a record");
+        // The MAC was checked against the record read at start; a swap since then ends it here.
+        if (record.record_rev !== stored.opaque.recordRev) {
+          throw new Fault(401, "invalid_credentials", "record changed since change start");
+        }
+        await limits.recordSuccess(username);
+        const next = JSON.parse(change.newRecord) as NewCredentials;
+        if (!(await users.swapCredentials(userId, record.record_rev, next, rfc3339(nowSecs())))) {
+          throw new Fault(409, "conflict", "record changed since verification");
+        }
+        // As `password/change` (M8, R3 I1): every session ends; this browser gets a new token
+        // bound to the revision just written.
+        await revokeAllAfterSwap(userId);
+        const cookie = await newSessionAt(userId, record.record_rev + 1);
+        emit(c, "ok");
+        res.setHeader("Set-Cookie", cookie);
+        res.status(200).json({ status: "ok" });
+      } finally {
+        change.free();
+      }
+    });
+
+    // POST /opaque/password/reset/complete (SPEC §9.4, §11, D-064): `password/reset/complete` with
+    // an OPAQUE `upload` (made through `/opaque/register/start` for the link's username).
+    post("/opaque/password/reset/complete", "opaque_reset_complete", async (body, c, req, res) => {
+      // `upload` first: an invalid one is a 400 that does not consume the token (SPEC §8.5).
+      const reset: OpaqueResetComplete = ctx.decodeOpaqueResetCompleteRequest(body);
+      try {
+        await completeReset(c, req, res, reset.tokenHash, JSON.parse(reset.newRecord) as NewCredentials);
+      } finally {
+        reset.free();
+      }
+    });
   }
 
   // POST /password/reset/request (SPEC §8.4, §9.4, §10.3, §10.4): always 202 check_email; the
@@ -1437,27 +1570,35 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
     // `new` first: an invalid one is a 400 that does not consume the token (SPEC §8.5).
     const reset: ResetComplete = ctx.decodeResetCompleteRequest(body);
     try {
-      const at = rfc3339(nowSecs());
-      const userId = await users.consumeReset(reset.tokenHash, at);
-      if (userId === null) throw new Fault(401, "invalid_credentials", "unknown, used or expired reset token");
-      const record = await users.findByUserId(userId);
-      if (record === null) throw new Fault(401, "invalid_credentials", "reset token's account no longer exists");
-      const next = JSON.parse(reset.newRecord) as NewCredentials;
-      if (!(await users.resetCredentials(userId, record.record_rev, next, at))) {
-        throw new Fault(409, "conflict", "record changed since the token was consumed");
-      }
-      // Reset is the email flow that unlocks the account (SPEC §10.4).
-      await limits.recordSuccess(record.username);
-      await revokeAllAfterSwap(userId);
-      // No `user_id`: this is not an authentication (SPEC §10.6), as for `verify`.
-      emit(c, "ok");
-      // This browser's session (if any) was just revoked: clear its cookie too (R2 M5).
-      if (readSessionCookie(req.headers.cookie) !== null) res.append("Set-Cookie", clearedSessionCookie());
-      res.status(200).json({ status: "ok" });
+      await completeReset(c, req, res, reset.tokenHash, JSON.parse(reset.newRecord) as NewCredentials);
     } finally {
       reset.free();
     }
   });
+
+  /**
+   * `password/reset/complete`'s path from the token on (SPEC §9.4), shared with
+   * `opaque/password/reset/complete` (D-064): `next` is the validated new credentials of either
+   * kind, and the record becomes that kind.
+   */
+  async function completeReset(c: Ctx, req: Request, res: Response, tokenHash: string, next: NewCredentials): Promise<void> {
+    const at = rfc3339(nowSecs());
+    const userId = await users.consumeReset(tokenHash, at);
+    if (userId === null) throw new Fault(401, "invalid_credentials", "unknown, used or expired reset token");
+    const record = await users.findByUserId(userId);
+    if (record === null) throw new Fault(401, "invalid_credentials", "reset token's account no longer exists");
+    if (!(await users.resetCredentials(userId, record.record_rev, next, at))) {
+      throw new Fault(409, "conflict", "record changed since the token was consumed");
+    }
+    // Reset is the email flow that unlocks the account (SPEC §10.4).
+    await limits.recordSuccess(record.username);
+    await revokeAllAfterSwap(userId);
+    // No `user_id`: this is not an authentication (SPEC §10.6), as for `verify`.
+    emit(c, "ok");
+    // This browser's session (if any) was just revoked: clear its cookie too (R2 M5).
+    if (readSessionCookie(req.headers.cookie) !== null) res.append("Set-Cookie", clearedSessionCookie());
+    res.status(200).json({ status: "ok" });
+  }
 
   // Body-reader failures (size, encoding, aborted): the request is malformed (SPEC §8.5).
   const onError: ErrorRequestHandler = (err: unknown, _req, res, next) => {

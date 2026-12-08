@@ -21,7 +21,19 @@
 //! - `opaque/login/start`: [`decode_opaque_login_start_request`], count the attempt (D-063), read
 //!   the record, [`ServerContext::opaque_login_start`], store the login state with the challenge;
 //! - `opaque/login/finish`: [`decode_opaque_login_finish_request`], consume the challenge,
-//!   [`ServerContext::verify_opaque_login`].
+//!   [`ServerContext::verify_opaque_login`];
+//! - `opaque/password/change/start` (S20b, D-064): [`decode_opaque_password_change_start_request`],
+//!   the session, count the attempt, read the record, [`ServerContext::opaque_change_start`]
+//!   (a login start for the current password plus the OPRF evaluation of the new one), store the
+//!   state with an `opaque-change` challenge;
+//! - `opaque/password/change`: [`ServerContext::decode_opaque_password_change_request`] (the new
+//!   `upload` first), the session, consume the challenge, [`ServerContext::verify_opaque_change`],
+//!   then the transport's compare-and-swap;
+//! - `opaque/password/reset/complete`: [`ServerContext::decode_opaque_reset_complete_request`]
+//!   (the `upload` first, then the token's hash), then the transport's reset.
+//!
+//! OPAQUE has no Schnorr `ACTION`: the change's finalization does not bind the new `upload`. The
+//! single-use challenge, the session and TLS carry that binding (D-064).
 
 use rand_core::OsRng;
 use serde::Serialize;
@@ -32,8 +44,10 @@ use unsaid_opaque::{
 };
 use unsaid_server::{
     AuthFault, InternalFault, NormalizedEmail, OpaqueLoginFinishRequest, OpaqueLoginStartRequest,
-    OpaqueRecordBytes, OpaqueRegisterFinishRequest, OpaqueRegisterStartRequest, RecordMode,
-    RequestFault, ServerError, Status, decode_request,
+    OpaquePasswordChangeRequest, OpaquePasswordChangeStartRequest, OpaqueRecordBytes,
+    OpaqueRegisterFinishRequest, OpaqueRegisterStartRequest, OpaqueResetCompleteRequest,
+    RecordMode, RequestFault, ServerError, Status, VerificationToken, VerificationTokenHash,
+    decode_request,
 };
 use wasm_bindgen::prelude::wasm_bindgen;
 use zeroize::Zeroizing;
@@ -45,6 +59,11 @@ use crate::server::{ServerContext, invariant, stored_username, timestamp};
 /// The stored challenge purpose of an OPAQUE login (D-063). Not a transcript purpose: OPAQUE has
 /// no Schnorr transcript.
 pub const OPAQUE_LOGIN_PURPOSE: &str = "opaque-login";
+
+/// The stored challenge purpose of an OPAQUE password change (D-064): issued by
+/// `/opaque/password/change/start` to the session's user, accepted only by
+/// `/opaque/password/change`.
+pub const OPAQUE_CHANGE_PURPOSE: &str = "opaque-change";
 
 // ---------------------------------------------------------------------------------------------
 // Client
@@ -407,15 +426,7 @@ impl ServerContext {
         let username = request_username(&req.username)?;
         let email = NormalizedEmail::parse(&req.email)
             .ok_or(ServerError::InvalidRequest(RequestFault::Email))?;
-        let upload = request_message(&req.upload)?;
-        let record = server.register_finish(&upload).map_err(request_error)?;
-        let bytes = Zeroizing::new(record.to_bytes());
-        let mut fixed = [0u8; OpaqueRecordBytes::LEN];
-        if bytes.len() != fixed.len() {
-            return Err(invariant());
-        }
-        fixed.copy_from_slice(&bytes);
-        let opaque_record = OpaqueRecordBytes::from_bytes(fixed);
+        let opaque_record = upload_record(server, &req.upload)?;
         let out = RegisterFinishOut {
             username: username.as_str(),
             email: email.as_str(),
@@ -441,31 +452,9 @@ impl ServerContext {
         start: &OpaqueLoginStart,
         record: Option<String>,
     ) -> Result<OpaqueLoginStarted, WasmError> {
-        let server = self.opaque_server()?;
-        let (record, exists) = self.load_record(&start.username, record.as_deref())?;
-        let usable =
-            exists && record.mode == RecordMode::OpaqueV1 && record.status == Status::Active;
-        let opaque_record = match (usable, record.opaque_record.as_ref()) {
-            (true, Some(bytes)) => Some(
-                OpaqueRecord::from_bytes(bytes.as_bytes())
-                    .map_err(|_| WasmError::invalid_record())?,
-            ),
-            (true, None) => return Err(WasmError::invalid_record()),
-            (false, _) => None,
-        };
-        let started = server
-            .login_start(
-                &mut OsRng,
-                start.username.as_str(),
-                opaque_record.as_ref(),
-                &start.request,
-            )
-            .map_err(request_error)?;
-        let state = started.state.to_bytes();
-        Ok(OpaqueLoginStarted {
-            response: unsaid_core::encoding::encode(&started.message),
-            state: Zeroizing::new(unsaid_core::encoding::encode(&state)),
-        })
+        let (response, state) =
+            self.answer_credential_request(&start.username, record.as_deref(), &start.request)?;
+        Ok(OpaqueLoginStarted { response, state })
     }
 
     /// `/opaque/login/finish` (SPEC §11, D-063): the stored challenge's fields as the transport
@@ -494,31 +483,232 @@ impl ServerContext {
         record: Option<String>,
         now: f64,
     ) -> Result<String, WasmError> {
+        self.verify_finalization(
+            Expected {
+                purpose: OPAQUE_LOGIN_PURPOSE,
+                challenge_id: &finish.challenge_id,
+                username: &finish.username,
+                finalization: &finish.req.finalization,
+            },
+            StoredOpaqueChallenge {
+                id,
+                username,
+                purpose,
+                expires_at,
+                state,
+            },
+            record.as_deref(),
+            now,
+        )
+    }
+
+    /// `/opaque/password/change/start` (SPEC §9.3, §11, D-064), run after the session was checked
+    /// and the attempt counted: `username` is the session user's (as stored), `record` the stored
+    /// record JSON as read now (by user id). Answers the current password's `CredentialRequest`
+    /// exactly as [`ServerContext::opaque_login_start`] does (one record parse; only an active
+    /// `opaque-v1` record is used, every other case gets the dummy, same shape), and evaluates the
+    /// new password's `RegistrationRequest` under the same username's OPRF key, as
+    /// `/opaque/register/start` does.
+    ///
+    /// Throws `400` if either message does not decode, `500` if `username` is not normalized,
+    /// `record` does not decode or belongs to another username.
+    #[wasm_bindgen(js_name = opaqueChangeStart)]
+    pub fn opaque_change_start(
+        &self,
+        start: &OpaqueChangeStart,
+        username: &str,
+        record: Option<String>,
+    ) -> Result<OpaqueChangeStarted, WasmError> {
+        let server = self.opaque_server()?;
+        let username = stored_username(username)?;
+        let (response, state) =
+            self.answer_credential_request(&username, record.as_deref(), &start.request)?;
+        let registration_response = server
+            .register_start(username.as_str(), &start.registration_request)
+            .map_err(request_error)?;
+        Ok(OpaqueChangeStarted {
+            response,
+            registration_response: unsaid_core::encoding::encode(&registration_response),
+            state,
+        })
+    }
+
+    /// Decodes a `/opaque/password/change` body (SPEC §9.3, §11, D-064) in the order of
+    /// `password/change`: strict body, then the `upload` as a strict OPAQUE `RegistrationUpload`
+    /// (both `400`, nothing consumed), then the challenge id (the uniform `401`).
+    #[wasm_bindgen(js_name = decodeOpaquePasswordChangeRequest)]
+    pub fn decode_opaque_password_change_request(
+        &self,
+        body: &[u8],
+    ) -> Result<OpaquePasswordChange, WasmError> {
+        let server = self.opaque_server()?;
+        let req: OpaquePasswordChangeRequest = decode_request(body)?;
+        let new = upload_record(server, &req.upload)?;
+        let challenge_id = ChallengeId::from_base64(&req.challenge_id)
+            .map_err(|_| ServerError::from(AuthFault::MalformedChallengeId))?;
+        Ok(OpaquePasswordChange {
+            req,
+            challenge_id,
+            new,
+        })
+    }
+
+    /// `/opaque/password/change` (SPEC §9.3, §11, D-064): as [`ServerContext::verify_opaque_login`],
+    /// for a challenge of purpose `opaque-change` issued to `username`, the session user's (as
+    /// stored). `record` is the stored record JSON as read now (by user id). Returns the user id.
+    ///
+    /// The transport counted this change at `/opaque/password/change/start`; here nothing is
+    /// counted. It must also check that the record's `record_rev` is the one read at start, and
+    /// swap on it.
+    ///
+    /// Throws the uniform `401` for every authentication failure, `500` if the stored state or
+    /// `record` does not decode, `username` is not normalized, or `record` belongs to another user.
+    #[allow(clippy::too_many_arguments)] // One argument per stored challenge field.
+    #[wasm_bindgen(js_name = verifyOpaqueChange)]
+    pub fn verify_opaque_change(
+        &self,
+        change: &OpaquePasswordChange,
+        username: &str,
+        id: &str,
+        issued_for: &str,
+        purpose: &str,
+        expires_at: f64,
+        state: &str,
+        record: Option<String>,
+        now: f64,
+    ) -> Result<String, WasmError> {
+        let username = stored_username(username)?;
+        self.verify_finalization(
+            Expected {
+                purpose: OPAQUE_CHANGE_PURPOSE,
+                challenge_id: &change.challenge_id,
+                username: &username,
+                finalization: &change.req.finalization,
+            },
+            StoredOpaqueChallenge {
+                id,
+                username: issued_for,
+                purpose,
+                expires_at,
+                state,
+            },
+            record.as_deref(),
+            now,
+        )
+    }
+
+    /// Decodes a `/opaque/password/reset/complete` body (SPEC §9.4, §11, D-064) in the order of
+    /// `password/reset/complete`: strict body, then the `upload` as a strict OPAQUE
+    /// `RegistrationUpload` (both `400`, token not consumed), then the token, strictly decoded and
+    /// hashed (the uniform `401` if it is not 32 bytes of base64url). The token never reaches JS.
+    #[wasm_bindgen(js_name = decodeOpaqueResetCompleteRequest)]
+    pub fn decode_opaque_reset_complete_request(
+        &self,
+        body: &[u8],
+    ) -> Result<OpaqueResetComplete, WasmError> {
+        let server = self.opaque_server()?;
+        let req: OpaqueResetCompleteRequest = decode_request(body)?;
+        let new = upload_record(server, &req.upload)?;
+        let token_hash = VerificationToken::from_base64(&req.token)
+            .map_err(|_| ServerError::from(AuthFault::MalformedResetToken))?
+            .hash();
+        Ok(OpaqueResetComplete { token_hash, new })
+    }
+}
+
+/// What the finalization must match: the purpose this endpoint accepts, and the request's
+/// challenge id, username and `CredentialFinalization` (base64url).
+struct Expected<'a> {
+    purpose: &'static str,
+    challenge_id: &'a ChallengeId,
+    username: &'a NormalizedUsername,
+    finalization: &'a str,
+}
+
+/// A consumed OPAQUE challenge as the transport stored it.
+struct StoredOpaqueChallenge<'a> {
+    id: &'a str,
+    username: &'a str,
+    purpose: &'a str,
+    expires_at: f64,
+    state: &'a str,
+}
+
+impl ServerContext {
+    /// One `CredentialRequest` answered (the start of an OPAQUE login or change): one record
+    /// parse on both paths; only an active `opaque-v1` record is used, every other case runs
+    /// opaque-ke's dummy record (D-062 (7), D-063). Returns the `CredentialResponse` (base64url)
+    /// and the secret server login state (base64url).
+    fn answer_credential_request(
+        &self,
+        username: &NormalizedUsername,
+        record: Option<&str>,
+        request: &[u8],
+    ) -> Result<(String, Zeroizing<String>), WasmError> {
+        let server = self.opaque_server()?;
+        let (record, exists) = self.load_record(username, record)?;
+        let usable =
+            exists && record.mode == RecordMode::OpaqueV1 && record.status == Status::Active;
+        let opaque_record = match (usable, record.opaque_record.as_ref()) {
+            (true, Some(bytes)) => Some(
+                OpaqueRecord::from_bytes(bytes.as_bytes())
+                    .map_err(|_| WasmError::invalid_record())?,
+            ),
+            (true, None) => return Err(WasmError::invalid_record()),
+            (false, _) => None,
+        };
+        let started = server
+            .login_start(
+                &mut OsRng,
+                username.as_str(),
+                opaque_record.as_ref(),
+                request,
+            )
+            .map_err(request_error)?;
+        let state = started.state.to_bytes();
+        Ok((
+            unsaid_core::encoding::encode(&started.message),
+            Zeroizing::new(unsaid_core::encoding::encode(&state)),
+        ))
+    }
+
+    /// The `finish` checks shared by `/opaque/login/finish` and `/opaque/password/change`
+    /// (D-063, D-064), in this order: the stored challenge's id, expiry, username and purpose
+    /// (each the uniform `401`), one record parse, then the client's MAC with opaque-ke, accepted
+    /// only for an active `opaque-v1` record. Returns the user id (base64url).
+    fn verify_finalization(
+        &self,
+        expected: Expected<'_>,
+        stored: StoredOpaqueChallenge<'_>,
+        record: Option<&str>,
+        now: f64,
+    ) -> Result<String, WasmError> {
         let server = self.opaque_server()?;
         let now = timestamp(now)?;
-        let expires_at = timestamp(expires_at)?;
-        let issued_for = stored_username(username)?;
-        let id = ChallengeId::from_base64(id).map_err(|_| invariant())?;
-        let state = Zeroizing::new(unsaid_core::encoding::decode(state).map_err(|_| invariant())?);
+        let expires_at = timestamp(stored.expires_at)?;
+        let issued_for = stored_username(stored.username)?;
+        let id = ChallengeId::from_base64(stored.id).map_err(|_| invariant())?;
+        let state =
+            Zeroizing::new(unsaid_core::encoding::decode(stored.state).map_err(|_| invariant())?);
         let state = ServerLoginState::from_bytes(&state).map_err(|_| invariant())?;
-        if id != finish.challenge_id {
+        if id != *expected.challenge_id {
             return Err(ServerError::from(AuthFault::UnknownChallenge).into());
         }
         if now >= expires_at {
             return Err(ServerError::from(AuthFault::ExpiredChallenge).into());
         }
-        if issued_for != finish.username {
+        if issued_for != *expected.username {
             return Err(ServerError::from(AuthFault::UsernameMismatch).into());
         }
-        if purpose != OPAQUE_LOGIN_PURPOSE {
+        if stored.purpose != expected.purpose {
             return Err(ServerError::from(AuthFault::PurposeMismatch).into());
         }
-        let (record, exists) = self.load_record(&finish.username, record.as_deref())?;
+        let (record, exists) = self.load_record(expected.username, record)?;
         let finalization = Zeroizing::new(
-            unsaid_core::encoding::decode(&finish.req.finalization)
+            unsaid_core::encoding::decode(expected.finalization)
                 .map_err(|_| ServerError::from(AuthFault::MalformedFinalization))?,
         );
-        let verified = server.login_finish(state, finish.username.as_str(), &finalization);
+        let verified = server.login_finish(state, expected.username.as_str(), &finalization);
         let usable =
             exists && record.mode == RecordMode::OpaqueV1 && record.status == Status::Active;
         match verified {
@@ -532,6 +722,135 @@ impl ServerContext {
             }
             Err(OpaqueError::InvalidInput | OpaqueError::Internal) => Err(invariant()),
         }
+    }
+}
+
+/// A request's `RegistrationUpload` (base64url) checked by opaque-ke and turned into the stored
+/// `opaque_record` (192 bytes). A bad upload is `400` (it depends only on the request).
+fn upload_record(server: &OpaqueServer, b64: &str) -> Result<OpaqueRecordBytes, WasmError> {
+    let upload = request_message(b64)?;
+    let record = server.register_finish(&upload).map_err(request_error)?;
+    let bytes = Zeroizing::new(record.to_bytes());
+    let mut fixed = Zeroizing::new([0u8; OpaqueRecordBytes::LEN]);
+    if bytes.len() != fixed.len() {
+        return Err(invariant());
+    }
+    fixed.copy_from_slice(&bytes);
+    Ok(OpaqueRecordBytes::from_bytes(*fixed))
+}
+
+/// The OPAQUE credential fields of a new record, as the transport's swap takes them
+/// (`NewCredentials` of `@unsaid/server`): `{"opaque_record"}`.
+#[derive(Serialize)]
+struct OpaqueCredentialsOut<'a> {
+    opaque_record: &'a OpaqueRecordBytes,
+}
+
+fn credentials_json(record: &OpaqueRecordBytes) -> Result<String, WasmError> {
+    serde_json::to_string(&OpaqueCredentialsOut {
+        opaque_record: record,
+    })
+    .map_err(|_| invariant())
+}
+
+/// A strictly decoded `/opaque/password/change/start` body (SPEC §9.3, §11, D-064). Both
+/// messages stay inside; [`ServerContext::opaque_change_start`] decodes them.
+#[wasm_bindgen]
+pub struct OpaqueChangeStart {
+    request: Zeroizing<Vec<u8>>,
+    registration_request: Zeroizing<Vec<u8>>,
+}
+
+/// Decodes a `/opaque/password/change/start` body (UTF-8 JSON bytes): strict body and both
+/// messages' base64url (all `400`). The username comes from the session, not the body.
+#[wasm_bindgen(js_name = decodeOpaquePasswordChangeStartRequest)]
+pub fn decode_opaque_password_change_start_request(
+    body: &[u8],
+) -> Result<OpaqueChangeStart, WasmError> {
+    let req: OpaquePasswordChangeStartRequest = decode_request(body)?;
+    Ok(OpaqueChangeStart {
+        request: request_message(&req.request)?,
+        registration_request: request_message(&req.registration_request)?,
+    })
+}
+
+/// What [`ServerContext::opaque_change_start`] produced: the two responses for the client and the
+/// login state for the challenge store.
+#[wasm_bindgen]
+pub struct OpaqueChangeStarted {
+    response: String,
+    registration_response: String,
+    state: Zeroizing<String>,
+}
+
+#[wasm_bindgen]
+impl OpaqueChangeStarted {
+    /// The `CredentialResponse` (base64url, 320 bytes) for the current password. Same length and
+    /// shape for every record (SPEC §10.2).
+    #[wasm_bindgen(getter)]
+    pub fn response(&self) -> String {
+        self.response.clone()
+    }
+
+    /// The `RegistrationResponse` (base64url, 64 bytes) for the new password.
+    #[wasm_bindgen(getter, js_name = registrationResponse)]
+    pub fn registration_response(&self) -> String {
+        self.registration_response.clone()
+    }
+
+    /// The server login state (base64url), to store with the challenge until
+    /// `/opaque/password/change`. **Secret**, as [`OpaqueLoginStarted::state`].
+    #[wasm_bindgen(getter)]
+    pub fn state(&self) -> String {
+        self.state.as_str().to_owned()
+    }
+}
+
+/// A strictly decoded `/opaque/password/change` body (SPEC §9.3, §11, D-064) whose `upload`
+/// passed opaque-ke's checks. The finalization stays inside.
+#[wasm_bindgen]
+pub struct OpaquePasswordChange {
+    req: OpaquePasswordChangeRequest,
+    challenge_id: ChallengeId,
+    new: OpaqueRecordBytes,
+}
+
+#[wasm_bindgen]
+impl OpaquePasswordChange {
+    /// The canonical base64url challenge id to consume.
+    #[wasm_bindgen(getter, js_name = challengeId)]
+    pub fn challenge_id(&self) -> String {
+        self.challenge_id.to_base64()
+    }
+
+    /// The new credentials as JSON `{"opaque_record"}`, for the compare-and-swap.
+    #[wasm_bindgen(getter, js_name = newRecord)]
+    pub fn new_record(&self) -> Result<String, WasmError> {
+        credentials_json(&self.new)
+    }
+}
+
+/// A strictly decoded `/opaque/password/reset/complete` body (SPEC §9.4, §11, D-064), reduced to
+/// the token's hash and the new credentials. The token was wiped in
+/// [`ServerContext::decode_opaque_reset_complete_request`].
+#[wasm_bindgen]
+pub struct OpaqueResetComplete {
+    token_hash: VerificationTokenHash,
+    new: OpaqueRecordBytes,
+}
+
+#[wasm_bindgen]
+impl OpaqueResetComplete {
+    /// base64url SHA-256 of the token: the stored lookup key to consume.
+    #[wasm_bindgen(getter, js_name = tokenHash)]
+    pub fn token_hash(&self) -> String {
+        self.token_hash.to_base64()
+    }
+
+    /// The new credentials as JSON `{"opaque_record"}`, for the reset's compare-and-swap.
+    #[wasm_bindgen(getter, js_name = newRecord)]
+    pub fn new_record(&self) -> Result<String, WasmError> {
+        credentials_json(&self.new)
     }
 }
 
@@ -925,5 +1244,257 @@ mod tests {
         assert!(params.get("bcrypt").is_none());
         // Never offered a Schnorr upgrade.
         assert_eq!(ctx.upgrade_params(alice()).unwrap(), None);
+    }
+
+    const NEW_PASSWORD: &str = "a brand new passphrase";
+
+    /// The client half of a change: a login start for `old`, a registration start for `new`, the
+    /// server's change start against `record`, both client finishes. Returns the change body's
+    /// parts (finalization, upload) and the server's start output.
+    fn change_flow(
+        ctx: &ServerContext,
+        old: &str,
+        new: &str,
+        record: Option<&str>,
+    ) -> (Result<String, WasmError>, String, OpaqueChangeStarted) {
+        let (old, new) = (pw(old), pw(new));
+        let login = opaque_login_start(&old).unwrap();
+        let reg = opaque_register_start(&new).unwrap();
+        let start = decode_opaque_password_change_start_request(&json(serde_json::json!({
+            "request": login.message(), "registration_request": reg.message()
+        })))
+        .unwrap();
+        let started = ctx
+            .opaque_change_start(&start, "alice", record.map(str::to_owned))
+            .unwrap();
+        let fin = opaque_login_finish(login, &old, REALM, "alice", &started.response());
+        let upload =
+            opaque_register_finish(reg, &new, REALM, "alice", &started.registration_response())
+                .unwrap();
+        (fin, upload, started)
+    }
+
+    fn change_body(finalization: &str, upload: &str) -> Vec<u8> {
+        json(
+            serde_json::json!({"challenge_id": CID, "finalization": finalization, "upload": upload}),
+        )
+    }
+
+    #[test]
+    fn change_round_trip_then_only_the_new_password_logs_in() {
+        let ctx = ctx();
+        let (fin, upload, started) = change_flow(&ctx, PASSWORD, NEW_PASSWORD, Some(alice()));
+        assert_eq!(started.registration_response().len(), 86, "64 bytes");
+        let change = ctx
+            .decode_opaque_password_change_request(&change_body(&fin.unwrap(), &upload))
+            .unwrap();
+        assert_eq!(change.challenge_id(), CID);
+        let user_id = ctx
+            .verify_opaque_change(
+                &change,
+                "alice",
+                CID,
+                "alice",
+                OPAQUE_CHANGE_PURPOSE,
+                T0 + 60.0,
+                &started.state(),
+                Some(alice().to_owned()),
+                T0,
+            )
+            .unwrap();
+        assert_eq!(user_id, USER_ID);
+
+        // The swapped record: only the new password opens it.
+        let creds: serde_json::Value = serde_json::from_str(&change.new_record().unwrap()).unwrap();
+        assert_eq!(creds.as_object().unwrap().len(), 1);
+        let swapped = record(creds["opaque_record"].as_str().unwrap(), "active");
+        for (password, ok) in [(NEW_PASSWORD, true), (PASSWORD, false)] {
+            let p = pw(password);
+            let (login, started) = start(&ctx, &p, "alice", Some(&swapped));
+            let fin = opaque_login_finish(login, &p, REALM, "alice", &started.response());
+            assert_eq!(fin.is_ok(), ok, "{password}");
+        }
+    }
+
+    #[test]
+    fn change_with_a_wrong_password_or_an_unusable_record_fails_on_the_client() {
+        let ctx = ctx();
+        let locked = record(&field(alice(), "opaque_record"), "locked");
+        for (old, rec) in [
+            ("incorrect horse battery staple", Some(alice())),
+            (PASSWORD, Some(locked.as_str())),
+        ] {
+            let (fin, _, started) = change_flow(&ctx, old, NEW_PASSWORD, rec);
+            assert_eq!(started.response().len(), 427, "320 bytes, same shape");
+            assert_eq!(fin.unwrap_err().code(), "invalid_credentials");
+        }
+        // The session's username comes from the store: an unnormalized one is the server's bug.
+        let start = decode_opaque_password_change_start_request(&json(serde_json::json!({
+            "request": opaque_login_start(&pw(PASSWORD)).unwrap().message(),
+            "registration_request": opaque_register_start(&pw(NEW_PASSWORD)).unwrap().message(),
+        })))
+        .unwrap();
+        let e = ctx
+            .opaque_change_start(&start, "Alice", Some(alice().to_owned()))
+            .err()
+            .unwrap();
+        assert_eq!(e.status().unwrap_or(500), 500);
+    }
+
+    #[test]
+    fn change_and_login_challenges_do_not_cross() {
+        let ctx = ctx();
+        let (fin, upload, started) = change_flow(&ctx, PASSWORD, NEW_PASSWORD, Some(alice()));
+        let fin = fin.unwrap();
+        let change = ctx
+            .decode_opaque_password_change_request(&change_body(&fin, &upload))
+            .unwrap();
+        let state = started.state();
+        let rec = Some(alice().to_owned());
+        // Purpose `opaque-login`, another user's challenge, a session of another user, expired,
+        // another challenge id: all the uniform 401.
+        let cases: [(&str, &str, &str, &str, f64); 5] = [
+            ("alice", CID, "alice", OPAQUE_LOGIN_PURPOSE, T0),
+            ("alice", CID, "bob", OPAQUE_CHANGE_PURPOSE, T0),
+            ("bob", CID, "alice", OPAQUE_CHANGE_PURPOSE, T0),
+            ("alice", CID, "alice", OPAQUE_CHANGE_PURPOSE, T0 + 60.0),
+            (
+                "alice",
+                "MDEyMzQ1Njc4OTo7PD0-Pw",
+                "alice",
+                OPAQUE_CHANGE_PURPOSE,
+                T0,
+            ),
+        ];
+        for (session_user, id, issued_for, purpose, now) in cases {
+            let e = ctx
+                .verify_opaque_change(
+                    &change,
+                    session_user,
+                    id,
+                    issued_for,
+                    purpose,
+                    T0 + 60.0,
+                    &state,
+                    rec.clone(),
+                    now,
+                )
+                .unwrap_err();
+            assert_eq!(
+                status(&e),
+                UNIFORM_401,
+                "{session_user} {issued_for} {purpose}"
+            );
+        }
+        // The change's finalization at `/opaque/login/finish`, on its own challenge: purpose.
+        let finish = decode_opaque_login_finish_request(&json(
+            serde_json::json!({"challenge_id": CID, "username": "alice", "finalization": fin}),
+        ))
+        .unwrap();
+        let e = ctx
+            .verify_opaque_login(
+                &finish,
+                CID,
+                "alice",
+                OPAQUE_CHANGE_PURPOSE,
+                T0 + 60.0,
+                &state,
+                rec,
+                T0,
+            )
+            .unwrap_err();
+        assert_eq!(status(&e), UNIFORM_401);
+    }
+
+    #[test]
+    fn change_and_reset_decoders_are_strict() {
+        let ctx = ctx();
+        let p = pw(PASSWORD);
+        let good_upload = {
+            let reg = opaque_register_start(&p).unwrap();
+            let start = ctx
+                .opaque_register_start(&json(
+                    serde_json::json!({"username": "alice", "request": reg.message()}),
+                ))
+                .unwrap();
+            opaque_register_finish(reg, &p, REALM, "alice", &field(&start, "response")).unwrap()
+        };
+        let bad_upload = unsaid_core::encoding::encode(&[0u8; 192]);
+
+        // change/start: strict body and base64url (400); wrong-length messages are 400 at use.
+        for body in [
+            br#"{"request":"AAAA"}"#.to_vec(),
+            json(serde_json::json!({"request": "!!", "registration_request": "AAAA"})),
+            json(serde_json::json!({"request": "AAAA", "registration_request": "AAAA="})),
+        ] {
+            let e = decode_opaque_password_change_start_request(&body)
+                .err()
+                .unwrap();
+            assert_eq!(e.status(), Some(400));
+        }
+        let short = decode_opaque_password_change_start_request(&json(
+            serde_json::json!({"request": "AAAA", "registration_request": "AAAA"}),
+        ))
+        .unwrap();
+        let e = ctx
+            .opaque_change_start(&short, "alice", None)
+            .err()
+            .unwrap();
+        assert_eq!(e.status(), Some(400));
+
+        // change: the upload is checked before the challenge id.
+        let e = ctx
+            .decode_opaque_password_change_request(&json(serde_json::json!({
+                "challenge_id": "AAAA", "finalization": "", "upload": bad_upload
+            })))
+            .err()
+            .unwrap();
+        assert_eq!(e.status(), Some(400));
+        let e = ctx
+            .decode_opaque_password_change_request(&json(serde_json::json!({
+                "challenge_id": "AAAA", "finalization": "", "upload": good_upload
+            })))
+            .err()
+            .unwrap();
+        assert_eq!(status(&e), UNIFORM_401);
+
+        // reset/complete: the upload before the token; a bad token is the uniform 401.
+        let token = unsaid_core::encoding::encode(&[7u8; 32]);
+        let e = ctx
+            .decode_opaque_reset_complete_request(&json(
+                serde_json::json!({"token": "short", "upload": bad_upload}),
+            ))
+            .err()
+            .unwrap();
+        assert_eq!(e.status(), Some(400));
+        let e = ctx
+            .decode_opaque_reset_complete_request(&json(
+                serde_json::json!({"token": "short", "upload": good_upload}),
+            ))
+            .err()
+            .unwrap();
+        assert_eq!(status(&e), UNIFORM_401);
+        let reset = ctx
+            .decode_opaque_reset_complete_request(&json(
+                serde_json::json!({"token": token, "upload": good_upload}),
+            ))
+            .unwrap();
+        let same_hash =
+            crate::server::decode_verify_request(&json(serde_json::json!({ "token": token })))
+                .unwrap();
+        assert_eq!(reset.token_hash(), same_hash);
+        let creds: serde_json::Value = serde_json::from_str(&reset.new_record().unwrap()).unwrap();
+        assert_eq!(creds.as_object().unwrap().len(), 1);
+        assert_eq!(creds["opaque_record"].as_str().unwrap().len(), 256);
+
+        // Without a setup none of them runs.
+        let plain = ServerContext::new(REALM, ORIGIN, false, vec![0x42; 32], None, None).unwrap();
+        let e = plain
+            .decode_opaque_reset_complete_request(&json(
+                serde_json::json!({"token": token, "upload": good_upload}),
+            ))
+            .err()
+            .unwrap();
+        assert_eq!(e.code(), "invalid_config");
     }
 }

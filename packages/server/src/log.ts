@@ -7,7 +7,8 @@
 //   `reset_request`). Computed in WASM, so the secret never lives in JS.
 // - `user_id`: only after successful authentication: a successful `login/finish`,
 //   `opaque/login/finish` or `legacy/login`, and every event of a session-authenticated endpoint
-//   (`password/change/start`, `password/change`, `upgrade`) once the session checked out.
+//   (`password/change/start`, `password/change`, `upgrade`, `opaque/password/change/start`,
+//   `opaque/password/change`) once the session checked out.
 // - `ip`: coarse, /24 for IPv4 and /48 for IPv6.
 
 import { isIPv4, isIPv6 } from "node:net";
@@ -28,6 +29,9 @@ export type UnsaidLogEventType =
   | "opaque_register_finish"
   | "opaque_login_start"
   | "opaque_login_finish"
+  | "opaque_password_change_start"
+  | "opaque_password_change"
+  | "opaque_reset_complete"
   | "mail";
 
 /** How a request ended (the response code, or `ok` / `check_email` / `second_factor_required`). */

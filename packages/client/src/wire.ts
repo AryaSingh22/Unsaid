@@ -7,7 +7,10 @@
 import { UnsaidClientError } from "./errors";
 import type { LoginChallenge } from "./engine";
 
-/** The record mode new and upgraded records have, and the only one `changePassword` proves against. */
+/**
+ * The Schnorr record mode: new and upgraded records have it, and it is the one `changePassword`
+ * proves against with a Schnorr proof (an {@link OPAQUE_MODE} account changes through OPAQUE).
+ */
 export const SUPPORTED_MODE = "schnorr-v1";
 
 /**
@@ -138,6 +141,24 @@ export function decodeOpaqueLoginStart(body: unknown): OpaqueLoginStart {
   const expiresAt = body["expires_at"];
   if (typeof expiresAt !== "string" || !RFC3339_UTC.test(expiresAt)) throw invalid();
   return { challengeId, response };
+}
+
+/** An `/opaque/password/change/start` answer (SPEC §9.3, §11, D-064). All values public. */
+export interface OpaqueChangeStart extends OpaqueLoginStart {
+  /** The new password's `RegistrationResponse`, base64url, 64 bytes. */
+  readonly registrationResponse: string;
+}
+
+/** Decodes `200 {challenge_id, response, registration_response, expires_at}`. */
+export function decodeOpaqueChangeStart(body: unknown): OpaqueChangeStart {
+  if (!isObject(body)) throw invalid();
+  exactKeys(body, ["challenge_id", "response", "registration_response", "expires_at"]);
+  const challengeId = b64url(body["challenge_id"], 16);
+  const response = b64url(body["response"], OPAQUE_CREDENTIAL_RESPONSE_BYTES);
+  const registrationResponse = b64url(body["registration_response"], OPAQUE_REGISTRATION_RESPONSE_BYTES);
+  const expiresAt = body["expires_at"];
+  if (typeof expiresAt !== "string" || !RFC3339_UTC.test(expiresAt)) throw invalid();
+  return { challengeId, response, registrationResponse };
 }
 
 /**
