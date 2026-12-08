@@ -50,13 +50,15 @@ Password; derived private key `x`; stored records; session tokens; server secret
 | Replay of a captured login | ✅ single-use challenge | ✅ |
 | DB breach only (no server secrets) | ⚠️ offline guessing possible (like a strong hash) | ✅ offline guessing impossible without `ServerSetup` |
 | DB **and** server secrets breached | ⚠️ offline guessing | ⚠️ offline guessing (no precomputation) |
-| Malicious server *at login time*, honest client code | ✅ learns nothing about password | ✅ |
+| Malicious server *at login time*, honest client code | ✅ learns nothing about password¹ | ✅ |
 | Malicious server that can **change the client code** (plain web) | ❌ can ship code that steals the password | ❌ |
 | Same, with WEBCAT / extension / native client | ✅ (code tampering detectable/blocked) | ✅ |
 | Phishing page where the user types the password (plain web) | ❌ | ❌ |
 | Same, with extension mode (origin bound by the browser) | ✅ proof unusable at the real site; password still exposed to the phishing page | same |
 | Online guessing | ✅ rate limiting §10.4 | ✅ |
 | Quantum attacker with a stored DB | ❌ recovers `x` directly from `X` | ❌ (see §18) |
+
+¹ Unless the client was created with `legacyLogin: true` (§9.6, §15.1, D-057): such a client sends the password as typed to `/legacy/login` whenever `login/start` answers `mode = legacy-bcrypt`, so it trusts the server's mode answer. The default client (`legacyLogin` off) refuses that answer with `unsupported_mode` before sending anything.
 
 ### 2.3 Explicit statements that must appear in `docs/security.md` (verbatim)
 - "In a plain web deployment, the server delivers the code that does the hashing. Unsaid then protects against passive leaks and honest-but-breached servers, not against a server that actively serves malicious code."
@@ -69,7 +71,7 @@ Plain-language list; S33 reproduces it for users and operators.
 - **The client must enforce KDF limits.** Protection against a malicious server serving weak parameters rests on the client's `kdf_floor`/`kdf_ceiling` checks and the realm/username-bound salt (§6). A modified client loses this.
 - **Some account existence still leaks** (§10.2, §10.3): non-default `kdf` or `mode` (wrap, legacy, OPAQUE in mixed deployments) at `login/start`; salts that change after a password change; usernames through the registrant's own mailbox unless usernames are emails; and everything, if `server_secret` leaks.
 - **Wrap mode makes old bcrypt hashes login-equivalent** (§9.6). Any surviving copy of a wrapped account's old hash logs in directly. Use the lazy path unless old copies can be ruled out.
-- **The lazy bcrypt migration sends the password once** (§9.6), over TLS, on each account's first login after import.
+- **The lazy bcrypt migration sends the password once** (§9.6), over TLS, on each account's first login after import. A client with `legacyLogin` on trusts the server's mode answer: whoever answers `login/start` (a compromised server, an active TLS-terminating proxy) can make it send the password. Keep the option off (the default) outside a migration window; the extension (§13.3) never turns it on (D-057).
 - **Policy proofs do not prove that the policy-compliant password is the one behind `X`** (§12.4). A modified client can lie.
 - **Lockout can be abused**: anyone who knows a username can, over about nine hours of backoff, lock the account; the owner unlocks it by password reset (§10.4).
 - **Sessions are bearer tokens**: whoever steals the session cookie is logged in until it expires or is revoked. Unsaid protects the password, not the session.
@@ -280,7 +282,7 @@ Any failure → the same generic error (§10.1).
 | Reset request | `POST /password/reset/request` `{email}` | `202 {"status":"check_email"}` always |
 | Reset complete | `POST /password/reset/complete` `{token, new}` | `200 {"status":"ok"}` (§9.4) |
 | Upgrade | `POST /upgrade` | `200 {"status":"ok"}` (§9.5) |
-| Legacy login | `POST /legacy/login` `{username, password}` | `200 {"status":"ok", upgrade}` + session cookie (§9.6) |
+| Legacy login | `POST /legacy/login` `{username, password}` | `200 {"status":"ok", upgrade}` + session cookie, or `200 {"status":"second_factor_required", upgrade}` without a cookie (§9.6, D-058) |
 
 Challenge: `challenge_id` 16 random bytes, `nonce` 32 random bytes, TTL **60 s**, single use, stored with the username and purpose.
 
@@ -290,7 +292,7 @@ Challenge: `challenge_id` 16 random bytes, `nonce` 32 random bytes, TTL **60 s**
 - **Status codes:**
   - `200 {"status":"ok"}` — success of login (plus `upgrade` when due), verify, change, reset complete, upgrade (OQ-9).
   - `202 {"status":"check_email"}` — register and reset request, always (OQ-9).
-  - `200 {"status":"second_factor_required"}` and **no** session cookie — primary auth succeeded but the hook asked for a second factor; the second-factor ticket is specified when the hook is built (OQ-18).
+  - `200 {"status":"second_factor_required"}` and **no** session cookie — primary auth succeeded but the hook asked for a second factor; the second-factor ticket is specified when the hook is built (OQ-18). On `legacy/login` the body also carries the `upgrade` object (§9.6, D-058).
   - `400 {"error":"invalid_request"}` — the request itself is malformed: unparseable JSON, wrong `Content-Type`, body over 64 KiB (256 KiB when it carries `policy_proof`), missing/extra fields, wrong types, an invalid `new` payload (bad encoding, identity `X`, `kdf` outside the window, bad or missing required policy proof), a username or email that fails normalization. It depends only on the request, so it reveals nothing about accounts. The reason is logged, never echoed (OQ-12, OQ-13).
     Exception: on proof endpoints, a well-formed body whose *proof fields* (`challenge_id`, `commitment`, `response`, `client_binding`) are bad is the uniform 401 (§10.1).
   - `401 {"error":"invalid_credentials"}` — every authentication failure (§10.1).
@@ -353,11 +355,11 @@ A `legacy-bcrypt` record has no Schnorr key to prove, so its upgrade is authoriz
 **Lazy path (default):** imported legacy accounts get `mode = legacy-bcrypt` with the hash in `legacy_hash` (D-024).
 1. `login/start` returns `mode = "legacy-bcrypt"` (and a real challenge, unused) for such records. This reveals that the account exists and is not yet migrated — an accepted, documented leak (§2.4).
 2. The client then calls `POST /legacy/login {username, password}`: the password travels **once** over TLS. The server checks it with bcrypt. Unknown usernames and non-legacy records run a bcrypt comparison against a dummy hash (same cost) and get the uniform 401.
-3. On success: a session is created as for `login/finish`, and the body carries `{"upgrade": {"kdf": ..., "upgrade_token": ..., "expires_at": ..., "mode": "schnorr-v1"}}`. The `upgrade_token` is 32 random bytes, stored as SHA-256, bound to `user_id`, single use, TTL 5 min.
+3. On success: a session is created as for `login/finish`, and the body carries `{"upgrade": {"kdf": ..., "upgrade_token": ..., "expires_at": ..., "mode": "schnorr-v1"}}`. The `upgrade_token` is 32 random bytes, stored as SHA-256, bound to `user_id`, single use, TTL 15 min (long enough for a second factor, D-058).
 4. The client posts `POST /upgrade {upgrade_token, new}` (§9.5). The server consumes the token atomically, swaps the record to `schnorr-v1`, and deletes `legacy_hash` in the same update.
 Rate limits and failure counters (§10.4) apply to `/legacy/login` exactly as to `login/finish`.
-- Details (D-054): `legacy_hash` is a 60-character `$2a$`/`$2b$`/`$2y$` string with cost `4…16` (`$2x$`, `$2$` and other costs do not decode); the password is checked as the raw UTF-8 bytes of the JSON string, NUL-terminated and cut at 72 bytes, compared in constant time. The dummy hash's cost is the router option `legacy.dummyCost` (default 12; set it to the imported hashes' cost) and its salt is the username's fake salt. A `legacy-bcrypt` record has no `salt`/`kdf`/`public_key`: `login/start` and `password/change/start` answer its mode with the fake template's salt and the default `kdf`, and a proof against it always fails (dummy key). `onPrimaryAuthSuccess` is asked as for `login/finish`: `second_factor_required` means no cookie and no token. The token's SHA-256 and deadline are stored on the record (replacing an earlier one) only if it is still `legacy-bcrypt` and active, else `409`. The token form of `/upgrade` needs the session of the token's user, applies `new`'s rules of §9.5 first (`400`), is not a proof verification (not counted), and keeps every session; an unknown, used, expired or foreign token is the uniform 401. A reset (§9.4) also deletes any upgrade token.
-- The client holds the password as typed only until `login/start` answers, and sends it to `/legacy/login` only for `mode = legacy-bcrypt`; the upgrade derives the new key from the OpaqueString-normalized password (M11), and a failed upgrade never fails the login (D-054).
+- Details (D-054): `legacy_hash` is a 60-character `$2a$`/`$2b$`/`$2y$` string with cost `4…16` (`$2x$`, `$2$` and other costs do not decode); the password is checked as the raw UTF-8 bytes of the JSON string, NUL-terminated and cut at 72 bytes, compared in constant time. The dummy hash's cost is the router option `legacy.dummyCost` (default 12; set it to the imported hashes' cost) and its salt is the username's fake salt. **The lazy path is opt-in (D-060):** `/legacy/login` exists, and the token form of `/upgrade` is accepted, only with the router option `legacy.enabled: true` (otherwise a plain `404`, and the token form is the uniform 401); turn it on only while imported accounts remain. Each `legacy/login` bcrypt check runs synchronously on the server's event loop, so at most 2 run per process at once: a request beyond that gets `429 {"error":"rate_limited"}` with `Retry-After: 1`, the same for every username, before its username is used. A `legacy-bcrypt` record has no `salt`/`kdf`/`public_key`: `login/start` and `password/change/start` answer its mode with the fake template's salt and the default `kdf`, and a proof against it always fails (dummy key). `onPrimaryAuthSuccess` is asked as for `login/finish`: `second_factor_required` means no cookie, but the token is still stored and the body carries the same `upgrade` object (D-058); the token form of `/upgrade` needs the token user's session, which exists only once the second factor is done, so the token alone grants nothing. The client derives the new record at once (no password is held) and posts it with `finishUpgrade()` after the second factor (§15.1). The token's SHA-256 and deadline are stored on the record (replacing an earlier one) only if it is still `legacy-bcrypt` and active, else `409`. The token form of `/upgrade` needs the session of the token's user, applies `new`'s rules of §9.5 first (`400`), is not a proof verification (not counted), and keeps every session; an unknown, used, expired or foreign token is the uniform 401. A reset (§9.4) also deletes any upgrade token.
+- The client holds the password as typed only until `login/start` answers, and sends it to `/legacy/login` only for `mode = legacy-bcrypt` **and only when created with `legacyLogin: true`** (default `false`; otherwise `unsupported_mode` before any other request, D-057); the upgrade derives the new key from the OpaqueString-normalized password (M11), and a failed upgrade never fails the login (D-054).
 
 **Instant wrapping (`tools/migrate-bcrypt`):** for every legacy record with bcrypt hash `h`:
 ```
@@ -371,7 +373,7 @@ At login the client computes `h = bcrypt(raw_password_bytes, cost, bcrypt_salt)`
 
 - Details (D-055): bcrypt (`bcrypt_digest`: NUL-terminated, cut at 72 bytes) and `derive_wrapped_keypair` live in `unsaid-core`, shared by the tool, the client and `legacy/login`. The tool runs over the `users` collection with the nodejs WASM build: it skips records that do not decode (`$2x$`, cost outside `4…16`: reset them) and wraps each other one with **one** update filtered on `user_id`, `mode`, `record_rev` and `legacy_hash`, which sets the wrap fields (`record_rev + 1`) and unsets `legacy_hash` and any upgrade token. `--dry-run` writes nothing; both modes need `--i-have-no-old-hash-copies` and the deployment's `--realm`. `login/start` and `password/change/start` answer a wrap record's own salt, `kdf` and mode plus `bcrypt: {cost, salt}`; unknown users never get `bcrypt` (so, as with `legacy-bcrypt`, `login/start` reveals that the account was wrapped, §2.4). A wrap record is always offered the upgrade (§9.5), whose swap also deletes `bcrypt`, as a reset does. The client sends the password as typed to its worker only for a wrap `login/start`, never to the server; `password/change` on a wrap account is `unsupported_mode` (it upgrades at login). The upgrade period is counted from `bcrypt.wrapped_at` (router option `wrap.maxAgeDays`, `ServerConfig::with_wrap_max_age_secs`): from `wrapped_at + period` on, every proof against the record fails as if it were inactive (the uniform 401).
 
-**Upgrading out of wrap / legacy (M11):** the upgrade derives the new key from the OpaqueString-normalized password and **never enforces the password policy** (the user did not choose under it; `policy_proof` is not required). If the raw legacy password fails normalization (disallowed code points, > 256 bytes), the client skips the upgrade, the record stays as it is, and it is flagged "reset required" for the operator.
+**Upgrading out of wrap / legacy (M11):** the upgrade derives the new key from the OpaqueString-normalized password and **never enforces the password policy** (the user did not choose under it; `policy_proof` is not required). If the raw legacy password fails normalization (disallowed code points, > 256 bytes), **the client refuses the login before sending anything** (the normalization error, `field: "password"`), for legacy and wrap accounts alike, and the owner must reset (§9.4): the reset replaces the "skip the upgrade, flag reset required" path (D-061).
 
 **Wrap-mode caveat (I8, listed in §2.4):** after wrapping, `h` is the login secret, so **every copy of the old bcrypt hash that still exists anywhere** (backups, replicas, analytics exports, an earlier breach) logs in directly, with no cracking. Before wrapping, such a copy had to be cracked. "DELETE h" cannot reach copies that already exist. Therefore:
 - `tools/migrate-bcrypt` refuses to run without `--i-have-no-old-hash-copies`, and its docs recommend the lazy path whenever old copies or a past breach cannot be ruled out;
@@ -398,9 +400,9 @@ The unknown-user path **always fails**, whatever the equation says: the result i
 2. a `mode` other than `schnorr-v1` (wrap, `legacy-bcrypt`, and `opaque-v1` in mixed deployments);
 3. a salt that changes over time (real salts change on change/reset/upgrade; fake salts never do), which also reveals that a password just changed;
 4. after a `server_secret` breach, anyone can compute every fake salt and compare.
-Mitigations: upgrade at login (§9.5); an operator command (S16) that forces reset for records still on an old `kdf` or mode after a configurable period; finish wrap/lazy migrations quickly (§9.6). Deployments that mix modes reveal which accounts are in the minority mode.
+Mitigations: upgrade at login (§9.5); an operator command (S33a, D-061; not built yet) that lists and forces reset for records still on an old `kdf` or mode after a configurable period, wrapped records past their upgrade period included; finish wrap/lazy migrations quickly (§9.6). Deployments that mix modes reveal which accounts are in the minority mode.
 
-**Pending and locked accounts (OQ-16):** `login/start` answers exactly as for an active account (real salt, kdf, mode, a stored challenge). `login/finish` always fails with the uniform 401 and counts the failure. If the proof for a `locked` account is *correct*, the server additionally emails an unlock (reset) link to the account's address (capped like other mail, §10.4); nothing on the wire differs.
+**Pending and locked accounts (OQ-16):** `login/start` answers exactly as for an active account (real salt, kdf, mode, a stored challenge). `login/finish` always fails with the uniform 401 and counts the failure. If the proof for a `locked` account is *correct*, the server additionally emails an unlock (reset) link to the account's address (capped like other mail, §10.4); nothing on the wire differs. *Not built yet: deferred to S33a (D-061); until then the owner unlocks with a password reset (§10.4).*
 
 ### 10.3 Registration and reset requests
 - Identical responses for free and taken usernames (§9.1), and for known and unknown reset emails (§9.4).
@@ -414,7 +416,7 @@ Mitigations: upgrade at login (§9.5); an operator command (S16) that forces res
 - **Every proof verification counts** toward the per-account counter: `login/finish`, `password/change`, `upgrade`, and `legacy/login` failures (D-026). A stolen session therefore gets no free guesses through the change flow.
 - **Enforcement is at the verifying endpoint, atomically:** increment the counter *before* verifying (one atomic update that also returns the current backoff state); if backoff is active, fail without verifying; on success reset the counter. Parallel requests with pre-fetched challenges cannot bypass backoff.
 - `login/start` and `password/change/start` keep issuing challenges during backoff (refusing them would be a second, observable signal); the limit is enforced at finish.
-- Mail limits: per recipient address, at most 3 reset emails and 3 "someone tried to register with your address" notices per hour; extra requests still answer `202` and send nothing.
+- Mail limits: per recipient address, at most 3 reset emails and 3 **registration mails of any kind** (verification links, "someone tried to register with your address", "username taken") per hour; extra requests still answer `202` and send nothing. The registration cap is one per-address window entry updated on every `register` path (equal work, §10.3); the pending record is still stored or replaced, only the mail is dropped (D-059).
 - When a limit trips the response is `429 {"error":"rate_limited"}` with `Retry-After`, identical for known and unknown usernames. A failed proof while not limited is the uniform 401.
 - A successful login resets the account counter.
 - Limits apply to unknown usernames too (keyed by normalized username), so they do not reveal existence.
@@ -551,8 +553,10 @@ unsaid/
 ### 15.1 Client API (TypeScript)
 ```ts
 const unsaid = createUnsaidClient({ baseUrl: "/unsaid", realm: "example.com" });
+// legacyLogin: true only during a lazy bcrypt migration (§9.6, D-057); default false
 await unsaid.register({ username, email, password, policyProof: true });
 await unsaid.login({ username, password });            // handles upgrade automatically
+await unsaid.finishUpgrade();  // after a second factor, for a legacy login that answered second_factor_required (D-058)
 await unsaid.changePassword({ oldPassword, newPassword });
 await unsaid.requestReset({ email });
 const { token, username } = parseResetLink(location.hash);  // on the reset page (D-052)
@@ -570,7 +574,7 @@ app.use("/unsaid", unsaidRouter({
   sessions: { absoluteSecs: 86_400, idleSecs: 7_200 },   // §10.5 defaults
   requireOriginBinding: false,
   kdf: { default: { alg: "argon2id", m_kib: 19456, t: 2, p: 1 } },   // §6, §9.5: records below it are upgraded at login (D-053); also `ceiling`
-  legacy: { dummyCost: 12 },                 // §9.6: bcrypt cost of the legacy/login dummy hash, 4…16 (D-054)
+  legacy: { enabled: true, dummyCost: 12 },  // §9.6: only during a lazy migration (default off, D-060); dummy hash cost 4…16 (D-054)
   allowedOrigins: ["https://example.com"],   // §10.5 CSRF Origin check
   onPrimaryAuthSuccess: async (user) => "done",
   mail: {                                    // required (§9.1, D-050)

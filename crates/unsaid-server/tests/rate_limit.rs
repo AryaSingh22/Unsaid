@@ -445,3 +445,44 @@ fn ip_rate_is_configurable() {
     s.clock().advance(4);
     assert_eq!(start_from(&s, a, "alice"), Outcome::Ok);
 }
+
+/// R3 I4, D-059: at most `REGISTRATION_MAILS_PER_WINDOW` registration mails per address per
+/// hour, of every kind; the answer never changes; a new window mails again.
+#[test]
+fn registration_mail_is_capped_per_address_for_every_kind() {
+    use unsaid_server::{REGISTRATION_MAIL_WINDOW_SECS, REGISTRATION_MAILS_PER_WINDOW};
+    let server = account_server();
+    register_active(&server, &ALICE);
+    // `register_active` used one of Alice's slots (its verification mail).
+    let mut taken = ALICE.register_request();
+    taken.username = "someone-else".into();
+    for sent in 1..6 {
+        // Alice's address: the "account exists" notice, until the cap.
+        let r = server.register(IP, &taken).unwrap();
+        assert_eq!(r.response(), unsaid_server::StatusBody::CHECK_EMAIL);
+        assert_eq!(r.mail.is_some(), sent < REGISTRATION_MAILS_PER_WINDOW);
+    }
+    // Verification mails for a fresh address are capped the same way, while the pending record
+    // is still replaced (D-050 rule 3).
+    let mut fresh = ALICE.register_request();
+    fresh.email = "fresh@example.com".into();
+    for i in 0..5u32 {
+        fresh.username = format!("fresh-{i}");
+        let r = server.register(IP, &fresh).unwrap();
+        assert!(r.created.is_some());
+        assert_eq!(r.mail.is_some(), i < REGISTRATION_MAILS_PER_WINDOW);
+    }
+    // One second before the window ends, still capped; then mail flows again.
+    server.clock().advance(REGISTRATION_MAIL_WINDOW_SECS - 1);
+    assert!(server.register(IP, &taken).unwrap().mail.is_none());
+    server.clock().advance(1);
+    assert!(server.register(IP, &taken).unwrap().mail.is_some());
+    // The fresh address's window has ended and can be dropped; Alice's new one stays.
+    assert_eq!(
+        server
+            .limiter()
+            .purge_ended_mail_windows(server.clock().now().unwrap())
+            .unwrap(),
+        1
+    );
+}

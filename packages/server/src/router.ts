@@ -12,8 +12,10 @@
 // - `register`: per-IP bucket (429) → strict decode, normalization, KDF window (400) → a fresh
 //   verification token on every path → one `registerPending` (one read, one two-operation write
 //   on every path; unique username and email, pending replacement; D-046, D-050) → counter reset
-//   if created → queue exactly one mail, sent after the response (D-050) → 202 `check_email`.
-//   The outcome changes only which mail is queued: never the answer, its headers or the log.
+//   if created → one upsert of the address's registration-mail window on every path (3 per hour,
+//   all kinds; R3 I4, D-059) → if under the cap, queue exactly one mail, sent after the response
+//   (D-050) → 202 `check_email`. The outcome and the cap change only which mail (if any) is
+//   queued: never the answer, its headers or the log.
 // - `verify`: strict decode (400) → the token, strictly decoded and hashed in WASM (a bad token
 //   is 401) → one atomic `activate` (401 for an unknown, used, replaced or expired token) → 200
 //   `ok`, no session (SPEC §9.1).
@@ -51,18 +53,24 @@
 //   the *old* key with the new record as `ACTION` (401) → on a counted 401 at the threshold, lock
 //   → clear the counter → compare-and-swap on the `record_rev` just verified (409 if lost; a
 //   wrapped record's `bcrypt` is deleted in the same update) → 200 `ok`; sessions are kept
-//   (SPEC §9.5, D-053). Token form (SPEC §9.6 step 4): the token hashed in
+//   (SPEC §9.5, D-053). Token form (SPEC §9.6 step 4; only with `legacy.enabled`, otherwise
+//   the uniform 401, R3 I5, D-060): the token hashed in
 //   WASM → one atomic `upgradeLegacy` on the session user's record: the live token matches, the
 //   record becomes `schnorr-v1`, `legacy_hash` and the token are deleted, all in one update (401
 //   otherwise; not a proof verification, so not counted) → 200 `ok`; sessions are kept.
-// - `legacy/login` (SPEC §9.6 lazy path, D-024, D-054): per-IP bucket (429) → strict decode,
+// - `legacy/login` (SPEC §9.6 lazy path, D-024, D-054; mounted only with `legacy.enabled`,
+//   otherwise 404, R3 I5, D-060): per-IP bucket (429) → a process-wide slot for the bcrypt check
+//   (at most 2 in flight; over that the uniform 429 with `Retry-After: 1`, the same for every
+//   username; released right after the check) → strict decode,
 //   username normalization (400; the password goes into WASM and the body bytes are wiped) →
 //   count the attempt (429 during backoff, exactly as `login/finish`) → load the record → one
 //   bcrypt with equal work: the record's `legacy_hash`, or a dummy hash of `legacy.dummyCost` for
 //   unknown and non-legacy users (401; inactive records fail too) → on a counted 401 at the
-//   threshold, lock → clear the counter, ask `onPrimaryAuthSuccess` (`second_factor_required`:
-//   no token, no cookie) → store an upgrade token's hash on the record (5 min; 409 if the record
-//   is no longer legacy and active) → replace any session → 200 `ok` with
+//   threshold, lock → clear the counter, ask `onPrimaryAuthSuccess` → store an upgrade token's
+//   hash on the record (15 min; 409 if the record is no longer legacy and active) → if the hook
+//   asked for a second factor: 200 `second_factor_required` with the same `upgrade` object and
+//   no cookie (R3 I3, D-058: the token form of `/upgrade` needs the token user's session, which
+//   exists only once the second factor is done) → otherwise replace any session → 200 `ok` with
 //   `upgrade: {kdf, upgrade_token, expires_at, mode}`.
 // - `password/reset/request`: per-IP bucket (429) → strict decode, email normalization (400) → a
 //   fresh reset token on every path → one `issueReset` (one record read and one upsert of the
@@ -75,6 +83,17 @@
 //   of the address dies too) → the token's record by user id (401 if gone) → compare-and-swap on
 //   its `record_rev`, setting `active` (409 if lost; the token stays consumed) → clear the
 //   counter → revoke every session of the user → 200 `ok`, no session (SPEC §9.4, OQ-22).
+//
+// Sessions and record swaps (R3 I1, D-056). Every new session is bound to the `record_rev` its
+// request verified (`login/finish`, `legacy/login`) or wrote (`password/change`: the swapped
+// revision): after `sessions.create` the router re-reads the record by `user_id`, and if the
+// revision moved (a change, reset, upgrade or lock landed meanwhile) it revokes the new session
+// and answers the uniform 401, so the cookie never leaves the server. Every swap bumps
+// `record_rev` before its `revokeAllForUser`, so a session either exists when that revocation
+// runs or sees the new revision: no session verified against an old password survives the swap.
+// After a successful swap, `revokeAllForUser` is retried (3 attempts) before answering; if it
+// still fails, the answer is a 500 with reason `session revocation failed after swap`. The Rust
+// `Server` has no sessions, so this rule belongs to the transports, i.e. here.
 
 import { randomBytes } from "node:crypto";
 
@@ -199,11 +218,15 @@ export interface UnsaidRouterOptions {
    */
   rateLimit?: { ip?: IpRate };
   /**
-   * The lazy bcrypt migration (SPEC §9.6, D-054). `dummyCost` is the bcrypt cost of the dummy
-   * hash that `legacy/login` checks unknown and non-legacy usernames against; set it to the cost
-   * of your imported hashes so both take the same time. Integer 4…16, default 12.
+   * The lazy bcrypt migration (SPEC §9.6, D-054, D-060). Off by default: `POST /legacy/login` is
+   * mounted, and the token form of `POST /upgrade` accepted, only with `enabled: true` (without
+   * it the route is a plain 404, which says nothing about any account). Turn it on only while
+   * imported `legacy-bcrypt` accounts remain (clients need `legacyLogin: true` too, D-057).
+   * `dummyCost` is the bcrypt cost of the dummy hash that `legacy/login` checks unknown and
+   * non-legacy usernames against; set it to the cost of your imported hashes so both take the
+   * same time. Integer 4…16, default 12; only together with `enabled: true`.
    */
-  legacy?: { dummyCost?: number };
+  legacy?: { enabled?: boolean; dummyCost?: number };
   /**
    * Instant bcrypt wrapping (SPEC §9.6, D-055). `maxAgeDays`: how long a record wrapped by
    * `tools/migrate-bcrypt` may wait for its upgrade to `schnorr-v1` (which happens at its first
@@ -250,7 +273,7 @@ const CHALLENGE_TTL_SECS = 60;
 const PENDING_TTL_SECS = pendingTtlSecs();
 /** Reset token lifetime (SPEC §9.4: 15 min), from `unsaid-server`. */
 const RESET_TTL_SECS = resetTtlSecs();
-/** Upgrade token lifetime (SPEC §9.6 step 3: 5 min), from `unsaid-server`. */
+/** Upgrade token lifetime (SPEC §9.6 step 3: 15 min, D-058), from `unsaid-server`. */
 const UPGRADE_TOKEN_TTL_SECS = upgradeTokenTtlSecs();
 /** Request bodies (SPEC §8.5). `policy_proof`'s 256 KiB arrives with the circuit (Phase 7). */
 const BODY_LIMIT_BYTES = 64 * 1024;
@@ -260,6 +283,16 @@ const DEFAULT_IDLE_SECS = 2 * 60 * 60;
 /** Bounds that keep the bucket arithmetic exact in a double (capacity · period < 2^53). */
 const MAX_RATE_FIELD = 1_000_000;
 const MAX_SESSION_SECS = 366 * 24 * 60 * 60;
+/** Attempts at `revokeAllForUser` after a successful swap before answering 500 (R3 I1). */
+const REVOKE_ATTEMPTS = 3;
+/**
+ * Most `legacy/login` bcrypt checks in flight per process (R3 I5, D-060). Each is one synchronous
+ * bcrypt in WASM on the event loop (cost 12 ≈ 250 ms), so this bounds how much bcrypt work can be
+ * queued ahead of every other request.
+ */
+const LEGACY_MAX_IN_FLIGHT = 2;
+/** `Retry-After` of a `legacy/login` refused for lack of a slot. */
+const LEGACY_RETRY_AFTER_SECS = 1;
 
 /** What `requireSession()` needs from a router. */
 interface SessionHandle {
@@ -312,6 +345,12 @@ const TRAP_EXIT_GRACE_MS = 1_000;
  * flags) is undefined, and a verifier must stop rather than keep answering on it.
  */
 let wasmTrapped = false;
+
+/**
+ * `legacy/login` bcrypt checks in flight, process-wide (R3 I5, D-060): every router in the
+ * process shares the one event loop and WASM instance that run them.
+ */
+let legacyInFlight = 0;
 
 /**
  * A trap inside the WASM module: a Rust panic (`unreachable` under `panic = "abort"`), an
@@ -474,7 +513,7 @@ const OPTION_KEYS = {
   ],
   mail: ["verifyUrl", "resetUrl", "send"],
   kdf: ["default", "ceiling"],
-  legacy: ["dummyCost"],
+  legacy: ["enabled", "dummyCost"],
   wrap: ["maxAgeDays"],
   rateLimit: ["ip"],
   "rateLimit.ip": ["capacity", "periodSecs"],
@@ -508,9 +547,18 @@ function checkOptionShape(options: unknown): void {
   if (o["sessions"] !== undefined) onlyKnownKeys(o["sessions"], OPTION_KEYS.sessions, "sessions");
   if (o["legacy"] !== undefined) {
     onlyKnownKeys(o["legacy"], OPTION_KEYS.legacy, "legacy");
-    const cost = (o["legacy"] as Record<string, unknown>)["dummyCost"];
+    const legacy = o["legacy"] as Record<string, unknown>;
+    const cost = legacy["dummyCost"];
     if (cost !== undefined && typeof cost !== "number") {
       throw new TypeError("unsaidRouter: legacy.dummyCost must be a number");
+    }
+    const enabled = legacy["enabled"];
+    if (enabled !== undefined && typeof enabled !== "boolean") {
+      throw new TypeError("unsaidRouter: legacy.enabled must be a boolean");
+    }
+    // A cost for a route that is not mounted is a misconfiguration, not a no-op (R2 I3).
+    if (cost !== undefined && enabled !== true) {
+      throw new TypeError("unsaidRouter: legacy.dummyCost needs legacy.enabled: true");
     }
   }
   if (o["wrap"] !== undefined) {
@@ -616,6 +664,7 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
   } finally {
     secret.fill(0);
   }
+  const legacyEnabled = options.legacy?.enabled === true;
   const dummyCost = options.legacy?.dummyCost;
   if (dummyCost !== undefined) {
     if (!Number.isInteger(dummyCost) || dummyCost < 0 || dummyCost > 0xffff_ffff) {
@@ -687,8 +736,13 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
     return record;
   };
 
-  /** A fresh session for `userId`: stores its hash and returns the `Set-Cookie` value. */
-  const newSession = async (userId: string): Promise<string> => {
+  /**
+   * A fresh session for `userId`, bound to the record revision `rev` the request verified or
+   * wrote (R3 I1, D-056): stores the session, then re-reads the record; if `record_rev` is no
+   * longer `rev` (a change, reset, upgrade or lock landed meanwhile), revokes the session and
+   * throws the uniform 401. Returns the `Set-Cookie` value.
+   */
+  const newSessionAt = async (userId: string, rev: number): Promise<string> => {
     const token = newSessionToken();
     const t = now();
     await sessions.create({
@@ -698,7 +752,27 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
       absoluteExpiresAt: t + absoluteSecs * 1000,
       idleExpiresAt: t + idleSecs * 1000,
     });
+    const current = await users.findByUserId(userId);
+    if (current === null || current.record_rev !== rev) {
+      await sessions.revoke(token.hash);
+      throw new Fault(401, "invalid_credentials", "record changed during authentication");
+    }
     return sessionCookie(token.value, absoluteSecs);
+  };
+
+  /**
+   * Every session of `userId` ends after a successful swap (SPEC §9.3 M8, §9.4). Retried, because
+   * the swap is already done: answering without it would leave old sessions alive (R3 I1).
+   */
+  const revokeAllAfterSwap = async (userId: string): Promise<void> => {
+    for (let i = 1; ; i++) {
+      try {
+        await sessions.revokeAllForUser(userId);
+        return;
+      } catch {
+        if (i >= REVOKE_ATTEMPTS) throw new Fault(500, "internal_error", "session revocation failed after swap");
+      }
+    }
   };
 
   const app = express() as UnsaidRouter;
@@ -782,8 +856,10 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
     decodeUserRecord(JSON.stringify(record));
     const outcome = await users.registerPending(record, { tokenHash: token.hash, expiresAt });
     await limits.recordRegistration(reg.username, outcome === "created");
+    // The per-recipient cap (SPEC §10.4, D-059): the same upsert on every path.
+    const mayMail = await limits.takeRegistrationMail(reg.email, t);
     // The outcome picks the mail and nothing else: same answer, headers and log line.
-    mails.push(registrationMail(outcome, reg, `${verifyUrl}#t=${token.value}`, expiresAt));
+    if (mayMail) mails.push(registrationMail(outcome, reg, `${verifyUrl}#t=${token.value}`, expiresAt));
     emit(c, "check_email");
     res.status(202).json({ status: "check_email" });
   });
@@ -838,12 +914,17 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
       }
       let userId: string;
       let verifiedJson: string;
+      let verifiedRev: number;
       try {
         // One stringify and one record parse on both paths (R2 I1).
         const record = await users.findByUsername(username);
         const json = JSON.stringify(record);
         userId = ctx.verifyLoginProof(finish, challenge, record === null ? undefined : json, nowSecs());
+        // `verifyLoginProof` never accepts a missing record.
+        if (record === null) throw new Fault(500, "internal_error", "verified without a record");
         verifiedJson = json;
+        // The session below is bound to this revision (R3 I1).
+        verifiedRev = record.record_rev;
       } catch (e) {
         // A counted rejection at the threshold locks the record, known name or not (D-041).
         if (attempt.lockIfRejected && classify(e).status === 401) {
@@ -876,7 +957,7 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
       // A fresh token on every login; a session the browser already had is revoked.
       const previous = sessionTokenHash(readSessionCookie(req.headers.cookie) ?? "");
       if (previous !== null) await sessions.revoke(previous);
-      const cookie = await newSession(userId);
+      const cookie = await newSessionAt(userId, verifiedRev);
       emit(c, "ok", { userId });
       res.setHeader("Set-Cookie", cookie);
       res.status(200).json(upgrade === undefined ? { status: "ok" } : { status: "ok", upgrade });
@@ -956,9 +1037,10 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
       if (!(await users.swapCredentials(userId, expectedRev, next, rfc3339(nowSecs())))) {
         throw new Fault(409, "conflict", "record changed since verification");
       }
-      // Every session of the user ends, this one included; this browser gets a new token (M8).
-      await sessions.revokeAllForUser(userId);
-      const cookie = await newSession(userId);
+      // Every session of the user ends, this one included; this browser gets a new token (M8),
+      // bound to the revision just written, so a reset landing now still ends it (R3 I1).
+      await revokeAllAfterSwap(userId);
+      const cookie = await newSessionAt(userId, expectedRev + 1);
       emit(c, "ok");
       res.setHeader("Set-Cookie", cookie);
       res.status(200).json({ status: "ok" });
@@ -979,6 +1061,8 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
       // OQ-10: the session the offering login created (its user's challenge or token, below).
       const userId = await sessionUser(req, c);
       if (up.form === "token") {
+        // Without the lazy migration no token was ever issued (R3 I5, D-060).
+        if (!legacyEnabled) throw new Fault(401, "invalid_credentials", "legacy migration not enabled");
         // SPEC §9.6 step 4: bound to this user; consumed in the same update that swaps the
         // record to schnorr-v1 and deletes the bcrypt hash.
         const next = JSON.parse(up.newRecord) as NewCredentials;
@@ -1033,9 +1117,38 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
   });
 
   // POST /legacy/login (SPEC §9.6 lazy path, D-024, D-054): an imported account's password,
-  // once; on success a session and a token-authorized upgrade offer.
-  post("/legacy/login", "legacy_login", async (body, c, req, res) => {
+  // once; on success a session and a token-authorized upgrade offer. Mounted only with
+  // `legacy.enabled` (R3 I5, D-060).
+  if (legacyEnabled) post("/legacy/login", "legacy_login", async (body, c, req, res) => {
     await takeIpToken("legacy_login", c);
+    // A process-wide slot for the synchronous bcrypt below, before anything depends on the
+    // username: over the cap, the same 429 for everyone (D-060).
+    if (legacyInFlight >= LEGACY_MAX_IN_FLIGHT) {
+      throw new Fault(429, "rate_limited", "legacy checks at capacity", LEGACY_RETRY_AFTER_SECS);
+    }
+    legacyInFlight++;
+    let slot = true;
+    const releaseSlot = (): void => {
+      if (slot) {
+        slot = false;
+        legacyInFlight--;
+      }
+    };
+    try {
+      await legacyLogin(body, c, req, res, releaseSlot);
+    } finally {
+      releaseSlot();
+    }
+  });
+
+  /** `legacy/login` after the per-IP bucket and the slot; calls `releaseSlot` after bcrypt. */
+  async function legacyLogin(
+    body: Uint8Array,
+    c: Ctx,
+    req: Request,
+    res: Response,
+    releaseSlot: () => void,
+  ): Promise<void> {
     let login: LegacyLogin;
     try {
       // The password goes into WASM (wiped there); never a JS string here.
@@ -1054,10 +1167,19 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
         throw new Fault(429, "rate_limited", "account backoff", attempt.retryAfterSecs);
       }
       let userId: string;
+      let verifiedRev: number;
       try {
         // One stringify and one record parse on both paths; one bcrypt (dummy or real).
         const record = await users.findByUsername(username);
-        userId = ctx.verifyLegacyLogin(login, record === null ? undefined : JSON.stringify(record));
+        try {
+          userId = ctx.verifyLegacyLogin(login, record === null ? undefined : JSON.stringify(record));
+        } finally {
+          releaseSlot();
+        }
+        // `verifyLegacyLogin` never accepts a missing record.
+        if (record === null) throw new Fault(500, "internal_error", "verified without a record");
+        // The session below is bound to this revision (R3 I1).
+        verifiedRev = record.record_rev;
       } catch (e) {
         if (attempt.lockIfRejected && classify(e).status === 401) {
           await users.lock(username, rfc3339(nowSecs()));
@@ -1067,39 +1189,41 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
       await limits.recordSuccess(username);
 
       const decision = await onPrimaryAuthSuccess({ userId, username });
-      if (decision === "require_second_factor") {
-        emit(c, "second_factor_required", { userId });
-        res.status(200).json({ status: "second_factor_required" });
-        return;
+      if (decision !== "done" && decision !== "require_second_factor") {
+        throw new Fault(500, "internal_error", "bad onPrimaryAuthSuccess result");
       }
-      if (decision !== "done") throw new Fault(500, "internal_error", "bad onPrimaryAuthSuccess result");
 
-      // The upgrade token (SPEC §9.6 step 3): its hash on the record, bound to this user.
+      // The upgrade token (SPEC §9.6 step 3): its hash on the record, bound to this user. Issued
+      // with a second factor too (R3 I3, D-058), or such accounts would never migrate; it is
+      // usable only under the token user's session, which the second factor has to create.
       const t = nowSecs();
       const token = newVerificationToken();
       const expiresAt = rfc3339(t + UPGRADE_TOKEN_TTL_SECS);
       if (!(await users.setUpgradeToken(userId, { tokenHash: token.hash, expiresAt }, rfc3339(t)))) {
         throw new Fault(409, "conflict", "record changed since the password check");
       }
+      const upgrade = {
+        kdf: JSON.parse(ctx.defaultKdf) as unknown,
+        upgrade_token: token.value,
+        expires_at: expiresAt,
+        mode: "schnorr-v1",
+      };
+      if (decision === "require_second_factor") {
+        emit(c, "second_factor_required", { userId });
+        res.status(200).json({ status: "second_factor_required", upgrade });
+        return;
+      }
 
       const previous = sessionTokenHash(readSessionCookie(req.headers.cookie) ?? "");
       if (previous !== null) await sessions.revoke(previous);
-      const cookie = await newSession(userId);
+      const cookie = await newSessionAt(userId, verifiedRev);
       emit(c, "ok", { userId });
       res.setHeader("Set-Cookie", cookie);
-      res.status(200).json({
-        status: "ok",
-        upgrade: {
-          kdf: JSON.parse(ctx.defaultKdf) as unknown,
-          upgrade_token: token.value,
-          expires_at: expiresAt,
-          mode: "schnorr-v1",
-        },
-      });
+      res.status(200).json({ status: "ok", upgrade });
     } finally {
       login.free();
     }
-  });
+  }
 
   // POST /password/reset/request (SPEC §8.4, §9.4, §10.3, §10.4): always 202 check_email; the
   // same work on every path; a mail only when a token was issued (D-052).
@@ -1142,7 +1266,7 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
       }
       // Reset is the email flow that unlocks the account (SPEC §10.4).
       await limits.recordSuccess(record.username);
-      await sessions.revokeAllForUser(userId);
+      await revokeAllAfterSwap(userId);
       // No `user_id`: this is not an authentication (SPEC §10.6), as for `verify`.
       emit(c, "ok");
       // This browser's session (if any) was just revoked: clear its cookie too (R2 M5).

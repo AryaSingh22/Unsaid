@@ -605,7 +605,7 @@ Content-Type: application/json
   }
 }
 ```
-`upgrade_token`: 32 random bytes, stored as SHA-256, bound to `user_id`, single use, TTL 5 min. The client derives the
+`upgrade_token`: 32 random bytes, stored as SHA-256, bound to `user_id`, single use, TTL 15 min (D-058). The client derives the
 new key from the *normalized* password and posts E9's token variant.
 
 | Condition | Response |

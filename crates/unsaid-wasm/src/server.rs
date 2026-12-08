@@ -302,7 +302,7 @@ pub fn decode_legacy_login_request(body: Vec<u8>) -> Result<LegacyLogin, WasmErr
     Ok(LegacyLogin { req, username })
 }
 
-/// How long an upgrade token lives, in seconds (5 min, SPEC §9.6 step 3). The transport stores
+/// How long an upgrade token lives, in seconds (15 min, SPEC §9.6 step 3). The transport stores
 /// `now + upgradeTokenTtlSecs()` as the token's deadline.
 #[wasm_bindgen(js_name = upgradeTokenTtlSecs)]
 pub fn upgrade_token_ttl_secs() -> f64 {
@@ -429,6 +429,18 @@ pub fn decode_reset_request(body: &[u8]) -> Result<String, WasmError> {
 #[wasm_bindgen(js_name = resetTtlSecs)]
 pub fn reset_ttl_secs() -> f64 {
     unsaid_server::RESET_TTL_SECS as f64
+}
+
+/// The most registration mails (any kind) one address gets per window (3, SPEC §10.4, D-059).
+#[wasm_bindgen(js_name = registrationMailsPerWindow)]
+pub fn registration_mails_per_window() -> u32 {
+    unsaid_server::REGISTRATION_MAILS_PER_WINDOW
+}
+
+/// The registration mail window, in seconds (one hour, SPEC §10.4, D-059).
+#[wasm_bindgen(js_name = registrationMailWindowSecs)]
+pub fn registration_mail_window_secs() -> f64 {
+    unsaid_server::REGISTRATION_MAIL_WINDOW_SECS as f64
 }
 
 /// The most reset mails one address gets per window (3, SPEC §10.4).

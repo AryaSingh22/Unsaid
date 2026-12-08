@@ -39,8 +39,9 @@ pub const LEGACY_BCRYPT_MAX_COST: u32 = BCRYPT_MAX_COST;
 /// imported hashes (SPEC §9.6 step 2: "a dummy hash (same cost)").
 pub const DEFAULT_LEGACY_DUMMY_COST: u32 = 12;
 
-/// How long an upgrade token lives (SPEC §9.6 step 3: 5 min).
-pub const UPGRADE_TOKEN_TTL_SECS: u64 = 5 * 60;
+/// How long an upgrade token lives (SPEC §9.6 step 3: 15 min, long enough to cover a second
+/// factor before the token form of `/upgrade` is used; R3 I3, D-058).
+pub const UPGRADE_TOKEN_TTL_SECS: u64 = 15 * 60;
 
 string_enum! {
     /// The modular-crypt prefix of a bcrypt hash (`$2a$`, `$2b$`, `$2y$`). All three compute

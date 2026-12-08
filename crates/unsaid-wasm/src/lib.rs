@@ -802,7 +802,8 @@ mod tests {
             .replace(token, "short");
         let e = ctx.decode_upgrade_request(low.as_bytes()).err().unwrap();
         assert_eq!(auth_status(&e), (Some(400), "invalid_request"));
-        assert_eq!(upgrade_token_ttl_secs(), 300.0);
+        // 15 min, long enough for a second factor (R3 I3, D-058).
+        assert_eq!(upgrade_token_ttl_secs(), 900.0);
     }
 
     #[test]

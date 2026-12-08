@@ -13,8 +13,8 @@ use unsaid_core::{
 use unsaid_server::{
     Admission, Attempt, BackendError, InMemoryChallengeStore, InMemoryUserStore, IpEndpoint, IpKey,
     LoginFinishRequest, LoginStartRequest, LoginStartResponse, ManualClock, NewRecordPayload,
-    PasswordChangeRequest, RateLimiter, RegisterRequest, RegistrationMail, Server, ServerConfig,
-    ServerSecret, VerifyRequest,
+    NormalizedEmail, PasswordChangeRequest, RateLimiter, RegisterRequest, RegistrationMail, Server,
+    ServerConfig, ServerSecret, VerifyRequest,
 };
 
 pub const REALM: &[u8] = b"example.com";
@@ -41,6 +41,14 @@ impl RateLimiter for NoRateLimit {
 
     fn record_registration(&self, _: &NormalizedUsername, _: bool) -> Result<(), BackendError> {
         Ok(())
+    }
+
+    fn take_registration_mail(
+        &self,
+        _: &NormalizedEmail,
+        _: Timestamp,
+    ) -> Result<bool, BackendError> {
+        Ok(true)
     }
 
     fn take_ip_token(
@@ -233,9 +241,9 @@ pub fn register_active<L: RateLimiter>(server: &TestServer<L>, client: &Client) 
 }
 
 /// The `POST /verify` body for a verification mail's token.
-pub fn verify_request(mail: &RegistrationMail) -> VerifyRequest {
+pub fn verify_request(mail: &Option<RegistrationMail>) -> VerifyRequest {
     match mail {
-        RegistrationMail::Verify { token, .. } => VerifyRequest {
+        Some(RegistrationMail::Verify { token, .. }) => VerifyRequest {
             token: token.to_base64().to_string(),
         },
         other => panic!("expected a verification mail, got {other:?}"),

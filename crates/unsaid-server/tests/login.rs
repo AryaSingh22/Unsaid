@@ -11,8 +11,8 @@ use unsaid_core::{
 };
 use unsaid_server::{
     Admission, Attempt, AuthFault, BackendError, Challenge, ChallengePurpose, ChallengeStore,
-    IpEndpoint, IpKey, LoginFinishRequest, LoginStartRequest, RateLimiter, RecordMode,
-    RegisterRequest, RequestFault, ServerError, Status, UserStore, decode_request,
+    IpEndpoint, IpKey, LoginFinishRequest, LoginStartRequest, NormalizedEmail, RateLimiter,
+    RecordMode, RegisterRequest, RequestFault, ServerError, Status, UserStore, decode_request,
 };
 
 fn auth_fault(e: ServerError) -> AuthFault {
@@ -574,6 +574,14 @@ impl RateLimiter for Recording {
 
     fn record_registration(&self, _: &NormalizedUsername, _: bool) -> Result<(), BackendError> {
         Ok(())
+    }
+
+    fn take_registration_mail(
+        &self,
+        _: &NormalizedEmail,
+        _: Timestamp,
+    ) -> Result<bool, BackendError> {
+        Ok(true)
     }
 
     fn take_ip_token(

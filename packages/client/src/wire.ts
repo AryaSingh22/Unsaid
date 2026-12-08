@@ -160,12 +160,17 @@ export function decodeUpgradeOffer(v: unknown): UpgradeOffer {
 }
 
 /**
- * Decodes `200 {"status":"ok", upgrade}` or `200 {"status":"second_factor_required"}` of
- * `legacy/login` (SPEC §9.6 step 3). The `upgrade` value is returned as is, for
- * {@link decodeLegacyUpgradeOffer}: a bad or missing offer must not fail a login that succeeded.
+ * Decodes `200 {"status":"ok", upgrade}` or `200 {"status":"second_factor_required", upgrade}`
+ * of `legacy/login` (SPEC §9.6 step 3; the token comes with a second factor too, D-058). The
+ * `upgrade` value is returned as is, for {@link decodeLegacyUpgradeOffer}: a bad or missing
+ * offer must not fail a login that succeeded.
  */
 export function decodeLegacyLogin(body: unknown): LoginFinish {
-  return decodeLoginFinish(body);
+  if (!isObject(body)) throw invalid();
+  const status = body["status"];
+  if (status !== "ok" && status !== "second_factor_required") throw invalid();
+  exactKeys(body, ["status"], ["upgrade"]);
+  return { result: { status }, upgrade: body["upgrade"] };
 }
 
 /** A token-authorized `upgrade` offer (SPEC §9.6 step 3). */

@@ -31,6 +31,8 @@ import {
   accountCounterTtlSecs,
   backoffSecs,
   lockAfterFailures,
+  registrationMailWindowSecs,
+  registrationMailsPerWindow,
   resetMailWindowSecs,
   resetMailsPerWindow,
 } from "unsaid-wasm";
@@ -158,6 +160,18 @@ interface AttemptRow {
   expires_at: Date;
 }
 
+/** An address's registration-mail window (D-059), keyed by the normalized email. */
+interface MailCapRow {
+  _id: string;
+  /** Unix seconds. */
+  window_start: number;
+  sent: number;
+  /** Whether the last request may mail (read back by `takeRegistrationMail`). */
+  allowed: boolean;
+  /** The window's end: the TTL index field. */
+  expires_at: Date;
+}
+
 interface BucketRow {
   _id: string;
   level: number;
@@ -195,6 +209,9 @@ const COUNTER_TTL_SECS = accountCounterTtlSecs();
 /** Reset mails per address per window, and the window (SPEC §10.4, D-052). */
 const RESET_CAP = resetMailsPerWindow();
 const RESET_WINDOW_MS = resetMailWindowSecs() * 1000;
+/** Registration mails per address per window, and the window in seconds (SPEC §10.4, D-059). */
+const REGISTRATION_MAIL_CAP = registrationMailsPerWindow();
+const REGISTRATION_MAIL_WINDOW_SECS = registrationMailWindowSecs();
 
 /**
  * MongoDB stores for {@link UnsaidStores}. Collections: `users`, `resets`, `challenges`,
@@ -212,6 +229,7 @@ export function mongoStores(db: Db, options: MongoStoresOptions = {}): MongoStor
   const sessions = db.collection<SessionRow>(`${prefix}sessions`, COLLECTION_OPTIONS);
   const attempts = db.collection<AttemptRow>(`${prefix}attempts`, COLLECTION_OPTIONS);
   const buckets = db.collection<BucketRow>(`${prefix}ip_buckets`, COLLECTION_OPTIONS);
+  const mailCaps = db.collection<MailCapRow>(`${prefix}register_mails`, COLLECTION_OPTIONS);
 
   const ready = (async () => {
     await users.createIndex({ username: 1 }, { unique: true });
@@ -232,6 +250,7 @@ export function mongoStores(db: Db, options: MongoStoresOptions = {}): MongoStor
     await sessions.createIndex({ user_id: 1 });
     await buckets.createIndex({ expires_at: 1 }, { expireAfterSeconds: 0 });
     await attempts.createIndex({ expires_at: 1 }, { expireAfterSeconds: 0 });
+    await mailCaps.createIndex({ expires_at: 1 }, { expireAfterSeconds: 0 });
   })();
   // Callers that never await `ready` still see the failure on their first store call.
   ready.catch(() => undefined);
@@ -241,7 +260,7 @@ export function mongoStores(db: Db, options: MongoStoresOptions = {}): MongoStor
     users: new MongoUserStore(users, resets, ready),
     challenges: new MongoChallengeStore(challenges, ready),
     sessions: new MongoSessionStore(sessions, ready),
-    limits: new MongoRateLimitStore(attempts, buckets, ready),
+    limits: new MongoRateLimitStore(attempts, buckets, mailCaps, ready),
   };
 }
 
@@ -278,8 +297,16 @@ class MongoUserStore implements UserStore {
           updated_at: now,
         },
         $inc: { record_rev: 1 },
-        // An upgrade out of wrap mode (SPEC §9.6): the wrap parameters go with the old mode.
-        $unset: { bcrypt: "" },
+        // An upgrade out of wrap mode (SPEC §9.6): the wrap parameters go with the old mode. Any
+        // legacy or OPAQUE data and upgrade token go too, as in `resetCredentials` and the Rust
+        // model (R3 M2): a `schnorr-v1` record carries none of them.
+        $unset: {
+          bcrypt: "",
+          legacy_hash: "",
+          upgrade_token_hash: "",
+          upgrade_token_expires_at: "",
+          opaque_record: "",
+        },
       },
     );
     return r.matchedCount === 1;
@@ -615,6 +642,7 @@ class MongoRateLimitStore implements RateLimitStore {
   constructor(
     private readonly attempts: Collection<AttemptRow>,
     private readonly buckets: Collection<BucketRow>,
+    private readonly mailCaps: Collection<MailCapRow>,
     private readonly ready: Promise<void>,
   ) {}
 
@@ -669,6 +697,42 @@ class MongoRateLimitStore implements RateLimitStore {
     await this.ready;
     // The same keyed delete on both paths; it matches only when `created` (D-041 (5)).
     await this.attempts.deleteOne({ _id: username, $expr: { $literal: created } });
+  }
+
+  async takeRegistrationMail(email: string, now: number): Promise<boolean> {
+    await this.ready;
+    // One pipeline upsert on every path (SPEC §10.3, D-059): open a new window if the last one
+    // ended, then count this mail if the window is under the cap.
+    const pipeline = [
+      {
+        $set: {
+          fresh: { $lte: [{ $ifNull: ["$window_start", null] }, now - REGISTRATION_MAIL_WINDOW_SECS] },
+        },
+      },
+      {
+        $set: {
+          window_start: { $cond: ["$fresh", now, "$window_start"] },
+          sent: { $cond: ["$fresh", 0, { $ifNull: ["$sent", 0] }] },
+        },
+      },
+      { $set: { allowed: { $lt: ["$sent", REGISTRATION_MAIL_CAP] } } },
+      {
+        $set: {
+          sent: { $cond: ["$allowed", { $add: ["$sent", 1] }, "$sent"] },
+          expires_at: { $toDate: { $multiply: [{ $add: ["$window_start", REGISTRATION_MAIL_WINDOW_SECS] }, 1000] } },
+        },
+      },
+      { $unset: "fresh" },
+    ];
+    const row = await upsertRetry(() =>
+      this.mailCaps.findOneAndUpdate({ _id: email }, pipeline, {
+        upsert: true,
+        returnDocument: "after",
+        projection: { allowed: 1 },
+      }),
+    );
+    if (row === null) throw new Error("mail cap store returned no document");
+    return row.allowed;
   }
 
   async takeIpToken(endpoint: IpEndpoint, ipKey: string, now: number, rate: IpRate): Promise<Admission> {

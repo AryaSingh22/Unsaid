@@ -289,4 +289,35 @@ describe("password change (SPEC §9.3)", () => {
     const r = await h.post("/password/change/start", {}, { cookie }).set("Origin", "https://evil.example");
     expect(r.status).toBe(403);
   });
+
+  it("the swap deletes any legacy or OPAQUE data and upgrade token the record carries (R3 M2)", async () => {
+    const { h } = await aliceWithSession();
+    const users = h.db.collection("unsaid_users");
+    // Stray fields a schnorr-v1 record must not keep (Phase 4 adds `opaque_record`).
+    await users.updateOne(
+      { username: "alice" },
+      {
+        $set: {
+          legacy_hash: "$2b$04$EGdrhbKUv8Oc9vGiXX0HQOxSg445d458Muh7DAHskb6QbtCvdxcie",
+          upgrade_token_hash: "x".repeat(43),
+          upgrade_token_expires_at: new Date(h.clock.t + 60_000),
+          opaque_record: "opaque",
+        },
+      },
+    );
+    const before = await aliceRecord(h);
+    const at = new Date(h.clock.t).toISOString().replace(/\.\d{3}Z$/, "Z");
+    const ok = await h.stores.users.swapCredentials(
+      String(before["user_id"]),
+      Number(before["record_rev"]),
+      newRecord(NEW_PASSWORD, NEW_SALT),
+      at,
+    );
+    expect(ok).toBe(true);
+    const after = await aliceRecord(h);
+    for (const f of ["legacy_hash", "upgrade_token_hash", "upgrade_token_expires_at", "opaque_record", "bcrypt"]) {
+      expect(after, f).not.toHaveProperty(f);
+    }
+    expect(after["record_rev"]).toBe(Number(before["record_rev"]) + 1);
+  });
 });

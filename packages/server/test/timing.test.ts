@@ -1,6 +1,7 @@
 // Equal-work timing smoke test on the deployed path (SPEC §10.2, §10.3, R2 I1): the router over
 // MongoDB, mirroring `crates/unsaid-server/tests/timing.rs`. Real and unknown users (and free vs
-// taken email and free vs taken username for `register`, D-050, and an account's address vs an
+// taken email, free vs taken username and under vs over the mail cap for `register`, D-050,
+// D-059, and an account's address vs an
 // unknown one for `password/reset/request`, D-052) run interleaved; their medians must be within
 // 10%.
 //
@@ -94,6 +95,17 @@ describe("equal work on the deployed path (SPEC §10.2, §10.3)", () => {
     const r = await compare(
       (i) => timed("/register", reg(`g${String(i).padStart(4, "0")}`, `g${String(i).padStart(4, "0")}@example.com`), 202),
       () => timed("/register", reg("taken", "other@example.com"), 202),
+    );
+    expect(r.ratio, JSON.stringify(r)).toBeLessThan(1 + TOLERANCE);
+  });
+
+  it("register: under vs over the per-address mail cap (R3 I4, D-059)", async () => {
+    // Both paths create a pending record; the capped one always uses the same address, so after
+    // its first 3 runs (warmup) it replaces its own pending record and queues no mail. (The
+    // taken paths above are over the cap too after their first 3 runs.)
+    const r = await compare(
+      (i) => timed("/register", reg(`h${String(i).padStart(4, "0")}`, `h${String(i).padStart(4, "0")}@example.com`), 202),
+      (i) => timed("/register", reg(`c${String(i).padStart(4, "0")}`, "c0000@example.com"), 202),
     );
     expect(r.ratio, JSON.stringify(r)).toBeLessThan(1 + TOLERANCE);
   });

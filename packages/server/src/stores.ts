@@ -43,7 +43,7 @@ export interface NewCredentials {
 export interface UpgradeToken {
   /** base64url SHA-256 of the 32-byte token. The token itself is never stored. */
   tokenHash: string;
-  /** RFC 3339: legacy login time + 5 min (`upgradeTokenTtlSecs()`). Dead from this instant on. */
+  /** RFC 3339: legacy login time + 15 min (`upgradeTokenTtlSecs()`). Dead from this instant on. */
   expiresAt: string;
 }
 
@@ -64,7 +64,15 @@ export type ResetIssue =
   | { kind: "capped" }
   | { kind: "unknown" };
 
-/** User records, keyed by normalized username, with a unique normalized email (SPEC §7, §9.1). */
+/**
+ * User records, keyed by normalized username, with a unique normalized email (SPEC §7, §9.1).
+ *
+ * Every write that changes a record's credentials or status (`activate`, `lock`, the swaps)
+ * increments `record_rev` in the same atomic step, and is durable before it resolves: the router
+ * binds each new session to the revision it verified and re-reads it after creating the session
+ * (R3 I1, D-056), so a swap followed by `revokeAllForUser` ends every session verified before it.
+ * `setUpgradeToken` does not change credentials and leaves `record_rev` alone.
+ */
 export interface UserStore {
   /** The record of `username`, or `null`. The router decodes it strictly before use. */
   findByUsername(username: string): Promise<UserRecordDoc | null>;
@@ -103,8 +111,9 @@ export interface UserStore {
    * the record of `userId` is `active` and its `record_rev` is still `expectedRev` (read when the
    * proof was verified), set `salt`, `kdf`, `public_key` from `next`, `mode = "schnorr-v1"`,
    * `record_version = 1`, `record_rev` + 1, `updated_at = now` (RFC 3339), delete `bcrypt` (a
-   * wrapped record's parameters, SPEC §9.6) and resolve `true`; otherwise change nothing and
-   * resolve `false` (the router answers `409 conflict`).
+   * wrapped record's parameters, SPEC §9.6), any legacy (`legacy_hash`) or OPAQUE data and any
+   * upgrade token (R3 M2), and resolve `true`; otherwise change nothing and resolve `false` (the
+   * router answers `409 conflict`).
    */
   swapCredentials(userId: string, expectedRev: number, next: NewCredentials, now: string): Promise<boolean>;
   /**
@@ -233,6 +242,15 @@ export interface RateLimitStore {
   recordSuccess(username: string): Promise<void>;
   /** Called by every `register` with the same store work; clears only when `created`. */
   recordRegistration(username: string, created: boolean): Promise<void>;
+  /**
+   * The per-recipient registration mail cap (SPEC §10.4, R3 I4, D-059), with the rules of
+   * `unsaid-server`'s `RateLimiter::take_registration_mail`. Called once by every `register`, on
+   * every path, with the same store work (one upsert of `email`'s entry): opens a new window of
+   * one hour (`registrationMailWindowSecs()`) if none is open at `now` (unix seconds); then, if
+   * fewer than `registrationMailsPerWindow()` (3) mails were allowed in it, counts one and
+   * resolves `true` (queue the mail), otherwise `false` (queue nothing; the answer stays `202`).
+   */
+  takeRegistrationMail(email: string, now: number): Promise<boolean>;
   /** Takes one token from the (`endpoint`, `ipKey`) bucket, refilled up to `now` (seconds). */
   takeIpToken(endpoint: IpEndpoint, ipKey: string, now: number, rate: IpRate): Promise<Admission>;
 }

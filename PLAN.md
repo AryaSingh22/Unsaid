@@ -93,6 +93,7 @@ Next: <next card id>
 | S17 | bcrypt lazy migration | 3 | ✅ (D-054) |
 | S18 | bcrypt instant wrapping | 3 | ✅ (D-055) |
 | R3 | Lifecycle security review | 3 | ✅ (findings in docs/reviews/R3.md; base `17c9ed9`, tags `review-R1`/`review-R2` were missing) |
+| R3f | Lifecycle review fixes (I1–I6; trivial M2, M7, M8, M10; M9 fuzz lines; M3–M5 deferred to S33a) | 3 | ✅ (D-056…D-061; M1 and the rest of M9 open; tag `review-R1` on `7f13309`, `review-R2` on `17c9ed9` and `review-R3` after merge) |
 | S19 | unsaid-opaque crate | 4 | ⬜ |
 | S20 | OPAQUE through WASM + packages | 4 | ⬜ |
 | S21 | Mutual auth check + benchmarks | 4 | ⬜ |
@@ -111,6 +112,7 @@ Next: <next card id>
 | S31 | HIBP client fallback + policy UX | 7 | ⬜ |
 | R7 | Circuit review | 7 | ⬜ |
 | S32 | ProVerif model | 8 | ⬜ |
+| S33a | Operator tooling + unlock mail (R3 M3, M5) | 8 | ⬜ |
 | S33 | Security docs + PQ roadmap + README | 8 | ⬜ |
 | S34 | Passport strategy + React hook | 8 | ⬜ |
 | S35 | Release v0.1.0 | 8 | ⬜ |
@@ -452,6 +454,12 @@ Next: <next card id>
 - **Read:** docs/protocol.md, formal/ (new)
 - **Do:** model of Mode 1/2 login; queries: injective agreement, replay, `weaksecret` on the password with and without leaked `X`; README explaining results.
 - **Done when:** ProVerif runs; results match expectations (agreement holds; weaksecret fails once `X` leaks — documented as the Mode 1/2 limit).
+
+### S33a — Operator tooling + unlock mail (R3 M3, M5; D-061)
+- **Spec:** §10.2, §9.6, §10.4
+- **Read:** tools/, packages/server router login path + stores, D-052, D-054, D-055, D-059, D-061
+- **Do:** `tools/force-reset` (list, and with `--apply` force-reset, records by mode, `kdf` and age, including wrapped records past `wrap.maxAgeDays`; counts and ids only); the unlock mail on a *correct* proof for a `locked` account (SPEC §10.2), capped per recipient like the other mail (§10.4), with equal work on the login path.
+- **Done when:** tests: the tool lists and resets the right records (dry run writes nothing); a correct proof for a locked account queues exactly one unlock mail (capped), the wire answer and timing are unchanged.
 
 ### S33 — Security docs + PQ roadmap + README
 - **Spec:** §2.3, §18, §19

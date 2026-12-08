@@ -388,6 +388,21 @@ pub trait RateLimiter {
         created: bool,
     ) -> Result<(), BackendError>;
 
+    /// Called once by every `register`, on every path, with the same store work (SPEC §10.3,
+    /// §10.4, R3 I4, D-059): one update of `email`'s registration-mail entry. Opens a new window
+    /// of [`crate::REGISTRATION_MAIL_WINDOW_SECS`] if none is open at `now`; then, if fewer than
+    /// [`crate::REGISTRATION_MAILS_PER_WINDOW`] mails were allowed in it, counts one and
+    /// returns `true` (queue the mail), otherwise returns `false` (queue nothing; the answer
+    /// stays `202`).
+    ///
+    /// # Errors
+    /// [`BackendError::RateLimiter`].
+    fn take_registration_mail(
+        &self,
+        email: &NormalizedEmail,
+        now: Timestamp,
+    ) -> Result<bool, BackendError>;
+
     /// Takes one token from the bucket of (`endpoint`, `ip`), refilled up to `now`.
     ///
     /// # Errors

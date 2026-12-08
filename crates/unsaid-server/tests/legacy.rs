@@ -231,7 +231,7 @@ fn the_upgrade_token_is_bound_single_use_and_short_lived() {
         .unwrap_err();
     assert_eq!(auth_fault(e), AuthFault::UnknownUpgradeToken);
 
-    // Expired at exactly 5 minutes.
+    // Expired at exactly `UPGRADE_TOKEN_TTL_SECS` (15 minutes).
     s.clock().advance(UPGRADE_TOKEN_TTL_SECS);
     let e = s
         .upgrade_with_token(&CAROL.username, &token_req(&again, CAROL.new_payload()))

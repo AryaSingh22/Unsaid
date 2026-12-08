@@ -12,6 +12,9 @@
 //!
 //! **Per IP**: a token bucket per ([`IpEndpoint`], [`IpKey`]), default 30 per minute
 //! ([`IpRateConfig`]). IPv6 clients are keyed by their /64 (D-041).
+//!
+//! **Per recipient address**: at most [`crate::REGISTRATION_MAILS_PER_WINDOW`] registration
+//! mails per hour (D-059), one window entry per normalized email.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr};
@@ -20,7 +23,9 @@ use std::sync::Mutex;
 use unsaid_core::{NormalizedUsername, Timestamp};
 
 use crate::config::ConfigError;
+use crate::record::NormalizedEmail;
 use crate::store::{Admission, Attempt, BackendError, RateLimiter};
+use crate::verify::{REGISTRATION_MAIL_WINDOW_SECS, REGISTRATION_MAILS_PER_WINDOW};
 
 /// Consecutive failures after which backoff starts (SPEC §10.4).
 pub const BACKOFF_AFTER_FAILURES: u32 = 5;
@@ -186,6 +191,15 @@ pub struct InMemoryRateLimiter {
     ip: IpRateConfig,
     accounts: Mutex<HashMap<NormalizedUsername, AccountState>>,
     buckets: Mutex<HashMap<(IpEndpoint, IpKey), Bucket>>,
+    mails: Mutex<HashMap<NormalizedEmail, MailWindow>>,
+}
+
+/// An address's registration-mail window (D-059).
+#[derive(Debug, Clone, Copy)]
+struct MailWindow {
+    /// Unix seconds; the window is open while `now < start + REGISTRATION_MAIL_WINDOW_SECS`.
+    start: u64,
+    sent: u32,
 }
 
 impl InMemoryRateLimiter {
@@ -195,6 +209,7 @@ impl InMemoryRateLimiter {
             ip,
             accounts: Mutex::default(),
             buckets: Mutex::default(),
+            mails: Mutex::default(),
         }
     }
 
@@ -242,6 +257,19 @@ impl InMemoryRateLimiter {
             .map_err(|_| BackendError::RateLimiter)?;
         let before = map.len();
         map.retain(|_, s| !s.expired(now));
+        Ok(before - map.len())
+    }
+
+    /// Drops every registration-mail window that has ended by `now` (D-059). Returns how many
+    /// were dropped.
+    ///
+    /// # Errors
+    /// [`BackendError::RateLimiter`] if the lock is poisoned.
+    pub fn purge_ended_mail_windows(&self, now: Timestamp) -> Result<usize, BackendError> {
+        let now = now.unix_seconds();
+        let mut map = self.mails.lock().map_err(|_| BackendError::RateLimiter)?;
+        let before = map.len();
+        map.retain(|_, w| now < w.start.saturating_add(REGISTRATION_MAIL_WINDOW_SECS));
         Ok(before - map.len())
     }
 
@@ -317,6 +345,31 @@ impl RateLimiter for InMemoryRateLimiter {
             *state = AccountState::default();
         }
         Ok(())
+    }
+
+    fn take_registration_mail(
+        &self,
+        email: &NormalizedEmail,
+        now: Timestamp,
+    ) -> Result<bool, BackendError> {
+        let now = now.unix_seconds();
+        let mut map = self.mails.lock().map_err(|_| BackendError::RateLimiter)?;
+        // One upsert on every path (SPEC §10.3): open a new window if the last one ended.
+        let w = map.entry(email.clone()).or_insert(MailWindow {
+            start: now,
+            sent: 0,
+        });
+        if now >= w.start.saturating_add(REGISTRATION_MAIL_WINDOW_SECS) {
+            *w = MailWindow {
+                start: now,
+                sent: 0,
+            };
+        }
+        let allowed = w.sent < REGISTRATION_MAILS_PER_WINDOW;
+        if allowed {
+            w.sent += 1;
+        }
+        Ok(allowed)
     }
 
     fn take_ip_token(

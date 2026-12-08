@@ -7,7 +7,9 @@
 //! - [`Server::register`] (SPEC §8.4, §9.1, §10.3): validates the `new` record and stores it as
 //!   `pending_verification` with one atomic [`UserStore::register_pending`] (unique username and
 //!   email, pending replacement, D-050), so every path does the same store work, gets the same
-//!   `202` and yields exactly one [`RegistrationMail`] for the transport's queue.
+//!   `202` and yields one [`RegistrationMail`] for the transport's queue, unless the address had
+//!   [`REGISTRATION_MAILS_PER_WINDOW`] this hour ([`RateLimiter::take_registration_mail`], on
+//!   every path, D-059).
 //! - [`Server::verify`] (SPEC §9.1): a 32-byte token, stored only as SHA-256, single use, 24 h
 //!   ([`PENDING_TTL_SECS`]); one atomic [`UserStore::activate`].
 //! - [`Server::login_start`] (SPEC §8.4, §10.2): a stored single-use challenge plus the record's
@@ -35,7 +37,7 @@
 //! - [`Server::legacy_login`] and [`Server::upgrade_with_token`] (SPEC §9.6 lazy path, D-024,
 //!   D-054): an imported `legacy-bcrypt` record logs in once with its password, checked with
 //!   one bcrypt and equal work ([`verify_legacy_login`]; a dummy hash for everyone else), and
-//!   gets a 32-byte single-use upgrade token (SHA-256 stored on the record, 5 min); the token
+//!   gets a 32-byte single-use upgrade token (SHA-256 stored on the record, 15 min); the token
 //!   form of `upgrade` ([`UpgradeBody`]) then consumes it, swaps the record to `schnorr-v1` and
 //!   deletes the bcrypt hash in one atomic [`UserStore::upgrade_legacy`].
 //! - Instant wrapping (SPEC §9.6, D-055): [`wrap_legacy_record`] turns a `legacy-bcrypt` record
@@ -133,5 +135,8 @@ pub use store::{
     PendingReset, PendingUpgrade, PendingVerification, RateLimiter, RegisterOutcome, ResetIssue,
     UserStore,
 };
-pub use verify::{PENDING_TTL_SECS, RegistrationMail, VerificationToken, VerificationTokenHash};
+pub use verify::{
+    PENDING_TTL_SECS, REGISTRATION_MAIL_WINDOW_SECS, REGISTRATION_MAILS_PER_WINDOW,
+    RegistrationMail, VerificationToken, VerificationTokenHash,
+};
 pub use wrap::{BcryptStart, DEFAULT_WRAP_MAX_AGE_SECS, WrapError, WrapParams, wrap_legacy_record};
