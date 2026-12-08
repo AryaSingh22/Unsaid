@@ -13,3 +13,19 @@ edition = "2024"
 rust-version = "1.99"
 license = "MIT OR Apache-2.0"
 publish = false
+
+# Release builds, the WASM bundle above all (D-063). Adding OPAQUE (S20a) took the gzipped .wasm
+# past the SPEC §17 budget of 300 KB (368 KB). Whole-program LTO, one codegen unit and
+# size-optimized code bring it to about 292 KB.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+opt-level = "z"
+
+# The password hash keeps full speed (SPEC §17 KDF time): with `opt-level = "z"` throughout,
+# Argon2id was about 50 % slower; with these two at 3 it is within about 10 % of a full-speed build.
+[profile.release.package.argon2]
+opt-level = 3
+
+[profile.release.package.blake2]
+opt-level = 3

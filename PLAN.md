@@ -95,7 +95,8 @@ Next: <next card id>
 | R3 | Lifecycle security review | 3 | ✅ (findings in docs/reviews/R3.md; base `17c9ed9`, tags `review-R1`/`review-R2` were missing) |
 | R3f | Lifecycle review fixes (I1–I6; trivial M2, M7, M8, M10; M9 fuzz lines; M3–M5 deferred to S33a) | 3 | ✅ (D-056…D-061; M1 and the rest of M9 open; tag `review-R1` on `7f13309`, `review-R2` on `17c9ed9` and `review-R3` after merge) |
 | S19 | unsaid-opaque crate | 4 | ✅ (D-062; `cargo audit` not run locally, check CI) |
-| S20 | OPAQUE through WASM + packages | 4 | ⬜ |
+| S20a | OPAQUE through WASM + packages: register + login | 4 | ✅ (D-063; change/reset + Playwright e2e → S20b) |
+| S20b | OPAQUE change + reset + Playwright e2e | 4 | ⬜ |
 | S21 | Mutual auth check + benchmarks | 4 | ⬜ |
 | R4 | OPAQUE review | 4 | ⬜ |
 | S22 | Attack lab shell + network inspector | 5 | ⬜ |
@@ -341,10 +342,27 @@ Next: <next card id>
 - **Do:** ciphersuite definition; `ServerSetup` generation + load from secret; registration + login state machines; dummy-record handling for unknown users.
 - **Done when:** Rust tests: register/login; wrong password; unknown user indistinguishable in message shape; serialized messages round-trip.
 
-### S20 — OPAQUE through WASM + packages
-- **Spec:** §11 (messages), §3 (mixed modes)
-- **Read:** unsaid-opaque API, wasm crate, both packages
-- **Do:** WASM exports; `/opaque/*` routes; client chooses flow from `mode`; Mongo storage; change/reset re-run OPAQUE registration.
+### S20 — OPAQUE through WASM + packages (split into S20a / S20b in S20a: too big for one session)
+
+### S20a — OPAQUE through WASM + packages: register + login
+- **Spec:** §11 (messages), §3 (mixed modes), §7, §8.4–8.5, §9.1, §10
+- **Read:** unsaid-opaque API, wasm crate, both packages, unsaid-server record/messages
+- **Do:** `opaque-v1` records in `unsaid-server` (`opaque_record`); WASM client + server OPAQUE exports;
+  `/opaque/register/start|finish`, `/opaque/login/start|finish` routes (router option `opaqueServerSetup`);
+  `/login/start` answers `mode: "opaque-v1"` and the client then runs the OPAQUE flow; client option
+  `mode` for new records; Mongo storage (record + login state in the challenge doc); per-account
+  counting at `/opaque/login/start` (D-063).
+- **Done when:** Rust + WASM tests for the exports; server tests (register, verify, login, wrong
+  password, unknown user same shape, counting/lockout, Schnorr and OPAQUE users coexist); client
+  tests (register + login against the nodejs build, flow chosen from `mode`).
+
+### S20b — OPAQUE change + reset + Playwright e2e
+- **Spec:** §11, §9.3, §9.4
+- **Read:** S20a's files (router, client, WASM opaque module), apps/demo + Playwright config
+- **Do:** OPAQUE password change = OPAQUE login + registration under the session
+  (`/opaque/password/change/start` → `/opaque/password/change`, counted, compare-and-swap, sessions
+  revoked, D-063); reset re-runs OPAQUE registration (`/opaque/register/start` +
+  `/opaque/password/reset/complete`); client `changePassword`/`completeReset` for OPAQUE accounts.
 - **Done when:** Playwright e2e for an OPAQUE user (register, login, change); a Schnorr user and an OPAQUE user coexist.
 
 ### S21 — Mutual auth check + benchmarks

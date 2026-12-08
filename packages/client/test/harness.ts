@@ -11,6 +11,8 @@ import { toBase64Url } from "../src/wire";
 
 export const REALM = "example.com";
 export const ORIGIN = "https://example.com";
+/** One OPAQUE server setup for every mock server (generating one is cheap, but keep it stable). */
+export const OPAQUE_SETUP = wasm.generateOpaqueServerSetup();
 
 /** One request the mocked `fetch` received. */
 export interface Call {
@@ -44,7 +46,14 @@ export class MockServer {
   readonly records = new Map<string, string>();
   readonly challenges = new Map<
     string,
-    { nonce: string; username: string; purpose: "login" | "change-password" | "upgrade"; expiresAt: number }
+    {
+      nonce: string;
+      username: string;
+      purpose: "login" | "change-password" | "upgrade" | "opaque-login";
+      expiresAt: number;
+      /** `opaque-login` only: the server's login state and the record revision at start (D-063). */
+      opaque?: { state: string; rev: number | null };
+    }
   >();
   /** The logged-in user, or `undefined`. */
   session: string | undefined;
@@ -72,6 +81,7 @@ export class MockServer {
     );
     // The imported test hashes have cost 4; so does the dummy (SPEC §9.6 "same cost").
     this.ctx.setLegacyDummyCost(4);
+    this.ctx.setOpaqueServerSetup(Uint8Array.from(OPAQUE_SETUP));
   }
 
   /** Stores an imported `legacy-bcrypt` account (SPEC §9.6) with bcrypt hash `hash`. */
@@ -144,6 +154,63 @@ export class MockServer {
           this.records.set(username, wasm.decodeUserRecord(JSON.stringify(record)));
         }
         return json(202, { status: "check_email" });
+      }
+      case "/opaque/register/start": {
+        const { response } = JSON.parse(this.ctx.opaqueRegisterStart(body)) as { response: string };
+        return json(200, { response });
+      }
+      case "/opaque/register/finish": {
+        const n = JSON.parse(this.ctx.decodeOpaqueRegisterFinishRequest(body)) as Record<string, string>;
+        const username = n["username"] ?? "";
+        if (!this.records.has(username)) {
+          const record = {
+            record_version: 1,
+            mode: "opaque-v1",
+            username,
+            user_id: random(16),
+            opaque_record: n["opaque_record"],
+            email: n["email"],
+            status: "active",
+            record_rev: 0,
+            created_at: rfc3339(this.now),
+            updated_at: rfc3339(this.now),
+          };
+          this.records.set(username, wasm.decodeUserRecord(JSON.stringify(record)));
+        }
+        return json(202, { status: "check_email" });
+      }
+      case "/opaque/login/start": {
+        const start = wasm.decodeOpaqueLoginStartRequest(body);
+        try {
+          const username = start.username;
+          const stored = this.records.get(username);
+          const started = this.ctx.opaqueLoginStart(start, stored);
+          try {
+            const id = random(16);
+            const expiresAt = this.now + 60;
+            const rev = stored === undefined ? null : ((JSON.parse(stored) as { record_rev: number }).record_rev);
+            this.challenges.set(id, { nonce: random(32), username, purpose: "opaque-login", expiresAt, opaque: { state: started.state, rev } });
+            return json(200, { challenge_id: id, response: started.response, expires_at: rfc3339(expiresAt) });
+          } finally {
+            started.free();
+          }
+        } finally {
+          start.free();
+        }
+      }
+      case "/opaque/login/finish": {
+        const finish = wasm.decodeOpaqueLoginFinishRequest(body);
+        try {
+          const c = this.challenges.get(finish.challengeId);
+          this.challenges.delete(finish.challengeId);
+          if (c?.opaque === undefined) return json(401, { error: "invalid_credentials" });
+          const stored = this.records.get(finish.username);
+          this.ctx.verifyOpaqueLogin(finish, finish.challengeId, c.username, c.purpose, c.expiresAt, c.opaque.state, stored, this.now);
+          this.session = finish.username;
+          return json(200, { status: "ok" });
+        } finally {
+          finish.free();
+        }
       }
       case "/login/start": {
         const username = wasm.decodeLoginStartRequest(body);

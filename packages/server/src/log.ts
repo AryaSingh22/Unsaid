@@ -5,8 +5,8 @@
 // - `user_ref`: HMAC-SHA256(server_secret, "unsaid/log-user/" || username_norm), on every
 //   pre-auth event, whether or not the user exists (of the normalized email for
 //   `reset_request`). Computed in WASM, so the secret never lives in JS.
-// - `user_id`: only after successful authentication: a successful `login/finish` or
-//   `legacy/login`, and every event of a session-authenticated endpoint
+// - `user_id`: only after successful authentication: a successful `login/finish`,
+//   `opaque/login/finish` or `legacy/login`, and every event of a session-authenticated endpoint
 //   (`password/change/start`, `password/change`, `upgrade`) once the session checked out.
 // - `ip`: coarse, /24 for IPv4 and /48 for IPv6.
 
@@ -24,6 +24,10 @@ export type UnsaidLogEventType =
   | "reset_complete"
   | "upgrade"
   | "legacy_login"
+  | "opaque_register_start"
+  | "opaque_register_finish"
+  | "opaque_login_start"
+  | "opaque_login_finish"
   | "mail";
 
 /** How a request ended (the response code, or `ok` / `check_email` / `second_factor_required`). */

@@ -4,7 +4,8 @@
 /**
  * A stored user record (SPEC §7), exactly as `decodeUserRecord` accepts it. A `schnorr-v1`
  * record has `salt`, `kdf` and `public_key`; an imported `legacy-bcrypt` record has
- * `legacy_hash` (the bcrypt modular-crypt string) and none of the three (SPEC §9.6, D-054).
+ * `legacy_hash` (the bcrypt modular-crypt string) and none of the three (SPEC §9.6, D-054); an
+ * `opaque-v1` record has `opaque_record` and none of the others (SPEC §11, D-063).
  */
 export interface UserRecordDoc {
   record_version: number;
@@ -17,6 +18,8 @@ export interface UserRecordDoc {
   legacy_hash?: string;
   /** `schnorr-bcrypt-wrap-v1` only: the old hash's public parameters and the wrap time (D-055). */
   bcrypt?: Record<string, unknown>;
+  /** `opaque-v1` only: opaque-ke's `ServerRegistration`, base64url (192 bytes, D-063). */
+  opaque_record?: string;
   email: string;
   status: string;
   record_rev: number;
@@ -163,8 +166,11 @@ export interface UserStore {
   upgradeLegacy(userId: string, tokenHash: string, next: NewCredentials, now: string): Promise<boolean>;
 }
 
-/** What a challenge is for (the transcript purposes, SPEC §8.1). */
-export type ChallengePurpose = "login" | "change-password" | "upgrade";
+/**
+ * What a challenge is for: the Schnorr transcript purposes (SPEC §8.1), or an OPAQUE login
+ * (`opaque-login`, SPEC §11, D-063), which has no transcript.
+ */
+export type ChallengePurpose = "login" | "change-password" | "upgrade" | "opaque-login";
 
 /** A stored challenge (SPEC §8.4). */
 export interface StoredChallengeDoc {
@@ -177,6 +183,13 @@ export interface StoredChallengeDoc {
   purpose: ChallengePurpose;
   /** Unix seconds; valid while `now < expiresAt`. */
   expiresAt: number;
+  /**
+   * `opaque-login` only (D-063): the server's OPAQUE login state (base64url) and the
+   * `record_rev` read at `opaque/login/start` (`null` for an unknown username). **The state is
+   * secret**: it holds the expected client MAC, so whoever reads it can finish that login until
+   * the challenge expires (60 s) or is consumed. Never log it.
+   */
+  opaque?: { state: string; recordRev: number | null };
 }
 
 /** Challenges (SPEC §10.7). */
@@ -211,8 +224,12 @@ export interface SessionStore {
   revokeAllForUser(userId: string): Promise<number>;
 }
 
-/** Endpoints with a per-IP token bucket (D-041, SPEC §10.4). */
-export type IpEndpoint = "register" | "login_start" | "reset_request" | "legacy_login";
+/**
+ * Endpoints with a per-IP token bucket (D-041, SPEC §10.4). `opaque/login/start` shares
+ * `login_start` and `opaque/register/finish` shares `register`; `opaque/register/start` (an OPRF
+ * evaluation) has its own (D-063).
+ */
+export type IpEndpoint = "register" | "login_start" | "reset_request" | "legacy_login" | "opaque_register_start";
 
 /** Per-IP bucket size: `capacity` requests per `periodSecs` (SPEC §10.4). */
 export interface IpRate {

@@ -28,6 +28,11 @@ pub enum RequestFault {
     /// leave the record due for another upgrade (SPEC §9.5, D-053).
     #[error("upgrade kdf below the current default")]
     KdfBelowDefault,
+    /// An OPAQUE `request` or `upload` (SPEC §11, D-063) that is not strict base64url of the
+    /// message's fixed length or does not decode as that OPAQUE message. It depends only on the
+    /// request, so it is a `400`.
+    #[error("malformed OPAQUE message")]
+    OpaqueMessage,
 }
 
 /// Why an authentication failed (SPEC §10.1). Logged, never echoed.
@@ -56,6 +61,10 @@ pub enum AuthFault {
     /// `client_binding` is not in the accepted set (SPEC §13.3).
     #[error("client binding rejected")]
     ClientBindingRejected,
+    /// An OPAQUE `finalization` that is not strict base64url of 64 bytes (SPEC §11, D-063). A
+    /// well-formed one that does not verify is [`AuthFault::ProofRejected`].
+    #[error("malformed OPAQUE finalization")]
+    MalformedFinalization,
     /// `commitment` is not a canonical, non-identity Ristretto255 point.
     #[error("malformed commitment")]
     MalformedCommitment,

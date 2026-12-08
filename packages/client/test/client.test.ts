@@ -221,13 +221,24 @@ describe("server responses are untrusted", () => {
   });
 
   it.each([
-    ["an OPAQUE record", { mode: "opaque-v1" }],
     ["an unknown mode", { mode: "schnorr-v2" }],
+    ["an unknown OPAQUE version", { mode: "opaque-v2" }],
   ])("%s is unsupported_mode", async (_name, patch) => {
     const { server, client } = setup();
     server.overrides.set("/login/start", () => new Response(startBody(patch), { status: 200 }));
     const e = await rejection(client.login({ username: USER, password: PASSWORD }));
     expect(e.code).toBe("unsupported_mode");
+    // Nothing follows the refused answer.
+    expect(server.calls.map((c) => c.path)).toEqual(["/login/start"]);
+  });
+
+  it("an opaque-v1 answer runs the OPAQUE flow (S20a; was unsupported_mode before)", async () => {
+    const { server, client } = setup();
+    server.overrides.set("/login/start", () => new Response(startBody({ mode: "opaque-v1" }), { status: 200 }));
+    // No such OPAQUE account on the mock: the dummy answer, refused by the worker.
+    const e = await rejection(client.login({ username: USER, password: PASSWORD }));
+    expect(e.code).toBe("invalid_credentials");
+    expect(server.calls.map((c) => c.path)).toEqual(["/login/start", "/opaque/login/start"]);
   });
 
   it.each([

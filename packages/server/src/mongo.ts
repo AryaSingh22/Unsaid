@@ -2,7 +2,8 @@
 // D-044, D-050, D-052).
 //
 // Every state change that must be atomic is one single-document operation: `findOneAndDelete`
-// for challenges, an aggregation-pipeline `findOneAndUpdate` for the account counter, the IP
+// for challenges (an OPAQUE login's secret state rides on its challenge and is deleted with it,
+// D-063), an aggregation-pipeline `findOneAndUpdate` for the account counter, the IP
 // buckets and an address's reset entry (`issueReset`), a filtered `updateOne` for `lock`, for
 // the password-change and reset compare-and-swaps (`swapCredentials`, `resetCredentials`,
 // filtered on `record_rev`), for storing an upgrade token (`setUpgradeToken`) and for the legacy
@@ -139,6 +140,10 @@ interface ChallengeRow {
   username: string;
   purpose: ChallengePurpose;
   expires_at: Date;
+  /** `opaque-login` only (D-063): the secret OPAQUE login state, base64url. */
+  opaque_state?: string;
+  /** `opaque-login` only: the `record_rev` read at `opaque/login/start`, or `null`. */
+  opaque_record_rev?: number | null;
 }
 
 interface SessionRow {
@@ -569,13 +574,18 @@ class MongoChallengeStore implements ChallengeStore {
 
   async put(c: StoredChallengeDoc): Promise<void> {
     await this.ready;
-    await this.col.insertOne({
+    const row: ChallengeRow = {
       _id: c.id,
       nonce: c.nonce,
       username: c.username,
       purpose: c.purpose,
       expires_at: new Date(c.expiresAt * 1000),
-    });
+    };
+    if (c.opaque !== undefined) {
+      row.opaque_state = c.opaque.state;
+      row.opaque_record_rev = c.opaque.recordRev;
+    }
+    await this.col.insertOne(row);
   }
 
   async consume(id: string): Promise<StoredChallengeDoc | null> {
@@ -583,13 +593,17 @@ class MongoChallengeStore implements ChallengeStore {
     // Delete-on-read: of two concurrent finishes, exactly one gets the document (SPEC §10.7).
     const row = await this.col.findOneAndDelete({ _id: id });
     if (row === null) return null;
-    return {
+    const out: StoredChallengeDoc = {
       id: row._id,
       nonce: row.nonce,
       username: row.username,
       purpose: row.purpose,
       expiresAt: Math.floor(row.expires_at.getTime() / 1000),
     };
+    if (typeof row.opaque_state === "string") {
+      out.opaque = { state: row.opaque_state, recordRev: row.opaque_record_rev ?? null };
+    }
+    return out;
   }
 }
 

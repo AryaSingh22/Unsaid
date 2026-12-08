@@ -9,12 +9,27 @@ import init, {
   normalizeEmail,
   normalizePassword,
   normalizeUsername,
+  opaqueLoginFinish,
+  opaqueLoginStart,
+  opaqueRegisterFinish,
+  opaqueRegisterStart,
   prove,
 } from "unsaid-wasm";
 import { createEngine } from "./engine";
 import { serveEngine, type EngineEndpoint } from "./rpc";
 
 const engine = init().then(() =>
-  createEngine({ normalizeUsername, normalizeEmail, normalizePassword, deriveKeypair, deriveWrappedKeypair, prove }),
+  createEngine({
+    normalizeUsername,
+    normalizeEmail,
+    normalizePassword,
+    deriveKeypair,
+    deriveWrappedKeypair,
+    prove,
+    opaqueRegisterStart,
+    opaqueRegisterFinish,
+    opaqueLoginStart,
+    opaqueLoginFinish,
+  }),
 );
 serveEngine(engine, self as unknown as EngineEndpoint);

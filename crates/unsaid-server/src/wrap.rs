@@ -195,6 +195,7 @@ mod tests {
             public_key: None,
             legacy_hash: LegacyHash::parse(VECTOR),
             bcrypt: None,
+            opaque_record: None,
             email: NormalizedEmail::parse("carol@example.com").unwrap(),
             status: Status::Active,
             record_rev: 4,

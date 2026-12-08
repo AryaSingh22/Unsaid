@@ -17,6 +17,17 @@ export const SUPPORTED_MODE = "schnorr-v1";
  */
 export const WRAP_MODE = "schnorr-bcrypt-wrap-v1";
 
+/**
+ * An OPAQUE account (SPEC §11, Mode 3): `login/start` answers this mode, and the client then logs
+ * in through `/opaque/login/start|finish` (D-063). A client created with `mode: "opaque-v1"`
+ * also registers new accounts in it.
+ */
+export const OPAQUE_MODE = "opaque-v1";
+
+/** OPAQUE message lengths in bytes (D-062): `RegistrationResponse`, `CredentialResponse`. */
+const OPAQUE_REGISTRATION_RESPONSE_BYTES = 64;
+const OPAQUE_CREDENTIAL_RESPONSE_BYTES = 320;
+
 /** bcrypt costs a client accepts in a wrap answer (SPEC §6: `4 ≤ bcrypt.cost ≤ 16`). */
 const BCRYPT_COST_MIN = 4;
 const BCRYPT_COST_MAX = 16;
@@ -86,7 +97,7 @@ export function decodeLoginStart(body: unknown): LoginStart {
   // `expires_at` is informational (the server's clock decides, SPEC §8.5); only its form is checked.
   const expiresAt = body["expires_at"];
   if (typeof expiresAt !== "string" || !RFC3339_UTC.test(expiresAt)) throw invalid();
-  if (mode !== SUPPORTED_MODE && mode !== LEGACY_MODE && mode !== WRAP_MODE) {
+  if (mode !== SUPPORTED_MODE && mode !== LEGACY_MODE && mode !== WRAP_MODE && mode !== OPAQUE_MODE) {
     throw new UnsaidClientError("unsupported_mode");
   }
   const hasBcrypt = Object.hasOwn(body, "bcrypt");
@@ -101,6 +112,44 @@ export function decodeLoginStart(body: unknown): LoginStart {
     throw invalid();
   }
   return { ...out, bcrypt: { cost, salt: b64url(b["salt"], 16) } };
+}
+
+/** Decodes `200 {response}` of `/opaque/register/start` (SPEC §11, D-063). */
+export function decodeOpaqueRegisterStart(body: unknown): { readonly response: string } {
+  if (!isObject(body)) throw invalid();
+  exactKeys(body, ["response"]);
+  return { response: b64url(body["response"], OPAQUE_REGISTRATION_RESPONSE_BYTES) };
+}
+
+/** An `/opaque/login/start` answer (SPEC §11, D-063). All values public. */
+export interface OpaqueLoginStart {
+  /** base64url, 16 bytes. */
+  readonly challengeId: string;
+  /** The `CredentialResponse`, base64url, 320 bytes. */
+  readonly response: string;
+}
+
+/** Decodes `200 {challenge_id, response, expires_at}` of `/opaque/login/start`. */
+export function decodeOpaqueLoginStart(body: unknown): OpaqueLoginStart {
+  if (!isObject(body)) throw invalid();
+  exactKeys(body, ["challenge_id", "response", "expires_at"]);
+  const challengeId = b64url(body["challenge_id"], 16);
+  const response = b64url(body["response"], OPAQUE_CREDENTIAL_RESPONSE_BYTES);
+  const expiresAt = body["expires_at"];
+  if (typeof expiresAt !== "string" || !RFC3339_UTC.test(expiresAt)) throw invalid();
+  return { challengeId, response };
+}
+
+/**
+ * Decodes `200 {"status":"ok"}` or `200 {"status":"second_factor_required"}` of
+ * `/opaque/login/finish`. An OPAQUE record is never offered an upgrade (D-063).
+ */
+export function decodeOpaqueLoginFinish(body: unknown): LoginResult {
+  if (!isObject(body)) throw invalid();
+  exactKeys(body, ["status"]);
+  const status = body["status"];
+  if (status !== "ok" && status !== "second_factor_required") throw invalid();
+  return { status };
 }
 
 /** The outcome of a successful `login/finish` (SPEC §8.5). */

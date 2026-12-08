@@ -1,6 +1,7 @@
 //! Record decoding (SPEC §7, §16): the stored `UserRecord` of `unsaid-server` (`schnorr-v1`
 //! since S07, D-037 (a); `legacy-bcrypt` with its `legacy_hash` since S17;
-//! `schnorr-bcrypt-wrap-v1` with its `bcrypt` object since S18), plus the `KdfParams` and
+//! `schnorr-bcrypt-wrap-v1` with its `bcrypt` object since S18; `opaque-v1` with its
+//! `opaque_record` since S20a), plus the `KdfParams` and
 //! `Timestamp` field decoders on their own.
 //!
 //! Decoding must never panic; anything accepted must re-encode to JSON that decodes to the same
@@ -18,7 +19,7 @@
 use libfuzzer_sys::fuzz_target;
 use serde_json::Value;
 use unsaid_core::{KdfParams, KdfWindow, NewRecord, Timestamp};
-use unsaid_server::{LegacyHash, UserRecord};
+use unsaid_server::{LegacyHash, RecordMode, UserRecord};
 
 fuzz_target!(|data: &[u8]| {
     let Ok(text) = core::str::from_utf8(data) else {
@@ -38,8 +39,28 @@ fuzz_target!(|data: &[u8]| {
             record
         );
         assert_eq!(record.record_version, UserRecord::VERSION);
-        // The fields match the mode (a legacy record has a hash and no key, and vice versa).
-        assert_eq!(record.schnorr().is_some(), record.legacy_hash.is_none());
+        // The fields match the mode: exactly one kind of credential (a Schnorr key, a legacy
+        // hash, an OPAQUE record), the mode's own; wrap parameters only on a wrap record.
+        let kinds = [
+            record.schnorr().is_some(),
+            record.legacy_hash.is_some(),
+            record.opaque_record.is_some(),
+        ];
+        assert_eq!(
+            kinds.iter().filter(|k| **k).count(),
+            1,
+            "one credential kind"
+        );
+        let expected = match record.mode {
+            RecordMode::SchnorrV1 | RecordMode::SchnorrBcryptWrapV1 => [true, false, false],
+            RecordMode::LegacyBcrypt => [false, true, false],
+            RecordMode::OpaqueV1 => [false, false, true],
+        };
+        assert_eq!(kinds, expected, "the credential matches the mode");
+        assert_eq!(
+            record.bcrypt.is_some(),
+            record.mode == RecordMode::SchnorrBcryptWrapV1
+        );
         if let Some(h) = &record.legacy_hash {
             assert_eq!(LegacyHash::parse(&h.to_mcf()).as_ref(), Some(h));
         }

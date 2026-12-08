@@ -5,6 +5,9 @@
 //!   [`normalize_email`], [`derive_keypair`], [`derive_wrapped_keypair`] (wrap mode, SPEC §9.6),
 //!   [`prove`]. Secrets stay in WASM behind opaque handles
 //!   ([`NormalizedPassword`], [`KeyPair`]); `free()` zeroizes them.
+//! - **OPAQUE** ([`opaque`], SPEC §11, D-063): the client state machines over the same
+//!   [`NormalizedPassword`] handle, and the server steps as `ServerContext` methods after
+//!   `setOpaqueServerSetup`.
 //! - **Server** ([`server`]): stateless helpers for a transport that keeps its own storage
 //!   (the TypeScript server, S11): strict decoders (reset requests included, S15), the fake salt,
 //!   the log references, the client-binding accept set, the challenge checks and the equal-work
@@ -29,6 +32,7 @@
 
 pub mod client;
 mod error;
+pub mod opaque;
 pub mod server;
 
 pub use client::{
@@ -36,6 +40,12 @@ pub use client::{
     normalize_password, normalize_username, prove,
 };
 pub use error::WasmError;
+pub use opaque::{
+    OPAQUE_LOGIN_PURPOSE, OpaqueLogin, OpaqueLoginFinish, OpaqueLoginStart, OpaqueLoginStarted,
+    OpaqueRegistration, decode_opaque_login_finish_request, decode_opaque_login_start_request,
+    generate_opaque_server_setup, opaque_login_finish, opaque_login_start, opaque_register_finish,
+    opaque_register_start,
+};
 pub use server::{
     LegacyLogin, LoginFinish, PasswordChange, ResetComplete, ServerContext, StoredChallenge,
     Upgrade, account_counter_ttl_secs, backoff_secs, decode_legacy_login_request,

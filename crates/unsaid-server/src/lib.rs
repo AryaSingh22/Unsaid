@@ -116,11 +116,12 @@ pub use memory::{InMemoryChallengeStore, InMemoryUserStore, ManualClock};
 pub use messages::{
     ErrorBody, LegacyLoginRequest, LegacyLoginResponse, LegacyUpgradeOffer, LoginFinishRequest,
     LoginFinishResponse, LoginStartRequest, LoginStartResponse, NewRecordPayload,
-    PasswordChangeRequest, PasswordChangeStartRequest, PasswordResetCompleteRequest,
-    PasswordResetRequest, RegisterRequest, StatusBody, UpgradeBody, UpgradeOffer, UpgradeRequest,
-    UpgradeTokenRequest, VerifyRequest, decode_request,
+    OpaqueLoginFinishRequest, OpaqueLoginStartRequest, OpaqueRegisterFinishRequest,
+    OpaqueRegisterStartRequest, PasswordChangeRequest, PasswordChangeStartRequest,
+    PasswordResetCompleteRequest, PasswordResetRequest, RegisterRequest, StatusBody, UpgradeBody,
+    UpgradeOffer, UpgradeRequest, UpgradeTokenRequest, VerifyRequest, decode_request,
 };
-pub use record::{NormalizedEmail, RecordMode, Status, UserId, UserRecord};
+pub use record::{NormalizedEmail, OpaqueRecordBytes, RecordMode, Status, UserId, UserRecord};
 pub use reset::{RESET_MAIL_WINDOW_SECS, RESET_MAILS_PER_WINDOW, RESET_TTL_SECS, ResetMail};
 pub use secret::ServerSecret;
 pub use server::{

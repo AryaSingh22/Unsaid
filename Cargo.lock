@@ -1247,9 +1247,11 @@ name = "unsaid-wasm"
 version = "0.0.0"
 dependencies = [
  "js-sys",
+ "rand_core 0.6.4",
  "serde",
  "serde_json",
  "unsaid-core",
+ "unsaid-opaque",
  "unsaid-server",
  "wasm-bindgen",
  "wasm-bindgen-test",
