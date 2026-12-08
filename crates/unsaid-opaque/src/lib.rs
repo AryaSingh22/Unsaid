@@ -29,6 +29,8 @@ mod server;
 mod setup;
 mod suite;
 
+#[cfg(fuzzing)]
+pub use client::fuzzing;
 pub use client::{
     ClientLoginFinish, ClientLoginStart, ClientLoginState, ClientRegistrationStart,
     ClientRegistrationState, client_login_finish, client_login_start, client_register_finish,

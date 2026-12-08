@@ -18,6 +18,11 @@ subtle = { version = "2.6", default-features = false }
 thiserror = "2"
 zeroize = "1.8"
 
+[lints.rust]
+# cargo-fuzz sets `--cfg fuzzing`: it compiles the decode-only `client::fuzzing` module for the
+# `opaque` fuzz target (R4 I2, D-068) and nothing else.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)'] }
+
 [dev-dependencies]
 rand_core = { version = "0.6", features = ["getrandom"] }
 # Benchmarks only (S21): the same pin unsaid-core already uses (D-035), no new crate.
