@@ -3,8 +3,8 @@
 // builds every event from data-free values only.
 //
 // - `user_ref`: HMAC-SHA256(server_secret, "unsaid/log-user/" || username_norm), on every
-//   pre-auth event, whether or not the user exists. Computed in WASM, so the secret never lives
-//   in JS.
+//   pre-auth event, whether or not the user exists (of the normalized email for
+//   `reset_request`). Computed in WASM, so the secret never lives in JS.
 // - `user_id`: only after successful authentication: a successful `login/finish`, and every
 //   event of a session-authenticated endpoint (`password/change/start`, `password/change`) once
 //   the session checked out.
@@ -12,7 +12,7 @@
 
 import { isIPv4, isIPv6 } from "node:net";
 
-/** The endpoint an event belongs to; `mail` is the registration mail queue (D-050). */
+/** The endpoint an event belongs to; `mail` is the mail queue (D-050). */
 export type UnsaidLogEventType =
   | "register"
   | "verify"
@@ -20,6 +20,8 @@ export type UnsaidLogEventType =
   | "login_finish"
   | "password_change_start"
   | "password_change"
+  | "reset_request"
+  | "reset_complete"
   | "mail";
 
 /** How a request ended (the response code, or `ok` / `check_email` / `second_factor_required`). */

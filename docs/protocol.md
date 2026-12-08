@@ -492,7 +492,8 @@ Content-Type: application/json
 ```
 
 **Server behaviour.** If the email belongs to an account: create a 32-byte random token, store
-`SHA-256(token)` with TTL 15 min and single use, and email a link `https://<app>/reset#t=<token>`. The token sits in
+`SHA-256(token)` with TTL 15 min and single use, and email a link `https://<app>/reset#t=<token>&u=<username>` (the
+account's normalized username, which the client needs for the KDF, D-052). The token sits in
 the URL **fragment** (never in server logs or `Referer`); the landing page posts it to E8. `GET` never consumes it (SPEC §9.4). Otherwise do nothing
 visible.
 

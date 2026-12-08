@@ -6,6 +6,10 @@
  * await unsaid.register({ username, email, password });
  * await unsaid.login({ username, password });
  * await unsaid.changePassword({ oldPassword, newPassword });
+ * await unsaid.requestReset({ email });
+ * // On the page the reset mail links to (`…/reset#t=<token>&u=<username>`):
+ * const link = parseResetLink(location.hash);
+ * if (link !== null) await unsaid.completeReset({ ...link, newPassword });
  * ```
  */
 
@@ -13,9 +17,11 @@ export {
   createUnsaidClient,
   DEFAULT_KDF,
   type ChangePasswordInput,
+  type CompleteResetInput,
   type KdfParams,
   type LoginInput,
   type RegisterInput,
+  type RequestResetInput,
   type UnsaidClient,
   type UnsaidClientOptions,
 } from "./client";
@@ -27,4 +33,12 @@ export {
   type UnsaidErrorField,
 } from "./errors";
 export type { WorkerLike } from "./rpc";
-export type { ChangePasswordResult, LoginResult, RegisterResult } from "./wire";
+export { parseResetLink } from "./wire";
+export type {
+  ChangePasswordResult,
+  CompleteResetResult,
+  LoginResult,
+  RegisterResult,
+  RequestResetResult,
+  ResetLink,
+} from "./wire";

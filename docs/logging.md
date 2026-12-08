@@ -15,11 +15,11 @@ data-free values only.
 
 | Field | Always | Value |
 |---|---|---|
-| `event` | yes | `register`, `verify`, `login_start`, `login_finish`, `password_change_start`, `password_change` (S14), `mail` (D-050) |
-| `result` | yes | `ok`, `check_email`, `second_factor_required`, `invalid_request` (400), `invalid_credentials` (401), `forbidden_origin` (403), `conflict` (409, a lost password-change swap), `rate_limited` (429), `internal_error` (500) |
+| `event` | yes | `register`, `verify`, `login_start`, `login_finish`, `password_change_start`, `password_change` (S14), `reset_request`, `reset_complete` (S15), `mail` (D-050) |
+| `result` | yes | `ok`, `check_email`, `second_factor_required`, `invalid_request` (400), `invalid_credentials` (401), `forbidden_origin` (403), `conflict` (409, a lost password-change or reset swap), `rate_limited` (429), `internal_error` (500) |
 | `at` | yes | RFC 3339 UTC, second precision, from the router's clock |
 | `ip` | yes | coarse client address: `a.b.c.0/24` (IPv4, including IPv4-mapped) or `xxxx:xxxx:xxxx::/48` (IPv6); `unknown` if absent |
-| `user_ref` | pre-auth, when the request carried a valid username | base64url of `HMAC-SHA256(server_secret, "unsaid/log-user/" ‖ username_norm)`, computed in WASM. Written whether or not the user exists, so a log reader cannot tell which names exist |
+| `user_ref` | pre-auth, when the request carried a valid username (or, for `reset_request`, a valid email) | base64url of `HMAC-SHA256(server_secret, "unsaid/log-user/" ‖ username_norm)` (of `email_norm` for `reset_request`, SPEC §10.6), computed in WASM. Written whether or not the user or address exists, so a log reader cannot tell which exist. `verify` and `reset_complete` carry neither `user_ref` nor `user_id` (no name in the request, and not an authentication) |
 | `user_id` | only after successful authentication | the record's base64url `user_id`; replaces `user_ref`. Set on a successful `login_finish`, and on every `password_change_start` / `password_change` event once the request's session checked out (the session is the authentication; a request without a live session has neither field) |
 | `reason` | on failures | a data-free internal reason: an `UnsaidError` reason or a fixed string such as `per-IP bucket empty`, `account backoff`, `unknown challenge`, `backend failure`, `wasm_trap` (D-049). Never sent to the client |
 

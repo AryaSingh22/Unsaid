@@ -8,8 +8,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use unsaid_core::{ChallengeId, NewRecord, NormalizedUsername, Timestamp};
 
 use crate::record::{NormalizedEmail, RecordMode, Status, UserId, UserRecord};
+use crate::reset::{RESET_MAIL_WINDOW_SECS, RESET_MAILS_PER_WINDOW};
 use crate::store::{
-    BackendError, Challenge, ChallengeStore, Clock, PendingVerification, RegisterOutcome, UserStore,
+    BackendError, Challenge, ChallengeStore, Clock, PendingReset, PendingVerification,
+    RegisterOutcome, ResetIssue, UserStore,
 };
 use crate::verify::VerificationTokenHash;
 
@@ -28,18 +30,43 @@ impl Row {
     }
 }
 
-/// The records plus the email and token indexes, kept in step under one mutex.
+/// One stored reset token (D-052). `user_id` is `None` for a *dead* token: the equal-work
+/// write of a request that issued nothing (unknown address or cap reached). Its token is never
+/// mailed and it can never be consumed; the next request for the address drops it.
+#[derive(Debug, Clone, Copy)]
+struct ResetToken {
+    hash: VerificationTokenHash,
+    expires_at: Timestamp,
+    user_id: Option<UserId>,
+}
+
+/// The reset state of one address, whether or not an account has it (D-052): the mail window
+/// and the live tokens.
+#[derive(Debug, Default)]
+struct ResetEntry {
+    /// Unix seconds; the window is open while `now < window_start + RESET_MAIL_WINDOW_SECS`.
+    window_start: u64,
+    sent: u32,
+    tokens: Vec<ResetToken>,
+}
+
+/// The records plus the email, id and token indexes, and the reset entries, kept in step under
+/// one mutex.
 #[derive(Debug, Default)]
 struct Users {
     by_name: HashMap<NormalizedUsername, Row>,
     by_email: HashMap<NormalizedEmail, NormalizedUsername>,
+    by_id: HashMap<UserId, NormalizedUsername>,
     by_token: HashMap<VerificationTokenHash, NormalizedUsername>,
+    resets: HashMap<NormalizedEmail, ResetEntry>,
+    by_reset_token: HashMap<VerificationTokenHash, NormalizedEmail>,
 }
 
 impl Users {
     fn remove(&mut self, username: &NormalizedUsername) {
         if let Some(row) = self.by_name.remove(username) {
             self.by_email.remove(&row.record.email);
+            self.by_id.remove(&row.record.user_id);
             if let Some(p) = row.pending {
                 self.by_token.remove(&p.token_hash);
             }
@@ -126,6 +153,7 @@ impl UserStore for InMemoryUserStore {
         users
             .by_email
             .insert(record.email.clone(), record.username.clone());
+        users.by_id.insert(record.user_id, record.username.clone());
         users
             .by_token
             .insert(pending.token_hash, record.username.clone());
@@ -201,6 +229,130 @@ impl UserStore for InMemoryUserStore {
         r.record.record_version = UserRecord::VERSION;
         r.record.record_rev = r.record.record_rev.wrapping_add(1);
         r.record.updated_at = now;
+        Ok(true)
+    }
+
+    fn find_by_user_id(&self, user_id: &UserId) -> Result<Option<UserRecord>, BackendError> {
+        let users = self.users.lock().map_err(|_| BackendError::UserStore)?;
+        Ok(users
+            .by_id
+            .get(user_id)
+            .and_then(|name| users.by_name.get(name))
+            .map(|r| r.record.clone()))
+    }
+
+    fn issue_reset(
+        &self,
+        email: &NormalizedEmail,
+        pending: PendingReset,
+        now: Timestamp,
+    ) -> Result<ResetIssue, BackendError> {
+        let mut users = self.users.lock().map_err(|_| BackendError::UserStore)?;
+        let present = users
+            .present_by_email(email, now)
+            .map(|r| (r.record.username.clone(), r.record.user_id));
+        let Users {
+            resets,
+            by_reset_token,
+            ..
+        } = &mut *users;
+        // One entry per address on every path (equal work, SPEC §10.3).
+        let entry = resets.entry(email.clone()).or_default();
+        let now_secs = now.unix_seconds();
+        if now_secs >= entry.window_start.saturating_add(RESET_MAIL_WINDOW_SECS) {
+            entry.window_start = now_secs;
+            entry.sent = 0;
+        }
+        entry.tokens.retain(|t| {
+            let keep = t.user_id.is_some() && now < t.expires_at;
+            if !keep {
+                by_reset_token.remove(&t.hash);
+            }
+            keep
+        });
+        let issued = present
+            .as_ref()
+            .filter(|_| entry.sent < RESET_MAILS_PER_WINDOW)
+            .map(|(_, id)| *id);
+        if issued.is_some() {
+            entry.sent += 1;
+        }
+        // Every path stores its token: a live one, or a dead one (equal work, SPEC §10.3).
+        entry.tokens.push(ResetToken {
+            hash: pending.token_hash,
+            expires_at: pending.expires_at,
+            user_id: issued,
+        });
+        by_reset_token.insert(pending.token_hash, email.clone());
+        Ok(match (present, issued) {
+            (Some((username, user_id)), Some(_)) => ResetIssue::Issued { username, user_id },
+            (Some(_), None) => ResetIssue::Capped,
+            (None, _) => ResetIssue::Unknown,
+        })
+    }
+
+    fn consume_reset(
+        &self,
+        token_hash: &VerificationTokenHash,
+        now: Timestamp,
+    ) -> Result<Option<UserId>, BackendError> {
+        let mut users = self.users.lock().map_err(|_| BackendError::UserStore)?;
+        let Users {
+            resets,
+            by_reset_token,
+            ..
+        } = &mut *users;
+        let Some(entry) = by_reset_token
+            .get(token_hash)
+            .and_then(|email| resets.get_mut(email))
+        else {
+            return Ok(None);
+        };
+        let Some(user_id) = entry
+            .tokens
+            .iter()
+            .find(|t| t.hash == *token_hash && now < t.expires_at)
+            .and_then(|t| t.user_id)
+        else {
+            return Ok(None);
+        };
+        // Single use, and every other link of the address dies with it.
+        for t in entry.tokens.drain(..) {
+            by_reset_token.remove(&t.hash);
+        }
+        Ok(Some(user_id))
+    }
+
+    fn reset_credentials(
+        &self,
+        user_id: &UserId,
+        expected_rev: u64,
+        new: &NewRecord,
+        now: Timestamp,
+    ) -> Result<bool, BackendError> {
+        let mut users = self.users.lock().map_err(|_| BackendError::UserStore)?;
+        let Some(name) = users.by_id.get(user_id).cloned() else {
+            return Ok(false);
+        };
+        let Some(r) = users.by_name.get_mut(&name) else {
+            return Ok(false);
+        };
+        if r.expired(now) || r.record.record_rev != expected_rev {
+            return Ok(false);
+        }
+        r.record.salt = new.salt;
+        r.record.kdf = new.kdf;
+        r.record.public_key = new.public_key;
+        r.record.mode = RecordMode::SchnorrV1;
+        r.record.record_version = UserRecord::VERSION;
+        r.record.status = Status::Active;
+        r.record.record_rev = r.record.record_rev.wrapping_add(1);
+        r.record.updated_at = now;
+        // A pending record is now verified (SPEC §9.1 step 7): its verification token dies.
+        let dropped = r.pending.take();
+        if let Some(p) = dropped {
+            users.by_token.remove(&p.token_hash);
+        }
         Ok(true)
     }
 }

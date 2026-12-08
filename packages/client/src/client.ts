@@ -1,6 +1,6 @@
 /**
- * `createUnsaidClient()` (SPEC §15.1): registration, login and password change over the
- * SPEC §8.4 messages.
+ * `createUnsaidClient()` (SPEC §15.1): registration, login, password change and password reset
+ * over the SPEC §8.4 messages.
  *
  * The password goes to the Web Worker in the very first step (`prepare`), before any network
  * request, and the main thread keeps no reference to it afterwards. JavaScript strings cannot
@@ -14,14 +14,18 @@ import { UnsaidClientError, toErrorCode, type UnsaidErrorCode } from "./errors";
 import { WorkerEngine, type WorkerLike } from "./rpc";
 import {
   decodeChangePassword,
+  decodeCompleteReset,
   decodeLoginFinish,
   decodeLoginStart,
   decodeRegister,
+  decodeRequestReset,
   isObject,
   toBase64Url,
   type ChangePasswordResult,
+  type CompleteResetResult,
   type LoginResult,
   type RegisterResult,
+  type RequestResetResult,
 } from "./wire";
 
 /** Argon2id parameters (SPEC §6). */
@@ -90,6 +94,25 @@ export interface ChangePasswordInput {
   readonly username?: string;
 }
 
+/** Input of {@link UnsaidClient.requestReset}. */
+export interface RequestResetInput {
+  /** The account's email address, as typed. */
+  readonly email: string;
+}
+
+/** Input of {@link UnsaidClient.completeReset}. */
+export interface CompleteResetInput {
+  /** The token from the reset link (`parseResetLink(location.hash).token`). */
+  readonly token: string;
+  /**
+   * The account's username from the same link (`parseResetLink(location.hash).username`): the
+   * new key is derived for it (SPEC §6), and no reset response names it (D-052).
+   */
+  readonly username: string;
+  /** The new password, as typed; normalized like any password (SPEC §5). Never sent. */
+  readonly newPassword: string;
+}
+
 /** An Unsaid client. Every method rejects with {@link UnsaidClientError}. */
 export interface UnsaidClient {
   /**
@@ -110,6 +133,19 @@ export interface UnsaidClient {
    * `conflict` means the record changed meanwhile (another change won): start again.
    */
   changePassword(input: ChangePasswordInput): Promise<ChangePasswordResult>;
+  /**
+   * Asks for a password-reset link (SPEC §9.4). Resolves with `check_email` whether or not the
+   * address has an account (SPEC §10.3). The address is checked first (`invalid_email`).
+   */
+  requestReset(input: RequestResetInput): Promise<RequestResetResult>;
+  /**
+   * Completes a reset from the emailed link (SPEC §9.4): derives a new key for the link's
+   * username with a fresh salt and this client's KDF, and posts it with the token. On `ok` the
+   * account is active with the new password and every session has ended; nobody is logged in
+   * (OQ-22), so call `login` next. `invalid_credentials` means the link is invalid, used or
+   * expired; `conflict` means the account changed meanwhile: request a new link.
+   */
+  completeReset(input: CompleteResetInput): Promise<CompleteResetResult>;
   /** Terminates the worker. Later calls start a new one. */
   close(): void;
 }
@@ -352,6 +388,42 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
           discard(unconsumed);
         }
       }
+    },
+
+    async requestReset(input) {
+      if (!isObject(input) || typeof input.email !== "string") {
+        throw new UnsaidClientError("invalid_config");
+      }
+      const email = await engine.call("normalizeEmail", { email: input.email }).catch((e: unknown) => {
+        throw fromEngine(e);
+      });
+      return decodeRequestReset(await post("/password/reset/request", { email }, 202));
+    },
+
+    async completeReset(input) {
+      if (!isObject(input) || typeof input.token !== "string" || typeof input.username !== "string") {
+        throw new UnsaidClientError("invalid_config");
+      }
+      // The password the caller typed is the *new* one: report it as such.
+      const prepared = await engine
+        .call("prepare", { username: input.username, password: input.newPassword })
+        .catch((e: unknown) => {
+          const err = fromEngine(e);
+          throw err.field === "password" ? new UnsaidClientError(err.code, { field: "newPassword" }) : err;
+        });
+      const salt = toBase64Url(crypto.getRandomValues(new Uint8Array(16)));
+      // `register` consumes the ticket whatever happens.
+      const { publicKey } = await engine
+        .call("register", { ticket: prepared.ticket, realm, salt, kdf: kdfJson })
+        .catch((e: unknown) => {
+          throw fromEngine(e, REGISTER_REMAP);
+        });
+      const body = await post(
+        "/password/reset/complete",
+        { token: input.token, new: { salt, kdf: kdfWire, public_key: publicKey } },
+        200,
+      );
+      return decodeCompleteReset(body);
     },
 
     close() {

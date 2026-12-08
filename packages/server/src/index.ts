@@ -30,6 +30,8 @@ export type {
   PendingVerification,
   RateLimitStore,
   RegisterOutcome,
+  ResetIssue,
+  ResetToken,
   SessionStore,
   StoredChallengeDoc,
   UnsaidStores,

@@ -1,7 +1,8 @@
 // Equal-work timing smoke test on the deployed path (SPEC §10.2, §10.3, R2 I1): the router over
 // MongoDB, mirroring `crates/unsaid-server/tests/timing.rs`. Real and unknown users (and free vs
-// taken email and free vs taken username for `register`, D-050) run interleaved; their medians
-// must be within 10%.
+// taken email and free vs taken username for `register`, D-050, and an account's address vs an
+// unknown one for `password/reset/request`, D-052) run interleaved; their medians must be within
+// 10%.
 //
 // Runs in its own vitest pass (`vitest.timing.config.ts`), after the other files, so Argon2id
 // work in parallel test files does not skew it.
@@ -95,6 +96,22 @@ describe("equal work on the deployed path (SPEC §10.2, §10.3)", () => {
       () => timed("/register", reg("taken", "other@example.com"), 202),
     );
     expect(r.ratio, JSON.stringify(r)).toBeLessThan(1 + TOLERANCE);
+  });
+
+  it("password/reset/request: known vs unknown address", async () => {
+    // A new mail window per run (untimed), so the known address is never capped and always
+    // issues a token (and queues a mail).
+    const run = async (email: string) => {
+      h.clock.t += 60 * 60 * 1000;
+      return timed("/password/reset/request", { email }, 202);
+    };
+    const r = await compare(
+      () => run("taken@example.com"),
+      () => run("ghost@example.com"),
+    );
+    expect(r.ratio, JSON.stringify(r)).toBeLessThan(1 + TOLERANCE);
+    const mails = (await h.flushMail()).filter((m) => m.kind === "reset_password");
+    expect(mails.length).toBe(WARMUP + RUNS);
   });
 
   it("login/start: real vs unknown user", async () => {

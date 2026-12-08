@@ -1,15 +1,16 @@
-// MongoDB implementations of the store interfaces (SPEC §9.1, §10.4, §10.5, §10.7, D-041, D-044,
-// D-050).
+// MongoDB implementations of the store interfaces (SPEC §9.1, §9.4, §10.4, §10.5, §10.7, D-041,
+// D-044, D-050, D-052).
 //
 // Every state change that must be atomic is one single-document operation: `findOneAndDelete`
-// for challenges, an aggregation-pipeline `findOneAndUpdate` for the account counter and the IP
-// buckets, a filtered `updateOne` for `lock` and for the password-change compare-and-swap
-// (`swapCredentials`, filtered on `record_rev`), a filtered `findOneAndUpdate` for `activate`.
+// for challenges, an aggregation-pipeline `findOneAndUpdate` for the account counter, the IP
+// buckets and an address's reset entry (`issueReset`), a filtered `updateOne` for `lock` and for
+// the password-change and reset compare-and-swaps (`swapCredentials`, `resetCredentials`,
+// filtered on `record_rev`), a filtered `findOneAndUpdate` for `activate` and `consumeReset`.
 // `registerPending` spans up to two records (the name's and the address's), so it reads both,
 // decides, and writes with filters that re-check what it read; the unique `username` and `email`
 // indexes turn any race into a retry. Expired challenges, sessions, idle buckets, pending
-// records (24 h) and account counters 30 days after their last counted attempt (D-048) are
-// removed by TTL indexes; the router and the stores still check every deadline against their
+// records (24 h), account counters 30 days after their last counted attempt (D-048) and reset
+// entries once their mail window and tokens are over (D-052) are removed by TTL indexes; the router and the stores still check every deadline against their
 // own clock, because the TTL monitor runs only about once a minute.
 //
 // Those guarantees also need durable writes and fresh reads, so every collection is opened with
@@ -23,7 +24,13 @@ import {
   type CollectionOptions,
   type Db,
 } from "mongodb";
-import { accountCounterTtlSecs, backoffSecs, lockAfterFailures } from "unsaid-wasm";
+import {
+  accountCounterTtlSecs,
+  backoffSecs,
+  lockAfterFailures,
+  resetMailWindowSecs,
+  resetMailsPerWindow,
+} from "unsaid-wasm";
 
 import type {
   Admission,
@@ -37,6 +44,8 @@ import type {
   PendingVerification,
   RateLimitStore,
   RegisterOutcome,
+  ResetIssue,
+  ResetToken,
   SessionStore,
   StoredChallengeDoc,
   UnsaidStores,
@@ -83,6 +92,28 @@ const REGISTER_ATTEMPTS = 8;
 
 /** `registerPending`'s write found the state changed since its read: read again. */
 class LostRace extends Error {}
+
+/** One stored reset token. `user_id` is `null` for a dead token (the equal-work write, D-052). */
+interface ResetTokenRow {
+  hash: string;
+  expires_at: Date;
+  user_id: string | null;
+}
+
+/**
+ * The reset entry of one normalized address (D-052), whether or not an account has it: the
+ * current mail window, how many tokens it issued, and the stored tokens.
+ */
+interface ResetRow {
+  _id: string;
+  window_start: Date;
+  sent: number;
+  tokens: ResetTokenRow[];
+  /** Whether the last request issued a token (read back by `issueReset`). */
+  issued: boolean;
+  /** `max(window end, last token deadline)`: the TTL index field. */
+  expires_at: Date;
+}
 
 interface ChallengeRow {
   _id: string;
@@ -145,10 +176,14 @@ const BACKOFF_TABLE: readonly number[] = Array.from({ length: BACKOFF_CAP_INDEX 
 const LOCK_AFTER = lockAfterFailures();
 /** An account counter's lifetime after its last counted attempt, seconds (D-048). */
 const COUNTER_TTL_SECS = accountCounterTtlSecs();
+/** Reset mails per address per window, and the window (SPEC §10.4, D-052). */
+const RESET_CAP = resetMailsPerWindow();
+const RESET_WINDOW_MS = resetMailWindowSecs() * 1000;
 
 /**
- * MongoDB stores for {@link UnsaidStores}. Collections: `users`, `challenges`, `sessions`,
- * `attempts`, `ip_buckets` (each with the prefix), each opened with {@link COLLECTION_OPTIONS}:
+ * MongoDB stores for {@link UnsaidStores}. Collections: `users`, `resets`, `challenges`,
+ * `sessions`, `attempts`, `ip_buckets` (each with the prefix), each opened with
+ * {@link COLLECTION_OPTIONS}:
  * `w: "majority"`, `readConcern: "majority"`, `readPreference: "primary"`, overriding the
  * client's defaults (D-047). Index creation starts immediately; await `ready` at startup to fail
  * fast.
@@ -156,6 +191,7 @@ const COUNTER_TTL_SECS = accountCounterTtlSecs();
 export function mongoStores(db: Db, options: MongoStoresOptions = {}): MongoStores {
   const prefix = options.collectionPrefix ?? "unsaid_";
   const users = db.collection<UserRow>(`${prefix}users`, COLLECTION_OPTIONS);
+  const resets = db.collection<ResetRow>(`${prefix}resets`, COLLECTION_OPTIONS);
   const challenges = db.collection<ChallengeRow>(`${prefix}challenges`, COLLECTION_OPTIONS);
   const sessions = db.collection<SessionRow>(`${prefix}sessions`, COLLECTION_OPTIONS);
   const attempts = db.collection<AttemptRow>(`${prefix}attempts`, COLLECTION_OPTIONS);
@@ -172,6 +208,9 @@ export function mongoStores(db: Db, options: MongoStoresOptions = {}): MongoStor
     );
     // Only pending records carry the field, so only they expire (SPEC §9.1 step 5).
     await users.createIndex({ pending_expires_at: 1 }, { expireAfterSeconds: 0 });
+    // `consumeReset` finds an address's entry by one of its token hashes (SPEC §9.4).
+    await resets.createIndex({ "tokens.hash": 1 });
+    await resets.createIndex({ expires_at: 1 }, { expireAfterSeconds: 0 });
     await challenges.createIndex({ expires_at: 1 }, { expireAfterSeconds: 0 });
     await sessions.createIndex({ expires_at: 1 }, { expireAfterSeconds: 0 });
     await sessions.createIndex({ user_id: 1 });
@@ -183,7 +222,7 @@ export function mongoStores(db: Db, options: MongoStoresOptions = {}): MongoStor
 
   return {
     ready,
-    users: new MongoUserStore(users, ready),
+    users: new MongoUserStore(users, resets, ready),
     challenges: new MongoChallengeStore(challenges, ready),
     sessions: new MongoSessionStore(sessions, ready),
     limits: new MongoRateLimitStore(attempts, buckets, ready),
@@ -193,6 +232,7 @@ export function mongoStores(db: Db, options: MongoStoresOptions = {}): MongoStor
 class MongoUserStore implements UserStore {
   constructor(
     private readonly col: Collection<UserRow>,
+    private readonly resets: Collection<ResetRow>,
     private readonly ready: Promise<void>,
   ) {}
 
@@ -321,6 +361,110 @@ class MongoUserStore implements UserStore {
       { username, status: "active" },
       { $set: { status: "locked", updated_at: now }, $inc: { record_rev: 1 } },
     );
+  }
+
+  /**
+   * One read of the record holding `email` and one upsert of the address's reset entry, on every
+   * path (SPEC §10.3, D-052). The upsert is one pipeline update: open a new window if the last
+   * one is over, drop dead and expired tokens, issue if an account is present and under the cap,
+   * and append the request's token, live if issued and dead (`user_id: null`) otherwise, so
+   * every path writes the same shape.
+   */
+  async issueReset(email: string, token: ResetToken, now: string): Promise<ResetIssue> {
+    await this.ready;
+    const at = new Date(now);
+    const row = await this.col.findOne<Pick<UserRow, "user_id" | "username" | "status" | "pending_expires_at">>(
+      { email },
+      { projection: { _id: 0, user_id: 1, username: 1, status: 1, pending_expires_at: 1 } },
+    );
+    // A pending record past its deadline counts as absent, before the TTL monitor deletes it.
+    const present =
+      row !== null && !(row.status === PENDING && row.pending_expires_at instanceof Date && row.pending_expires_at <= at);
+    const stored = (userId: string | null): ResetTokenRow => ({
+      hash: token.tokenHash,
+      expires_at: new Date(token.expiresAt),
+      user_id: userId,
+    });
+    const pipeline = [
+      // A missing `window_start` is null, which sorts before every date: a fresh window.
+      { $set: { fresh: { $lte: [{ $ifNull: ["$window_start", null] }, { $literal: new Date(at.getTime() - RESET_WINDOW_MS) }] } } },
+      {
+        $set: {
+          window_start: { $cond: ["$fresh", { $literal: at }, "$window_start"] },
+          sent: { $cond: ["$fresh", 0, { $ifNull: ["$sent", 0] }] },
+          tokens: {
+            $filter: {
+              input: { $ifNull: ["$tokens", []] },
+              cond: { $and: [{ $ne: ["$$this.user_id", null] }, { $gt: ["$$this.expires_at", { $literal: at }] }] },
+            },
+          },
+        },
+      },
+      { $set: { issued: { $and: [{ $literal: present }, { $lt: ["$sent", RESET_CAP] }] } } },
+      {
+        $set: {
+          sent: { $cond: ["$issued", { $add: ["$sent", 1] }, "$sent"] },
+          tokens: {
+            $concatArrays: [
+              "$tokens",
+              [{ $cond: ["$issued", { $literal: stored(row?.user_id ?? null) }, { $literal: stored(null) }] }],
+            ],
+          },
+        },
+      },
+      { $set: { expires_at: { $max: [{ $add: ["$window_start", RESET_WINDOW_MS] }, { $max: "$tokens.expires_at" }] } } },
+      { $unset: "fresh" },
+    ];
+    const entry = await upsertRetry(() =>
+      this.resets.findOneAndUpdate({ _id: email }, pipeline, {
+        upsert: true,
+        returnDocument: "after",
+        projection: { issued: 1 },
+      }),
+    );
+    if (entry === null) throw new Error("reset store returned no document");
+    if (entry.issued && row !== null) return { kind: "issued", username: row.username, userId: row.user_id };
+    return present ? { kind: "capped" } : { kind: "unknown" };
+  }
+
+  async consumeReset(tokenHash: string, now: string): Promise<string | null> {
+    await this.ready;
+    // Delete-on-read of the whole token list: single use, and the address's other links die too.
+    const row = await this.resets.findOneAndUpdate(
+      { tokens: { $elemMatch: { hash: tokenHash, user_id: { $type: "string" }, expires_at: { $gt: new Date(now) } } } },
+      { $set: { tokens: [] } },
+      { projection: { tokens: 1 } },
+    );
+    const userId = row?.tokens.find((t) => t.hash === tokenHash)?.user_id;
+    return typeof userId === "string" ? userId : null;
+  }
+
+  async resetCredentials(userId: string, expectedRev: number, next: NewCredentials, now: string): Promise<boolean> {
+    await this.ready;
+    // One filtered single-document update, from any status; an expired pending record is gone.
+    const r = await this.col.updateOne(
+      {
+        user_id: userId,
+        record_rev: expectedRev,
+        $or: [{ status: { $ne: PENDING } }, { pending_expires_at: { $gt: new Date(now) } }],
+      },
+      {
+        $set: {
+          salt: next.salt,
+          kdf: next.kdf,
+          public_key: next.public_key,
+          mode: "schnorr-v1",
+          record_version: 1,
+          status: "active",
+          updated_at: now,
+        },
+        $inc: { record_rev: 1 },
+        // A pending record is now verified (SPEC §9.1 step 7): without its TTL field it no
+        // longer expires. Legacy and OPAQUE data go with the old mode (SPEC §9.4).
+        $unset: { verify_token_hash: "", pending_expires_at: "", bcrypt: "", legacy_hash: "", opaque_record: "" },
+      },
+    );
+    return r.matchedCount === 1;
   }
 }
 

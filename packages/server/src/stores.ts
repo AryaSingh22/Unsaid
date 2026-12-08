@@ -1,4 +1,4 @@
-// Storage interfaces of the Unsaid router (SPEC §9.1, §9.3, §10.4, §10.5, §10.7). `mongoStores` implements
+// Storage interfaces of the Unsaid router (SPEC §9.1, §9.3, §9.4, §10.4, §10.5, §10.7). `mongoStores` implements
 // them on MongoDB; any other backend must keep the same atomicity, noted per method.
 
 /** A stored user record (SPEC §7), exactly as `decodeUserRecord` accepts it. */
@@ -34,6 +34,20 @@ export interface NewCredentials {
 
 /** What `registerPending` did (D-050). It picks the mail; it never changes the response. */
 export type RegisterOutcome = "created" | "email_taken" | "username_taken";
+
+/** A reset token as stored (SPEC §9.4, D-052). */
+export interface ResetToken {
+  /** base64url SHA-256 of the emailed 32-byte token. The token itself is never stored. */
+  tokenHash: string;
+  /** RFC 3339: request time + 15 min (`resetTtlSecs()`). The token is dead from this instant on. */
+  expiresAt: string;
+}
+
+/** What `issueReset` did (D-052). It decides whether a mail is queued; never the response. */
+export type ResetIssue =
+  | { kind: "issued"; username: string; userId: string }
+  | { kind: "capped" }
+  | { kind: "unknown" };
 
 /** User records, keyed by normalized username, with a unique normalized email (SPEC §7, §9.1). */
 export interface UserStore {
@@ -77,6 +91,34 @@ export interface UserStore {
    * otherwise change nothing and resolve `false` (the router answers `409 conflict`).
    */
   swapCredentials(userId: string, expectedRev: number, next: NewCredentials, now: string): Promise<boolean>;
+  /**
+   * `password/reset/request` (SPEC §9.4, §10.3, §10.4), with the rules of `unsaid-server`'s
+   * `UserStore::issue_reset` (D-052). "Now" is `now` (RFC 3339); a pending record past its
+   * deadline counts as absent. Keeps one reset entry per `email` (account or not): opens a new
+   * mail window (one hour, `resetMailWindowSecs()`) if none is open and drops dead tokens; then,
+   * if a present record of any status has `email` and fewer than `resetMailsPerWindow()` (3)
+   * tokens were issued in the window, stores `token` for its `user_id` and resolves `issued`;
+   * otherwise `capped` or `unknown`, with no usable token stored.
+   *
+   * Equal work (SPEC §10.3): one record read and one write of the address's entry on every
+   * path (a request that issues nothing may store its token *dead*, bound to no account).
+   */
+  issueReset(email: string, token: ResetToken, now: string): Promise<ResetIssue>;
+  /**
+   * One atomic step (SPEC §9.4): if a token with `tokenHash` is live at `now` (RFC 3339) and
+   * bound to an account, removes it **and every other token of its address**, and resolves the
+   * `user_id` it was issued for; otherwise changes nothing and resolves `null`.
+   */
+  consumeReset(tokenHash: string, now: string): Promise<string | null>;
+  /**
+   * The reset replacement (SPEC §9.4), one atomic compare-and-swap: if the record of `userId`
+   * is not a pending record past its deadline at `now` and its `record_rev` is still
+   * `expectedRev`, set `salt`, `kdf`, `public_key` from `next`, `mode = "schnorr-v1"`,
+   * `record_version = 1`, **`status = "active"`** (from any status), `record_rev` + 1,
+   * `updated_at = now`, drop its verification state and any legacy (`bcrypt`, `legacy_hash`)
+   * or OPAQUE data, and resolve `true`; otherwise change nothing and resolve `false` (`409`).
+   */
+  resetCredentials(userId: string, expectedRev: number, next: NewCredentials, now: string): Promise<boolean>;
 }
 
 /** What a challenge is for (the transcript purposes, SPEC §8.1). */
@@ -128,7 +170,7 @@ export interface SessionStore {
 }
 
 /** Endpoints with a per-IP token bucket (D-041). */
-export type IpEndpoint = "register" | "login_start";
+export type IpEndpoint = "register" | "login_start" | "reset_request";
 
 /** Per-IP bucket size: `capacity` requests per `periodSecs` (SPEC §10.4). */
 export interface IpRate {

@@ -16,6 +16,9 @@
 //! (SPEC §9.3): [`ServerContext::decode_password_change_request`] (the `new` payload first),
 //! the session, consume the challenge, [`ServerContext::check_change_challenge`], count the
 //! attempt, [`ServerContext::verify_change_proof`], lock or clear, then the compare-and-swap.
+//! For `password/reset/complete` (SPEC §9.4): [`ServerContext::decode_reset_complete_request`]
+//! (the `new` payload first, then the token, hashed here), consume the token, read the record,
+//! then the compare-and-swap.
 //!
 //! **Equal work across the boundary (SPEC §10.2, R2 I1).** [`ServerContext::login_start_params`]
 //! and [`ServerContext::verify_login_proof`] parse exactly one record on both paths: the stored
@@ -34,11 +37,12 @@ use unsaid_core::{
 };
 use unsaid_server::{
     AuthFault, Challenge, ChallengePurpose, InternalFault, LOCK_AFTER_FAILURES, LoginFinishRequest,
-    LoginStartRequest, NormalizedEmail, PasswordChangeRequest, PasswordChangeStartRequest,
-    RecordMode, RegisterRequest, RequestFault, ServerConfig, ServerError, ServerSecret, Status,
-    UserId, UserRecord, VerifyRequest, check_challenge, check_new_record, decode_change_proof,
-    decode_login_proof, decode_request, decode_verify_token, verify_change_proof,
-    verify_login_proof,
+    LoginStartRequest, NewRecordPayload, NormalizedEmail, PasswordChangeRequest,
+    PasswordChangeStartRequest, PasswordResetCompleteRequest, PasswordResetRequest, RecordMode,
+    RegisterRequest, RequestFault, ServerConfig, ServerError, ServerSecret, Status, UserId,
+    UserRecord, VerificationTokenHash, VerifyRequest, check_challenge, check_new_record,
+    decode_change_proof, decode_login_proof, decode_request, decode_reset_token,
+    decode_verify_token, verify_change_proof, verify_login_proof,
 };
 use wasm_bindgen::prelude::wasm_bindgen;
 use zeroize::Zeroizing;
@@ -244,6 +248,59 @@ pub fn decode_verify_request(body: &[u8]) -> Result<String, WasmError> {
     Ok(decode_verify_token(&req)?.to_base64())
 }
 
+/// Decodes a `POST /password/reset/request` body (UTF-8 JSON bytes, SPEC §8.4, §9.4) and returns
+/// the normalized email. Throws `400` for a malformed body or an email that fails the rule.
+#[wasm_bindgen(js_name = decodeResetRequest)]
+pub fn decode_reset_request(body: &[u8]) -> Result<String, WasmError> {
+    let req: PasswordResetRequest = decode_request(body)?;
+    let email = NormalizedEmail::parse(&req.email)
+        .ok_or(ServerError::InvalidRequest(RequestFault::Email))?;
+    Ok(email.as_str().to_owned())
+}
+
+/// How long a reset token lives, in seconds (15 min, SPEC §9.4). The transport stores
+/// `now + resetTtlSecs()` as the token's deadline.
+#[wasm_bindgen(js_name = resetTtlSecs)]
+pub fn reset_ttl_secs() -> f64 {
+    unsaid_server::RESET_TTL_SECS as f64
+}
+
+/// The most reset mails one address gets per window (3, SPEC §10.4).
+#[wasm_bindgen(js_name = resetMailsPerWindow)]
+pub fn reset_mails_per_window() -> u32 {
+    unsaid_server::RESET_MAILS_PER_WINDOW
+}
+
+/// The reset mail window, in seconds (one hour, SPEC §10.4).
+#[wasm_bindgen(js_name = resetMailWindowSecs)]
+pub fn reset_mail_window_secs() -> f64 {
+    unsaid_server::RESET_MAIL_WINDOW_SECS as f64
+}
+
+/// A strictly decoded `password/reset/complete` body (SPEC §9.4) whose `new` payload passed the
+/// KDF window, reduced to the token's hash and the new record. The token itself was wiped in
+/// [`ServerContext::decode_reset_complete_request`]; it never reaches JS.
+#[wasm_bindgen]
+pub struct ResetComplete {
+    token_hash: VerificationTokenHash,
+    new: NewRecordPayload,
+}
+
+#[wasm_bindgen]
+impl ResetComplete {
+    /// base64url SHA-256 of the token: the stored lookup key to consume.
+    #[wasm_bindgen(getter, js_name = tokenHash)]
+    pub fn token_hash(&self) -> String {
+        self.token_hash.to_base64()
+    }
+
+    /// The validated new record as canonical JSON `{"salt","kdf","public_key"}`, for the swap.
+    #[wasm_bindgen(getter, js_name = newRecord)]
+    pub fn new_record(&self) -> Result<String, WasmError> {
+        serde_json::to_string(&self.new).map_err(|_| invariant())
+    }
+}
+
 /// The validated `register` request, normalized, as the transport stores it.
 #[derive(Serialize)]
 struct RegisterOut<'a> {
@@ -412,6 +469,34 @@ impl ServerContext {
         Ok(unsaid_core::encoding::encode(
             &self.secret.log_user_ref(&username)?,
         ))
+    }
+
+    /// The log user reference of a reset request's `email` (base64url of
+    /// `HMAC-SHA256(server_secret, "unsaid/log-user/" || email_norm)`, SPEC §10.6: "email for
+    /// reset requests"). Use it on every `password/reset/request` log event, known address or
+    /// not. Throws `400` if the email fails the rule.
+    #[wasm_bindgen(js_name = logEmailRef)]
+    pub fn log_email_ref(&self, email: &str) -> Result<String, WasmError> {
+        let email = NormalizedEmail::parse(email)
+            .ok_or(ServerError::InvalidRequest(RequestFault::Email))?;
+        Ok(unsaid_core::encoding::encode(
+            &self.secret.log_email_ref(&email)?,
+        ))
+    }
+
+    /// Decodes a `password/reset/complete` body (UTF-8 JSON bytes, SPEC §9.4) in the order of
+    /// `Server::reset_complete`: strict body including `new` (`400`), the KDF window of `new`
+    /// (`400`, SPEC §8.5: before the token is touched), then the token, strictly decoded and
+    /// hashed (the uniform `401` if it is not 32 bytes of base64url).
+    #[wasm_bindgen(js_name = decodeResetCompleteRequest)]
+    pub fn decode_reset_complete_request(&self, body: &[u8]) -> Result<ResetComplete, WasmError> {
+        let req: PasswordResetCompleteRequest = decode_request(body)?;
+        check_new_record(&self.config, &req.new)?;
+        let token_hash = decode_reset_token(&req)?;
+        Ok(ResetComplete {
+            token_hash,
+            new: req.new,
+        })
     }
 
     /// Validates a `register` body (UTF-8 JSON bytes): strict shape, username and email

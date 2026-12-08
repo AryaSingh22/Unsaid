@@ -230,6 +230,52 @@ impl Drop for PasswordChangeRequest {
     }
 }
 
+/// `POST /password/reset/request` `{email}` (SPEC §8.4, §9.4). The server normalizes the email
+/// (`400` if it fails the rule).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
+pub struct PasswordResetRequest {
+    /// Email as typed.
+    pub email: String,
+}
+
+map_only_serde!(PasswordResetRequest, "a password reset request object");
+
+/// `POST /password/reset/complete` `{token, new}` (SPEC §8.4, §9.4).
+///
+/// `new` is decoded strictly with the body, so an invalid `new` is `400` before the token is
+/// touched (SPEC §8.5, OQ-21). The token stays a string here: a well-formed body whose token is
+/// not 32 bytes of strict base64url is the uniform 401, like an unknown token. `Debug` redacts
+/// the token and the string is wiped on drop (CLAUDE.md rules 3–4).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
+pub struct PasswordResetCompleteRequest {
+    /// base64url reset token from the link fragment.
+    pub token: String,
+    /// The record that replaces the account's credentials.
+    pub new: NewRecordPayload,
+}
+
+map_only_serde!(
+    PasswordResetCompleteRequest,
+    "a password reset complete request object"
+);
+
+impl fmt::Debug for PasswordResetCompleteRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PasswordResetCompleteRequest")
+            .field("token", &"<redacted>")
+            .field("new", &self.new)
+            .finish()
+    }
+}
+
+impl Drop for PasswordResetCompleteRequest {
+    fn drop(&mut self) {
+        self.token.zeroize();
+    }
+}
+
 /// `{"status": …}` success bodies (SPEC §8.5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct StatusBody {
@@ -377,6 +423,35 @@ mod tests {
             .unwrap()
         );
         assert!(!dbg.contains("SECRET-S"), "{dbg}");
+    }
+
+    #[test]
+    fn reset_request_shapes() {
+        let r: PasswordResetRequest = decode_request(br#"{"email":"a@b"}"#).unwrap();
+        assert_eq!(r.email, "a@b");
+        for bad in [
+            &br#"{}"#[..],
+            br#"{"email":1}"#,
+            br#"{"email":"a@b","x":1}"#,
+            br#"["a@b"]"#,
+        ] {
+            let e = decode_request::<PasswordResetRequest>(bad).unwrap_err();
+            assert_eq!(e.status(), 400);
+        }
+        let complete = r#"{"token":"SECRET-T","new":{"salt":"AQIDBAUGBwgJCgsMDQ4PEA","kdf":{"alg":"argon2id","m_kib":19456,"t":2,"p":1},"public_key":"2LmlPKmG5p52t8nSeQK1dDIHOHwZLlzDWdvcO4eLtCY"}}"#;
+        let r: PasswordResetCompleteRequest = decode_request(complete.as_bytes()).unwrap();
+        assert_eq!(serde_json::to_string(&r).unwrap(), complete);
+        assert!(!format!("{r:?}").contains("SECRET-T"));
+        for bad in [
+            complete.replace(r#""token":"SECRET-T","#, ""),
+            complete.replace(r#""token":"SECRET-T""#, r#""token":null"#),
+            complete.replace(r#""p":1}"#, r#""p":1},"x":1"#),
+            complete.replace("AQIDBAUGBwgJCgsMDQ4PEA", "AQID"),
+            complete.replace(r#""SECRET-T","#, r#""SECRET-T","username":"alice","#),
+        ] {
+            let e = decode_request::<PasswordResetCompleteRequest>(bad.as_bytes()).unwrap_err();
+            assert_eq!(e.status(), 400, "{bad}");
+        }
     }
 
     #[test]

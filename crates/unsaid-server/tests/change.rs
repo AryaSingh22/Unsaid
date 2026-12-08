@@ -13,9 +13,9 @@ use common::{
 use unsaid_core::{NewRecord, NormalizedUsername, Purpose, Timestamp, normalize_username};
 use unsaid_server::{
     AuthFault, BackendError, InMemoryChallengeStore, InMemoryRateLimiter, InMemoryUserStore,
-    LoginStartResponse, ManualClock, PasswordChangeStartRequest, PendingVerification,
-    RegisterOutcome, RequestFault, Server, ServerError, ServerSecret, Status, UserId, UserRecord,
-    UserStore, VerificationTokenHash,
+    LoginStartResponse, ManualClock, NormalizedEmail, PasswordChangeStartRequest, PendingReset,
+    PendingVerification, RegisterOutcome, RequestFault, ResetIssue, Server, ServerError,
+    ServerSecret, Status, UserId, UserRecord, UserStore, VerificationTokenHash,
 };
 
 /// Alice after a change: same username, new password, new salt.
@@ -304,6 +304,38 @@ impl UserStore for RacingStore {
         self.barrier.wait();
         self.inner
             .swap_credentials(username, expected_rev, new, now)
+    }
+
+    fn find_by_user_id(&self, user_id: &UserId) -> Result<Option<UserRecord>, BackendError> {
+        self.inner.find_by_user_id(user_id)
+    }
+
+    fn issue_reset(
+        &self,
+        email: &NormalizedEmail,
+        pending: PendingReset,
+        now: Timestamp,
+    ) -> Result<ResetIssue, BackendError> {
+        self.inner.issue_reset(email, pending, now)
+    }
+
+    fn consume_reset(
+        &self,
+        token_hash: &VerificationTokenHash,
+        now: Timestamp,
+    ) -> Result<Option<UserId>, BackendError> {
+        self.inner.consume_reset(token_hash, now)
+    }
+
+    fn reset_credentials(
+        &self,
+        user_id: &UserId,
+        expected_rev: u64,
+        new: &NewRecord,
+        now: Timestamp,
+    ) -> Result<bool, BackendError> {
+        self.inner
+            .reset_credentials(user_id, expected_rev, new, now)
     }
 }
 

@@ -13,6 +13,7 @@ import type {
   NewCredentials,
   PendingVerification,
   RegisterOutcome,
+  ResetToken,
   UserRecordDoc,
   UserStore,
 } from "@unsaid/server";
@@ -31,5 +32,9 @@ export function autoActivate(users: UserStore): UserStore {
     findByUserId: (userId: string) => users.findByUserId(userId),
     swapCredentials: (userId: string, expectedRev: number, next: NewCredentials, now: string) =>
       users.swapCredentials(userId, expectedRev, next, now),
+    issueReset: (email: string, token: ResetToken, now: string) => users.issueReset(email, token, now),
+    consumeReset: (tokenHash: string, now: string) => users.consumeReset(tokenHash, now),
+    resetCredentials: (userId: string, expectedRev: number, next: NewCredentials, now: string) =>
+      users.resetCredentials(userId, expectedRev, next, now),
   };
 }

@@ -12,6 +12,7 @@ import {
   PASSWORD,
   SALT,
   SECRET,
+  RESET_URL,
   VERIFY_URL,
   WRONG,
   finishBody,
@@ -244,6 +245,7 @@ describe("verify (SPEC §9.1)", () => {
     const h = await harness({
       mail: {
         verifyUrl: VERIFY_URL,
+        resetUrl: RESET_URL,
         send: async (m) => {
           sent.push(m.to);
           throw new Error(`smtp refused ${m.to}`);
@@ -626,6 +628,7 @@ describe("MongoDB adapters (SPEC §10.7)", () => {
       "unsaid_attempts",
       "unsaid_challenges",
       "unsaid_ip_buckets",
+      "unsaid_resets",
       "unsaid_sessions",
       "unsaid_users",
     ]);
@@ -683,9 +686,9 @@ describe("MongoDB adapters (SPEC §10.7)", () => {
 });
 
 describe("configuration", () => {
-  it("rejects a bad secret, origin, rate or verify URL", async () => {
+  it("rejects a bad secret, origin, rate, verify URL or reset URL", async () => {
     const h = await harness();
-    const mail = { verifyUrl: VERIFY_URL, send: async () => undefined };
+    const mail = { verifyUrl: VERIFY_URL, resetUrl: RESET_URL, send: async () => undefined };
     const base = { realm: "example.com", expectedOrigin: ORIGIN, serverSecret: SECRET, stores: h.stores, mail };
     const { unsaidRouter } = await import("../src/index.js");
     expect(() => unsaidRouter({ ...base, serverSecret: "AAAA" })).toThrow(/serverSecret/);
@@ -697,12 +700,15 @@ describe("configuration", () => {
     for (const verifyUrl of ["/verify", "ftp://example.com/verify", `${VERIFY_URL}#t=`, "https://evil.example/verify"]) {
       expect(() => unsaidRouter({ ...base, mail: { ...mail, verifyUrl } }), verifyUrl).toThrow(/verifyUrl/);
     }
+    for (const resetUrl of ["/reset", "ftp://example.com/reset", `${RESET_URL}#t=`, "https://evil.example/reset"]) {
+      expect(() => unsaidRouter({ ...base, mail: { ...mail, resetUrl } }), resetUrl).toThrow(/resetUrl/);
+    }
     expect(() => unsaidRouter(base)).not.toThrow();
   });
 
   it("rejects unknown option keys and mistyped values at runtime (R2 I3)", async () => {
     const h = await harness();
-    const mail = { verifyUrl: VERIFY_URL, send: async () => undefined };
+    const mail = { verifyUrl: VERIFY_URL, resetUrl: RESET_URL, send: async () => undefined };
     const base = { realm: "example.com", expectedOrigin: ORIGIN, serverSecret: SECRET, stores: h.stores, mail };
     const { unsaidRouter } = await import("../src/index.js");
     // What a plain-JS app or a loosely typed options object can pass.
@@ -731,6 +737,8 @@ describe("configuration", () => {
       { ...base, stores: undefined },
       { ...base, mail: undefined },
       { ...base, mail: { verifyUrl: VERIFY_URL } },
+      { ...base, mail: { verifyUrl: VERIFY_URL, send: mail.send } },
+      { ...base, mail: { ...mail, resetUrl: 1 } },
       { ...base, mail: { send: mail.send } },
       { ...base, mail: { ...mail, send: "smtp" } },
       { ...base, allowedOrigins: ORIGIN },
