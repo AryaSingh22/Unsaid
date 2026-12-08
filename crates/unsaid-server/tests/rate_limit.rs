@@ -456,13 +456,11 @@ fn registration_mail_is_capped_per_address_for_every_kind() {
     // `register_active` used one of Alice's slots (its verification mail).
     let mut taken = ALICE.register_request();
     taken.username = "someone-else".into();
-    let mut sent = 1;
-    for _ in 0..5 {
+    for sent in 1..6 {
         // Alice's address: the "account exists" notice, until the cap.
         let r = server.register(IP, &taken).unwrap();
         assert_eq!(r.response(), unsaid_server::StatusBody::CHECK_EMAIL);
         assert_eq!(r.mail.is_some(), sent < REGISTRATION_MAILS_PER_WINDOW);
-        sent += 1;
     }
     // Verification mails for a fresh address are capped the same way, while the pending record
     // is still replaced (D-050 rule 3).
