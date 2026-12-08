@@ -22,6 +22,11 @@ hmac = "0.13"
 # `zeroize` wipes the hash states on drop, so the HMAC inner/outer states keyed with
 # `server_secret` do not stay in memory (CLAUDE.md rule 4).
 sha2 = { version = "0.11", default-features = false, features = ["zeroize"] }
+# XChaCha20-Poly1305 seals the OPAQUE login state before it reaches the challenge store (R4 I1,
+# D-067; SPEC §4). Exact pin, RustCrypto, on the same `cipher` 0.5 / hybrid-array line as the
+# `hmac` 0.13 / `sha2` 0.11 above. No default features: the nonce comes from our `OsRng`, and
+# `zeroize` wipes the cipher's key copy on drop (CLAUDE.md rule 4).
+chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["zeroize"] }
 # Strict JSON for §8.4 messages and §7 records (D-032, D-040).
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

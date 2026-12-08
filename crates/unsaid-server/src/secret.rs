@@ -2,22 +2,30 @@
 
 use core::fmt;
 
+use chacha20poly1305::aead::{AeadInOut, KeyInit};
+use chacha20poly1305::{Key, Tag, XChaCha20Poly1305, XNonce};
 use curve25519_dalek::constants::RISTRETTO_BASEPOINT_POINT;
 use curve25519_dalek::ristretto::RistrettoPoint;
 use curve25519_dalek::traits::Identity;
-use hmac::{Hmac, KeyInit, Mac};
+use hmac::{Hmac, Mac};
+use rand_core::{CryptoRng, RngCore};
 use sha2::{Sha256, Sha512};
 use subtle::{ConditionallySelectable, ConstantTimeEq};
 use unsaid_core::{NormalizedUsername, Salt};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
-use crate::error::{InternalFault, ServerError};
+use crate::error::{AuthFault, InternalFault, ServerError};
 use crate::record::NormalizedEmail;
 
 const FAKE_SALT_LABEL: &[u8] = b"unsaid/fake-salt/";
 const FAKE_KEY_LABEL: &[u8] = b"unsaid/fake-key/";
 const LOG_USER_LABEL: &[u8] = b"unsaid/log-user/";
 const OPAQUE_FAKE_CRED_LABEL: &[u8] = b"unsaid/opaque-fake-cred/";
+const OPAQUE_STATE_KEY_LABEL: &[u8] = b"unsaid/opaque-state-key/v1";
+
+/// Bytes a sealed OPAQUE login state adds to the state: a 24-byte random nonce before it and a
+/// 16-byte Poly1305 tag after it (R4 I1, D-067).
+pub const SEALED_STATE_OVERHEAD: usize = 24 + 16;
 
 /// The 32-byte `server_secret` (SPEC §7.2). Never stored in the user DB.
 ///
@@ -41,7 +49,7 @@ impl ServerSecret {
     /// [`InternalFault::Invariant`] only if HMAC refuses the key, which it never does for a
     /// 32-byte key.
     pub fn fake_salt(&self, username: &NormalizedUsername) -> Result<Salt, ServerError> {
-        let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(self.0.as_slice())
+        let mut mac = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(self.0.as_slice())
             .map_err(|_| ServerError::Internal(InternalFault::Invariant))?;
         mac.update(FAKE_SALT_LABEL);
         mac.update(username.as_bytes());
@@ -85,15 +93,86 @@ impl ServerSecret {
         &self,
         username: &NormalizedUsername,
     ) -> Result<Zeroizing<[u8; 32]>, ServerError> {
-        let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(self.0.as_slice())
+        let mut mac = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(self.0.as_slice())
             .map_err(|_| ServerError::Internal(InternalFault::Invariant))?;
         mac.update(OPAQUE_FAKE_CRED_LABEL);
         mac.update(username.as_bytes());
         Ok(Zeroizing::new(mac.finalize().into_bytes().into()))
     }
 
+    /// The XChaCha20-Poly1305 cipher keyed with
+    /// `HMAC-SHA256(server_secret, "unsaid/opaque-state-key/v1")` (R4 I1, D-067). The derived key
+    /// and its copy are wiped here; the cipher wipes its own copy on drop.
+    fn opaque_state_cipher(&self) -> Result<XChaCha20Poly1305, ServerError> {
+        let mut mac = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(self.0.as_slice())
+            .map_err(|_| ServerError::Internal(InternalFault::Invariant))?;
+        mac.update(OPAQUE_STATE_KEY_LABEL);
+        let derived: Zeroizing<[u8; 32]> = Zeroizing::new(mac.finalize().into_bytes().into());
+        let mut key = Key::default();
+        key.copy_from_slice(derived.as_slice());
+        let cipher = XChaCha20Poly1305::new(&key);
+        key.as_mut_slice().zeroize();
+        Ok(cipher)
+    }
+
+    /// Seals a server OPAQUE login state for the challenge store (R4 I1, D-067):
+    /// `nonce (24) || XChaCha20-Poly1305(key, nonce, aad, state) || tag (16)`, with a fresh random
+    /// nonce and the key derived from `server_secret` (see `opaque_state_cipher`). `aad` binds the
+    /// state to its challenge (id, purpose, username, record revision): whoever can read the store
+    /// learns nothing from it (the expected client MAC included), and a state moved to another
+    /// challenge does not open.
+    ///
+    /// # Errors
+    /// [`InternalFault::Invariant`] if HMAC refuses the key or the cipher refuses the length
+    /// (neither happens for a 32-byte key and a state far below 256 GiB).
+    pub fn seal_opaque_state<R: RngCore + CryptoRng>(
+        &self,
+        rng: &mut R,
+        aad: &[u8],
+        state: &[u8],
+    ) -> Result<Vec<u8>, ServerError> {
+        let cipher = self.opaque_state_cipher()?;
+        let mut nonce = XNonce::default();
+        rng.fill_bytes(nonce.as_mut_slice());
+        let mut out = Vec::with_capacity(state.len() + SEALED_STATE_OVERHEAD);
+        out.extend_from_slice(nonce.as_slice());
+        out.extend_from_slice(state);
+        let body = out
+            .get_mut(nonce.len()..)
+            .ok_or(ServerError::Internal(InternalFault::Invariant))?;
+        let tag = cipher
+            .encrypt_inout_detached(&nonce, aad, body.into())
+            .map_err(|_| ServerError::Internal(InternalFault::Invariant))?;
+        out.extend_from_slice(tag.as_slice());
+        Ok(out)
+    }
+
+    /// Opens a state sealed by [`ServerSecret::seal_opaque_state`] with the same `aad`.
+    ///
+    /// # Errors
+    /// [`AuthFault::OpaqueStateRejected`] (the uniform 401) for anything that does not open: too
+    /// short, a wrong tag, another challenge's `aad`, or another `server_secret`.
+    /// [`InternalFault::Invariant`] only if HMAC refuses the key (never).
+    pub fn open_opaque_state(
+        &self,
+        aad: &[u8],
+        sealed: &[u8],
+    ) -> Result<Zeroizing<Vec<u8>>, ServerError> {
+        let cipher = self.opaque_state_cipher()?;
+        let rejected = || ServerError::from(AuthFault::OpaqueStateRejected);
+        let (nonce, rest) = sealed.split_first_chunk::<24>().ok_or_else(rejected)?;
+        let (body, tag) = rest.split_last_chunk::<16>().ok_or_else(rejected)?;
+        let nonce = XNonce::from(*nonce);
+        let tag = Tag::from(*tag);
+        let mut plain = Zeroizing::new(body.to_vec());
+        cipher
+            .decrypt_inout_detached(&nonce, aad, plain.as_mut_slice().into(), &tag)
+            .map_err(|_| rejected())?;
+        Ok(plain)
+    }
+
     fn log_ref(&self, value: &[u8]) -> Result<[u8; 32], ServerError> {
-        let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(self.0.as_slice())
+        let mut mac = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(self.0.as_slice())
             .map_err(|_| ServerError::Internal(InternalFault::Invariant))?;
         mac.update(LOG_USER_LABEL);
         mac.update(value);
@@ -111,7 +190,7 @@ impl ServerSecret {
     /// # Errors
     /// [`InternalFault::Invariant`] only if HMAC refuses the key (never, see above).
     pub fn dummy_key(&self, username: &NormalizedUsername) -> Result<RistrettoPoint, ServerError> {
-        let mut mac = <Hmac<Sha512> as KeyInit>::new_from_slice(self.0.as_slice())
+        let mut mac = <Hmac<Sha512> as hmac::KeyInit>::new_from_slice(self.0.as_slice())
             .map_err(|_| ServerError::Internal(InternalFault::Invariant))?;
         mac.update(FAKE_KEY_LABEL);
         mac.update(username.as_bytes());
@@ -144,7 +223,7 @@ mod tests {
     #[test]
     fn fake_salt_matches_spec_formula() {
         let secret = ServerSecret::from_bytes([7; 32]);
-        let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(&[7; 32]).unwrap();
+        let mut mac = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(&[7; 32]).unwrap();
         mac.update(b"unsaid/fake-salt/alice");
         let full = mac.finalize().into_bytes();
         assert_eq!(
@@ -178,7 +257,7 @@ mod tests {
     #[test]
     fn log_user_ref_matches_spec_formula() {
         let secret = ServerSecret::from_bytes([9; 32]);
-        let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(&[9; 32]).unwrap();
+        let mut mac = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(&[9; 32]).unwrap();
         mac.update(b"unsaid/log-user/alice");
         let full: [u8; 32] = mac.finalize().into_bytes().into();
         assert_eq!(secret.log_user_ref(&user("Alice")).unwrap(), full);
@@ -202,7 +281,7 @@ mod tests {
     #[test]
     fn opaque_fake_credential_id_matches_spec_formula() {
         let secret = ServerSecret::from_bytes([5; 32]);
-        let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(&[5; 32]).unwrap();
+        let mut mac = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(&[5; 32]).unwrap();
         mac.update(b"unsaid/opaque-fake-cred/alice");
         let full: [u8; 32] = mac.finalize().into_bytes().into();
         assert_eq!(
@@ -227,9 +306,86 @@ mod tests {
     }
 
     #[test]
+    fn opaque_state_seals_and_opens_only_under_its_aad() {
+        let secret = ServerSecret::from_bytes([4; 32]);
+        let state = [0xC3u8; 128];
+        let sealed = secret
+            .seal_opaque_state(&mut rand_core::OsRng, b"aad-1", &state)
+            .unwrap();
+        assert_eq!(sealed.len(), state.len() + SEALED_STATE_OVERHEAD);
+        // Ciphertext: the state does not appear, and two seals differ (fresh nonce).
+        assert!(!sealed.windows(16).any(|w| w == [0xC3; 16]));
+        let again = secret
+            .seal_opaque_state(&mut rand_core::OsRng, b"aad-1", &state)
+            .unwrap();
+        assert_ne!(sealed, again);
+        assert_eq!(
+            secret
+                .open_opaque_state(b"aad-1", &sealed)
+                .unwrap()
+                .as_slice(),
+            state
+        );
+
+        let rejected = ServerError::from(AuthFault::OpaqueStateRejected);
+        // Another challenge's aad, another secret, any flipped bit, truncation: rejected.
+        assert_eq!(
+            secret.open_opaque_state(b"aad-2", &sealed).unwrap_err(),
+            rejected
+        );
+        assert_eq!(
+            ServerSecret::from_bytes([5; 32])
+                .open_opaque_state(b"aad-1", &sealed)
+                .unwrap_err(),
+            rejected
+        );
+        for i in [0, 23, 24, 100, sealed.len() - 1] {
+            let mut bad = sealed.clone();
+            bad[i] ^= 1;
+            assert_eq!(
+                secret.open_opaque_state(b"aad-1", &bad).unwrap_err(),
+                rejected
+            );
+        }
+        for len in [0, 23, 39, sealed.len() - 1] {
+            assert_eq!(
+                secret
+                    .open_opaque_state(b"aad-1", &sealed[..len])
+                    .unwrap_err(),
+                rejected
+            );
+        }
+        // An empty state (40 bytes sealed) round-trips too.
+        let empty = secret
+            .seal_opaque_state(&mut rand_core::OsRng, b"", b"")
+            .unwrap();
+        assert!(secret.open_opaque_state(b"", &empty).unwrap().is_empty());
+    }
+
+    #[test]
+    fn opaque_state_key_matches_spec_formula() {
+        // Independent: XChaCha20-Poly1305 under HMAC-SHA256(secret, "unsaid/opaque-state-key/v1").
+        let secret = ServerSecret::from_bytes([6; 32]);
+        let sealed = secret
+            .seal_opaque_state(&mut rand_core::OsRng, b"aad", b"state")
+            .unwrap();
+        let mut mac = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(&[6; 32]).unwrap();
+        mac.update(b"unsaid/opaque-state-key/v1");
+        let key: [u8; 32] = mac.finalize().into_bytes().into();
+        let cipher = XChaCha20Poly1305::new(&Key::from(key));
+        let nonce = XNonce::try_from(&sealed[..24]).unwrap();
+        let tag = Tag::try_from(&sealed[sealed.len() - 16..]).unwrap();
+        let mut body = sealed[24..sealed.len() - 16].to_vec();
+        cipher
+            .decrypt_inout_detached(&nonce, b"aad", body.as_mut_slice().into(), &tag)
+            .unwrap();
+        assert_eq!(body, b"state");
+    }
+
+    #[test]
     fn dummy_key_matches_spec_formula() {
         let secret = ServerSecret::from_bytes([3; 32]);
-        let mut mac = <Hmac<Sha512> as KeyInit>::new_from_slice(&[3; 32]).unwrap();
+        let mut mac = <Hmac<Sha512> as hmac::KeyInit>::new_from_slice(&[3; 32]).unwrap();
         mac.update(b"unsaid/fake-key/alice");
         let wide: [u8; 64] = mac.finalize().into_bytes().into();
         assert_eq!(

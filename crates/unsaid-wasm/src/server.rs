@@ -703,6 +703,23 @@ impl ServerContext {
         Ok(self.secret.opaque_fake_credential_id(username)?)
     }
 
+    /// Seals a server OPAQUE login state under `aad` with the key derived from `server_secret`
+    /// (R4 I1, D-067). The key never leaves `ServerSecret`.
+    pub(crate) fn seal_opaque_state(&self, aad: &[u8], state: &[u8]) -> Result<Vec<u8>, WasmError> {
+        Ok(self
+            .secret
+            .seal_opaque_state(&mut rand_core::OsRng, aad, state)?)
+    }
+
+    /// Opens a sealed OPAQUE login state; anything that does not open is the uniform `401`.
+    pub(crate) fn open_opaque_state(
+        &self,
+        aad: &[u8],
+        sealed: &[u8],
+    ) -> Result<Zeroizing<Vec<u8>>, WasmError> {
+        Ok(self.secret.open_opaque_state(aad, sealed)?)
+    }
+
     /// The `salt`, `kdf` and `mode` that `login/start` answers for `username` (SPEC §8.4,
     /// §10.2), as JSON: the stored `record`'s (its JSON, as read from the database), or the fake
     /// template's when `record` is `undefined`. A `legacy-bcrypt` record answers its mode with

@@ -125,7 +125,7 @@ pub use messages::{
 };
 pub use record::{NormalizedEmail, OpaqueRecordBytes, RecordMode, Status, UserId, UserRecord};
 pub use reset::{RESET_MAIL_WINDOW_SECS, RESET_MAILS_PER_WINDOW, RESET_TTL_SECS, ResetMail};
-pub use secret::ServerSecret;
+pub use secret::{SEALED_STATE_OVERHEAD, ServerSecret};
 pub use server::{
     ChangeVerified, LegacyLoginSuccess, LoginProof, LoginSuccess, PasswordChanged, PasswordReset,
     Registration, ResetRequested, Server, StartParams, Upgraded, Verified, check_challenge,

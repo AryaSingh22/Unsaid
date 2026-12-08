@@ -159,7 +159,7 @@ interface ChallengeRow {
   username: string;
   purpose: ChallengePurpose;
   expires_at: Date;
-  /** `opaque-login` only (D-063): the secret OPAQUE login state, base64url. */
+  /** `opaque-login`/`opaque-change` only (D-063): the sealed OPAQUE login state, base64url (R4 I1, D-067). */
   opaque_state?: string;
   /** `opaque-login` only: the `record_rev` read at `opaque/login/start`, or `null`. */
   opaque_record_rev?: number | null;

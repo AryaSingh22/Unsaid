@@ -220,11 +220,13 @@ export interface StoredChallengeDoc {
   /** Unix seconds; valid while `now < expiresAt`. */
   expiresAt: number;
   /**
-   * `opaque-login` and `opaque-change` only (D-063, D-064): the server's OPAQUE login state
-   * (base64url) and the `record_rev` read at `opaque/login/start` or
-   * `opaque/password/change/start` (`null` for an unknown username). **The state is secret**: it
-   * holds the expected client MAC, so whoever reads it can finish that login (or, with the
-   * session, that change) until the challenge expires (60 s) or is consumed. Never log it.
+   * `opaque-login` and `opaque-change` only (D-063, D-064): the server's OPAQUE login state and
+   * the `record_rev` read at `opaque/login/start` or `opaque/password/change/start` (`null` for an
+   * unknown username). The state is **sealed** in WASM (base64url of `nonce || ciphertext || tag`,
+   * XChaCha20-Poly1305 under a key derived from `server_secret`, bound to this challenge's `id`,
+   * `purpose`, `username` and `recordRev`; R4 I1, D-067): reading the store does not reveal the
+   * expected client MAC inside, and a state moved to another challenge or edited does not open.
+   * Store all four fields exactly as given. Still never log it.
    */
   opaque?: { state: string; recordRev: number | null };
 }

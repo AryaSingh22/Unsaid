@@ -89,12 +89,13 @@
 //   checks the password itself and a guesser never needs `finish` (D-063) → load the record →
 //   one record parse in WASM on both paths; only an active `opaque-v1` record is used, every
 //   other case gets opaque-ke's dummy record (same shape) → store an `opaque-login` challenge
-//   holding the secret login state and the `record_rev` read → 200
-//   `{challenge_id, response, expires_at}`.
+//   under the id WASM made, holding the login state **sealed** in WASM to that id, the purpose,
+//   the username and the `record_rev` read (XChaCha20-Poly1305, key from `server_secret`; R4 I1,
+//   D-067), and that `record_rev` → 200 `{challenge_id, response, expires_at}`.
 // - `opaque/login/finish`: strict decode (400; a malformed challenge id is 401) → consume the
 //   challenge atomically (401; one that is not `opaque-login` is 401) → expiry, username,
-//   purpose, the client's MAC against the stored state, an active `opaque-v1` record (401; not
-//   counted again) → the record's `record_rev` still the one read at start (401) → clear the
+//   purpose, the sealed state opened under this challenge (401 if it does not open), the
+//   client's MAC against it, an active `opaque-v1` record (401; not counted again) → the record's `record_rev` still the one read at start (401) → clear the
 //   counter, ask `onPrimaryAuthSuccess` (as `login/finish`; never an upgrade offer) → replace any
 //   session → 200 `ok`.
 // - `opaque/password/change/start` (SPEC §9.3, §11, D-064): strict decode, both messages'
@@ -103,8 +104,8 @@
 //   → re-read the record by user id → one record parse in WASM; only an active `opaque-v1`
 //   record is used, every other case gets the dummy (same shape) → the OPRF evaluation of the
 //   new password's `registration_request` (a message that does not decode is 400) → store an
-//   `opaque-change` challenge for the session user with the login state and the `record_rev`
-//   read → 200 `{challenge_id, response, registration_response, expires_at}`.
+//   `opaque-change` challenge for the session user under the id WASM made, with the sealed login
+//   state and the `record_rev` read (as `opaque/login/start`) → 200 `{challenge_id, response, registration_response, expires_at}`.
 // - `opaque/password/change`: strict decode with the new `upload` checked by opaque-ke first
 //   (400, nothing consumed; a malformed challenge id is 401) → live session (401) → the session
 //   user's record (401 if none) → consume the challenge atomically (401; one without OPAQUE state
@@ -1406,7 +1407,8 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
         try {
           const expiresAt = nowSecs() + CHALLENGE_TTL_SECS;
           const challenge: StoredChallengeDoc = {
-            id: randomB64(16),
+            // The sealed state opens only under this id (R4 I1, D-067).
+            id: started.challengeId,
             nonce: randomB64(32),
             username,
             purpose: "opaque-login",
@@ -1445,6 +1447,7 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
           stored.purpose,
           stored.expiresAt,
           stored.opaque.state,
+          stored.opaque.recordRev,
           record === null ? undefined : json,
           nowSecs(),
         );
@@ -1496,7 +1499,7 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
         try {
           const expiresAt = nowSecs() + CHALLENGE_TTL_SECS;
           const challenge: StoredChallengeDoc = {
-            id: randomB64(16),
+            id: started.challengeId,
             nonce: randomB64(32),
             username,
             purpose: "opaque-change",
@@ -1543,6 +1546,7 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
           stored.purpose,
           stored.expiresAt,
           stored.opaque.state,
+          stored.opaque.recordRev,
           record === null ? undefined : JSON.stringify(record),
           nowSecs(),
         );

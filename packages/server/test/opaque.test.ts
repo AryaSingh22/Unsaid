@@ -354,6 +354,56 @@ describe("OPAQUE /opaque/login/finish failures are the uniform 401", () => {
     expect((await h.post("/opaque/login/finish", { challenge_id: "AAAA" })).status).toBe(400);
   });
 
+  it("the stored login state is sealed: a DB reader learns no MAC, and a swapped, edited or re-bound state is the uniform 401 (R4 I1, D-067)", async () => {
+    const h = await opaqueHarness();
+    expect((await opaqueRegister(h, "alice")).status).toBe(202);
+    await h.activate("alice");
+    const challenges = h.db.collection<{ _id: string; opaque_state?: string; opaque_record_rev?: number | null }>(
+      "unsaid_challenges",
+    );
+    const started = async () => {
+      const s = await opaqueStart(h, "alice", PASSWORD);
+      const { finalization } = clientFinish(s, "alice");
+      const row = await challenges.findOne({ _id: s.challengeId });
+      return { id: s.challengeId, finalization: finalization ?? "", state: row?.opaque_state ?? "" };
+    };
+    const finish = (id: string, finalization: string) =>
+      h.post("/opaque/login/finish", { challenge_id: id, username: "alice", finalization });
+
+    // A read-only DB attacker sees only ciphertext: the expected client MAC (= the honest
+    // finalization) is not in the stored state, so the S20a attack (post it as the finalization)
+    // has nothing to post.
+    const a = await started();
+    const mac = Buffer.from(a.finalization, "base64url");
+    expect(mac.length).toBe(64);
+    expect(Buffer.from(a.state, "base64url").includes(mac)).toBe(false);
+
+    // Two live logins with their states swapped: neither opens.
+    const b = await started();
+    await challenges.updateOne({ _id: a.id }, { $set: { opaque_state: b.state } });
+    await challenges.updateOne({ _id: b.id }, { $set: { opaque_state: a.state } });
+    for (const s of [a, b]) {
+      const r = await finish(s.id, s.finalization);
+      expect([r.status, r.text]).toEqual([401, UNIFORM_401]);
+    }
+    // An edited state, and a state whose record revision was rewritten: neither opens.
+    const c = await started();
+    const edited = Buffer.from(c.state, "base64url");
+    edited[30] = (edited[30] ?? 0) ^ 1;
+    await challenges.updateOne({ _id: c.id }, { $set: { opaque_state: edited.toString("base64url") } });
+    expect((await finish(c.id, c.finalization)).status).toBe(401);
+    const d = await started();
+    await challenges.updateOne({ _id: d.id }, { $set: { opaque_record_rev: 7 } });
+    expect((await finish(d.id, d.finalization)).status).toBe(401);
+    // The logs say why, without the state.
+    const reasons = h.logs.filter((e) => e.event === "opaque_login_finish").map((e) => e.reason);
+    expect(reasons.filter((r) => r === "invalid credentials: OPAQUE login state rejected").length).toBe(4);
+    expect(JSON.stringify(h.logs)).not.toContain(a.state);
+    // The honest path still works.
+    const e = await started();
+    expect((await finish(e.id, e.finalization)).status).toBe(200);
+  });
+
   it("a record that changed between start and finish ends the login", async () => {
     const h = await alice();
     const a = await aliceStarted(h);

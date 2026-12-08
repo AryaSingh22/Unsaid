@@ -118,16 +118,19 @@ const results = [];
   const start = wasm.decodeOpaqueLoginStartRequest(startBody);
   const started = ctx.opaqueLoginStart(start, rec);
   start.free();
+  // The sealed state opens only under the id WASM made and the record's revision (R4 I1, D-067).
   const state = started.state;
+  const challengeId = started.challengeId;
+  const recordRev = JSON.parse(rec).record_rev;
   const finalization = wasm.opaqueLoginFinish(login, pw, REALM, USER, started.response);
   started.free();
   pw.free();
-  const finishBody = body({ challenge_id: CHALLENGE_ID, username: USER, finalization });
+  const finishBody = body({ challenge_id: challengeId, username: USER, finalization });
   results.push(
     time("mode3 opaque/login/finish", () => {
       const finish = wasm.decodeOpaqueLoginFinishRequest(finishBody);
       try {
-        ctx.verifyOpaqueLogin(finish, CHALLENGE_ID, USER, "opaque-login", NOW + 60, state, rec, NOW);
+        ctx.verifyOpaqueLogin(finish, challengeId, USER, "opaque-login", NOW + 60, state, recordRev, rec, NOW);
       } finally {
         finish.free();
       }

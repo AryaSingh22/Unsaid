@@ -214,7 +214,6 @@ fn opaque_register_and_login_under_node() {
         opaque_login_start, opaque_register_finish, opaque_register_start,
     };
     const REALM: &str = "example.com";
-    const CID: &str = "ICEiIyQlJicoKSorLC0uLw";
     let mut ctx = ServerContext::new(REALM, ORIGIN, false, vec![0x42; 32], None, None).unwrap();
     ctx.set_opaque_server_setup(generate_opaque_server_setup())
         .unwrap();
@@ -246,17 +245,20 @@ fn opaque_register_and_login_under_node() {
         let req = decode_opaque_login_start_request(body.as_bytes()).unwrap();
         let started = ctx.opaque_login_start(&req, Some(record.clone())).unwrap();
         let fin = opaque_login_finish(client, &p, REALM, "alice", &started.response())?;
+        // The state is sealed to the challenge id WASM made (R4 I1, D-067).
+        let cid = started.challenge_id();
         let body =
-            serde_json::json!({"challenge_id": CID, "username": "alice", "finalization": fin})
+            serde_json::json!({"challenge_id": cid, "username": "alice", "finalization": fin})
                 .to_string();
         let finish = decode_opaque_login_finish_request(body.as_bytes()).unwrap();
         ctx.verify_opaque_login(
             &finish,
-            CID,
+            &cid,
             "alice",
             "opaque-login",
             NOW + 60.0,
             &started.state(),
+            Some(0.0),
             Some(record.clone()),
             NOW,
         )

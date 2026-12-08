@@ -222,7 +222,8 @@ export class MockServer {
           const stored = this.records.get(username);
           const started = this.ctx.opaqueLoginStart(start, stored);
           try {
-            const id = random(16);
+            // The sealed state opens only under the id WASM made (R4 I1, D-067).
+            const id = started.challengeId;
             const expiresAt = this.now + 60;
             const rev = stored === undefined ? null : ((JSON.parse(stored) as { record_rev: number }).record_rev);
             this.challenges.set(id, { nonce: random(32), username, purpose: "opaque-login", expiresAt, opaque: { state: started.state, rev } });
@@ -241,7 +242,7 @@ export class MockServer {
           this.challenges.delete(finish.challengeId);
           if (c?.opaque === undefined) return json(401, { error: "invalid_credentials" });
           const stored = this.records.get(finish.username);
-          this.ctx.verifyOpaqueLogin(finish, finish.challengeId, c.username, c.purpose, c.expiresAt, c.opaque.state, stored, this.now);
+          this.ctx.verifyOpaqueLogin(finish, finish.challengeId, c.username, c.purpose, c.expiresAt, c.opaque.state, c.opaque.rev, stored, this.now);
           this.session = finish.username;
           return json(200, { status: "ok" });
         } finally {
@@ -256,7 +257,7 @@ export class MockServer {
           if (username === undefined || stored === undefined) return json(401, { error: "invalid_credentials" });
           const started = this.ctx.opaqueChangeStart(start, username, stored);
           try {
-            const id = random(16);
+            const id = started.challengeId;
             const expiresAt = this.now + 60;
             const rev = (JSON.parse(stored) as { record_rev: number }).record_rev;
             this.challenges.set(id, { nonce: random(32), username, purpose: "opaque-change", expiresAt, opaque: { state: started.state, rev } });
@@ -282,7 +283,7 @@ export class MockServer {
           this.challenges.delete(change.challengeId);
           if (c?.opaque === undefined) return json(401, { error: "invalid_credentials" });
           const current = this.records.get(username);
-          this.ctx.verifyOpaqueChange(change, username, change.challengeId, c.username, c.purpose, c.expiresAt, c.opaque.state, current, this.now);
+          this.ctx.verifyOpaqueChange(change, username, change.challengeId, c.username, c.purpose, c.expiresAt, c.opaque.state, c.opaque.rev, current, this.now);
           const record = JSON.parse(current ?? "{}") as Record<string, unknown>;
           if (record["record_rev"] !== c.opaque.rev) return json(401, { error: "invalid_credentials" });
           this.records.set(username, swapped(record, JSON.parse(change.newRecord) as Record<string, unknown>));
