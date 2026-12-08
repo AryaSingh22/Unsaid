@@ -415,7 +415,7 @@ Mitigations: upgrade at login (§9.5); an operator command (S33a, D-061; not bui
 ### 10.4 Rate limiting and lockout (NIST SP 800-63B-4 aligned)
 - Per account: after 5 consecutive failures, exponential backoff starting at 1 s, doubling, capped at 15 min.
 - Per account: at 50 consecutive failures → `locked`, unlock only through the email flow (password reset, §9.4). Every account has an email (§7), so every lock can be lifted by its owner. (NIST caps consecutive failures at 100 before the verifier must act.)
-- Per IP: token bucket on `login/start`, `register`, `password/reset/request` and `legacy/login` (default 30/min), configurable; OPAQUE adds `/opaque/register/start` and `/opaque/password/reset/start` (§11).
+- Per IP: token bucket on `login/start`, `register`, `password/reset/request` and `legacy/login` (default 30/min), configurable; OPAQUE adds `/opaque/register/start`, `/opaque/login/start` and `/opaque/password/reset/start` (§11), each with its own bucket (an OPAQUE login passes `login/start` too, so sharing would halve it, R4 M2, D-069).
 - **Every proof verification counts** toward the per-account counter: `login/finish`, `password/change`, `upgrade`, and `legacy/login` failures (D-026). A stolen session therefore gets no free guesses through the change flow.
 - **Enforcement is at the verifying endpoint, atomically:** increment the counter *before* verifying (one atomic update that also returns the current backoff state); if backoff is active, fail without verifying; on success reset the counter. Parallel requests with pre-fetched challenges cannot bypass backoff.
 - `login/start` and `password/change/start` keep issuing challenges during backoff (refusing them would be a second, observable signal); the limit is enforced at finish.

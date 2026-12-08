@@ -264,9 +264,10 @@ export interface SessionStore {
 }
 
 /**
- * Endpoints with a per-IP token bucket (D-041, SPEC §10.4). `opaque/login/start` shares
- * `login_start` and `opaque/register/finish` shares `register`; `opaque/register/start` (an OPRF
- * evaluation) has its own (D-063), and so has `opaque/password/reset/start` (R4 C1, D-066).
+ * Endpoints with a per-IP token bucket (D-041, SPEC §10.4). `opaque/register/finish` shares
+ * `register`; `opaque/register/start` (an OPRF evaluation) has its own (D-063), and so have
+ * `opaque/password/reset/start` (R4 C1, D-066) and `opaque/login/start` (R4 M2, D-069: an OPAQUE
+ * login also passes `login/start`, so a shared bucket halved OPAQUE logins per address).
  */
 export type IpEndpoint =
   | "register"
@@ -274,7 +275,8 @@ export type IpEndpoint =
   | "reset_request"
   | "legacy_login"
   | "opaque_register_start"
-  | "opaque_reset_start";
+  | "opaque_reset_start"
+  | "opaque_login_start";
 
 /** Per-IP bucket size: `capacity` requests per `periodSecs` (SPEC §10.4). */
 export interface IpRate {

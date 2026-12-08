@@ -443,6 +443,24 @@ describe("OPAQUE requests, logs and options", () => {
     expect((await h.post("/opaque/register/finish", { username: "alice", email: "a@example.com", upload: "AAAA" })).status).toBe(400);
   });
 
+  it("an OPAQUE login takes one token from its own bucket, not a second login_start token (R4 M2, D-069)", async () => {
+    const h = await opaqueHarness({ rateLimit: { ip: { capacity: 2, periodSecs: 60 } } });
+    expect((await opaqueRegister(h, "alice")).status).toBe(202);
+    await h.activate("alice");
+    // The client's full path: `login/start` (learns the mode), then the OPAQUE login.
+    for (let i = 0; i < 2; i++) {
+      expect((await h.post("/login/start", { username: "alice" })).status).toBe(200);
+      expect((await opaqueLogin(h, "alice")).status).toBe(200);
+    }
+    // Each bucket held two tokens and both are now spent.
+    expect((await h.post("/login/start", { username: "alice" })).status).toBe(429);
+    const pw = normalizePassword(PASSWORD);
+    const login = opaqueLoginStart(pw);
+    expect((await h.post("/opaque/login/start", { username: "alice", request: login.message })).status).toBe(429);
+    login.free();
+    pw.free();
+  });
+
   it("logs no OPAQUE message or state, a user_ref before and a user_id after authentication", async () => {
     const h = await opaqueHarness();
     expect((await opaqueRegister(h, "alice")).status).toBe(202);

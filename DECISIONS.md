@@ -517,6 +517,14 @@ Consequences: R4 checklist item 6 is closed. Result: `cargo +nightly-2026-10-11 
 
 ---
 
+## D-069 — R4f minor findings: own per-IP bucket for `/opaque/login/start` (M2); what else was done and deferred
+Date: 2026-12-09 · Session: R4f · Status: accepted (M2 adds an `IpEndpoint` value and changes which bucket one route takes; no wire format, transcript, primitive or crate changed)
+Context: R4 lists seven minor findings; the owner's instruction was to fix minor ones only if trivial.
+Decision: **M2 (trivial, done):** `/opaque/login/start` takes from its own per-IP bucket `opaque_login_start` instead of `login_start`. Every OPAQUE login passes `/login/start` first (to learn the mode, D-063 (4)), so sharing the bucket gave users behind one address half the OPAQUE logins per minute. Each OPAQUE login still stores one unused Schnorr challenge at `/login/start` (60 s TTL), which is accepted: skipping it would need the client to know the mode in advance. SPEC §10.4 lists the OPAQUE buckets.
+Consequences: test `packages/server/test/opaque.test.ts` ("an OPAQUE login takes one token from its own bucket"): with capacity 2, two full OPAQUE logins succeed, then both buckets are empty.
+
+---
+
 ## Open questions (resolve in the session named)
 - ~~Q1 (S03): Does `precis-profiles` cover OpaqueString fully and compile to WASM?~~ Resolved in S03: yes (D-034).
 - Q2 (S12): Do kdf_v1 parameters meet ≤ 1.5 s on a mid-range Android? If not: lower, keep, or offer per-deployment config? *S12 (D-045 (6)): desktop 58 ms median; emulated 4–6× slower CPU 270–323 ms; real-device row still pending in `docs/benchmarks.md`. S21 (D-065): Mode 1 and Mode 3 37 / 35 ms desktop, 185–291 ms emulated; bcrypt wrap at cost 12 1.4–2.3 s emulated: measure it on the phone too.*

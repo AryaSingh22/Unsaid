@@ -83,7 +83,7 @@
 // - `opaque/register/finish`: per-IP bucket `register` (429) → strict decode, normalization, the
 //   `RegistrationUpload` (400) → then exactly `register`'s path from the fresh verification token
 //   on, with an `opaque-v1` record (`opaque_record`) → 202 `check_email`.
-// - `opaque/login/start`: per-IP bucket `login_start` (429) → strict decode, normalization, the
+// - `opaque/login/start`: per-IP bucket `opaque_login_start` (429; its own, R4 M2, D-069) → strict decode, normalization, the
 //   `CredentialRequest`'s encoding (400) → **count the attempt here** (429 during backoff; the
 //   start that reaches the lock threshold locks the record first), because an OPAQUE client
 //   checks the password itself and a guesser never needs `finish` (D-063) → load the record →
@@ -1389,7 +1389,8 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
 
     // POST /opaque/login/start: counted here (D-063); the record's or the dummy's response.
     post("/opaque/login/start", "opaque_login_start", async (body, c, _req, res) => {
-      await takeIpToken("login_start", c);
+      // Its own bucket: the client already spent a `login_start` token on `/login/start` (R4 M2).
+      await takeIpToken("opaque_login_start", c);
       const start = decodeOpaqueLoginStartRequest(body);
       try {
         const username = start.username;
