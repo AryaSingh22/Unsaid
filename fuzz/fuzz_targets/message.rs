@@ -1,6 +1,6 @@
-//! §8.4 message bodies (SPEC §8.4, §8.5, §16; D-037 (a)): `register`, `login/start`,
-//! `login/finish` and `legacy/login` requests, the token form of `upgrade`, and the `login/start`
-//! response, decoded with `decode_request` exactly as the server does. The two-form `upgrade`
+//! §8.4 message bodies (SPEC §8.4, §8.5, §16; D-037 (a)): `register`, `verify`, `login/start`,
+//! `login/finish`, `password/change`, `password/reset/request`, `password/reset/complete` and
+//! `legacy/login` requests, both forms of `upgrade` (R3 M9), and the `login/start` response, decoded with `decode_request` exactly as the server does. The two-form `upgrade`
 //! body (`UpgradeBody`) is checked for no-panic and 400-only.
 //!
 //! Oracles for each type: decoding never panics; a rejection is always `400 invalid_request`;
@@ -19,8 +19,9 @@ use serde_json::Value;
 use unsaid_core::Timestamp;
 use unsaid_server::{
     InMemoryChallengeStore, InMemoryRateLimiter, InMemoryUserStore, LegacyLoginRequest,
-    LoginFinishRequest, LoginStartRequest, LoginStartResponse, ManualClock, RegisterRequest,
-    Server, ServerConfig, ServerSecret, UpgradeBody, UpgradeTokenRequest, decode_request,
+    LoginFinishRequest, LoginStartRequest, LoginStartResponse, ManualClock, PasswordChangeRequest,
+    PasswordResetCompleteRequest, PasswordResetRequest, RegisterRequest, Server, ServerConfig,
+    ServerSecret, UpgradeBody, UpgradeRequest, UpgradeTokenRequest, VerifyRequest, decode_request,
 };
 
 type FuzzServer =
@@ -68,6 +69,11 @@ fuzz_target!(|data: &[u8]| {
     let _ = check::<LoginStartResponse>(data, as_value.as_ref());
     let _ = check::<LegacyLoginRequest>(data, as_value.as_ref());
     let _ = check::<UpgradeTokenRequest>(data, as_value.as_ref());
+    let _ = check::<VerifyRequest>(data, as_value.as_ref());
+    let _ = check::<PasswordChangeRequest>(data, as_value.as_ref());
+    let _ = check::<PasswordResetRequest>(data, as_value.as_ref());
+    let _ = check::<PasswordResetCompleteRequest>(data, as_value.as_ref());
+    let _ = check::<UpgradeRequest>(data, as_value.as_ref());
     if let Err(e) = decode_request::<UpgradeBody>(data) {
         assert_eq!(e.status(), 400, "decode failures are 400");
     }
