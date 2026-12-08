@@ -75,6 +75,17 @@
 //   of the address dies too) → the token's record by user id (401 if gone) → compare-and-swap on
 //   its `record_rev`, setting `active` (409 if lost; the token stays consumed) → clear the
 //   counter → revoke every session of the user → 200 `ok`, no session (SPEC §9.4, OQ-22).
+//
+// Sessions and record swaps (R3 I1, D-056). Every new session is bound to the `record_rev` its
+// request verified (`login/finish`, `legacy/login`) or wrote (`password/change`: the swapped
+// revision): after `sessions.create` the router re-reads the record by `user_id`, and if the
+// revision moved (a change, reset, upgrade or lock landed meanwhile) it revokes the new session
+// and answers the uniform 401, so the cookie never leaves the server. Every swap bumps
+// `record_rev` before its `revokeAllForUser`, so a session either exists when that revocation
+// runs or sees the new revision: no session verified against an old password survives the swap.
+// After a successful swap, `revokeAllForUser` is retried (3 attempts) before answering; if it
+// still fails, the answer is a 500 with reason `session revocation failed after swap`. The Rust
+// `Server` has no sessions, so this rule belongs to the transports, i.e. here.
 
 import { randomBytes } from "node:crypto";
 
@@ -260,6 +271,8 @@ const DEFAULT_IDLE_SECS = 2 * 60 * 60;
 /** Bounds that keep the bucket arithmetic exact in a double (capacity · period < 2^53). */
 const MAX_RATE_FIELD = 1_000_000;
 const MAX_SESSION_SECS = 366 * 24 * 60 * 60;
+/** Attempts at `revokeAllForUser` after a successful swap before answering 500 (R3 I1). */
+const REVOKE_ATTEMPTS = 3;
 
 /** What `requireSession()` needs from a router. */
 interface SessionHandle {
@@ -687,8 +700,13 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
     return record;
   };
 
-  /** A fresh session for `userId`: stores its hash and returns the `Set-Cookie` value. */
-  const newSession = async (userId: string): Promise<string> => {
+  /**
+   * A fresh session for `userId`, bound to the record revision `rev` the request verified or
+   * wrote (R3 I1, D-056): stores the session, then re-reads the record; if `record_rev` is no
+   * longer `rev` (a change, reset, upgrade or lock landed meanwhile), revokes the session and
+   * throws the uniform 401. Returns the `Set-Cookie` value.
+   */
+  const newSessionAt = async (userId: string, rev: number): Promise<string> => {
     const token = newSessionToken();
     const t = now();
     await sessions.create({
@@ -698,7 +716,27 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
       absoluteExpiresAt: t + absoluteSecs * 1000,
       idleExpiresAt: t + idleSecs * 1000,
     });
+    const current = await users.findByUserId(userId);
+    if (current === null || current.record_rev !== rev) {
+      await sessions.revoke(token.hash);
+      throw new Fault(401, "invalid_credentials", "record changed during authentication");
+    }
     return sessionCookie(token.value, absoluteSecs);
+  };
+
+  /**
+   * Every session of `userId` ends after a successful swap (SPEC §9.3 M8, §9.4). Retried, because
+   * the swap is already done: answering without it would leave old sessions alive (R3 I1).
+   */
+  const revokeAllAfterSwap = async (userId: string): Promise<void> => {
+    for (let i = 1; ; i++) {
+      try {
+        await sessions.revokeAllForUser(userId);
+        return;
+      } catch {
+        if (i >= REVOKE_ATTEMPTS) throw new Fault(500, "internal_error", "session revocation failed after swap");
+      }
+    }
   };
 
   const app = express() as UnsaidRouter;
@@ -838,12 +876,17 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
       }
       let userId: string;
       let verifiedJson: string;
+      let verifiedRev: number;
       try {
         // One stringify and one record parse on both paths (R2 I1).
         const record = await users.findByUsername(username);
         const json = JSON.stringify(record);
         userId = ctx.verifyLoginProof(finish, challenge, record === null ? undefined : json, nowSecs());
+        // `verifyLoginProof` never accepts a missing record.
+        if (record === null) throw new Fault(500, "internal_error", "verified without a record");
         verifiedJson = json;
+        // The session below is bound to this revision (R3 I1).
+        verifiedRev = record.record_rev;
       } catch (e) {
         // A counted rejection at the threshold locks the record, known name or not (D-041).
         if (attempt.lockIfRejected && classify(e).status === 401) {
@@ -876,7 +919,7 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
       // A fresh token on every login; a session the browser already had is revoked.
       const previous = sessionTokenHash(readSessionCookie(req.headers.cookie) ?? "");
       if (previous !== null) await sessions.revoke(previous);
-      const cookie = await newSession(userId);
+      const cookie = await newSessionAt(userId, verifiedRev);
       emit(c, "ok", { userId });
       res.setHeader("Set-Cookie", cookie);
       res.status(200).json(upgrade === undefined ? { status: "ok" } : { status: "ok", upgrade });
@@ -956,9 +999,10 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
       if (!(await users.swapCredentials(userId, expectedRev, next, rfc3339(nowSecs())))) {
         throw new Fault(409, "conflict", "record changed since verification");
       }
-      // Every session of the user ends, this one included; this browser gets a new token (M8).
-      await sessions.revokeAllForUser(userId);
-      const cookie = await newSession(userId);
+      // Every session of the user ends, this one included; this browser gets a new token (M8),
+      // bound to the revision just written, so a reset landing now still ends it (R3 I1).
+      await revokeAllAfterSwap(userId);
+      const cookie = await newSessionAt(userId, expectedRev + 1);
       emit(c, "ok");
       res.setHeader("Set-Cookie", cookie);
       res.status(200).json({ status: "ok" });
@@ -1054,10 +1098,15 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
         throw new Fault(429, "rate_limited", "account backoff", attempt.retryAfterSecs);
       }
       let userId: string;
+      let verifiedRev: number;
       try {
         // One stringify and one record parse on both paths; one bcrypt (dummy or real).
         const record = await users.findByUsername(username);
         userId = ctx.verifyLegacyLogin(login, record === null ? undefined : JSON.stringify(record));
+        // `verifyLegacyLogin` never accepts a missing record.
+        if (record === null) throw new Fault(500, "internal_error", "verified without a record");
+        // The session below is bound to this revision (R3 I1).
+        verifiedRev = record.record_rev;
       } catch (e) {
         if (attempt.lockIfRejected && classify(e).status === 401) {
           await users.lock(username, rfc3339(nowSecs()));
@@ -1084,7 +1133,7 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
 
       const previous = sessionTokenHash(readSessionCookie(req.headers.cookie) ?? "");
       if (previous !== null) await sessions.revoke(previous);
-      const cookie = await newSession(userId);
+      const cookie = await newSessionAt(userId, verifiedRev);
       emit(c, "ok", { userId });
       res.setHeader("Set-Cookie", cookie);
       res.status(200).json({
@@ -1142,7 +1191,7 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
       }
       // Reset is the email flow that unlocks the account (SPEC §10.4).
       await limits.recordSuccess(record.username);
-      await sessions.revokeAllForUser(userId);
+      await revokeAllAfterSwap(userId);
       // No `user_id`: this is not an authentication (SPEC §10.6), as for `verify`.
       emit(c, "ok");
       // This browser's session (if any) was just revoked: clear its cookie too (R2 M5).

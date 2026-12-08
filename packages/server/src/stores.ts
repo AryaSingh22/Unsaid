@@ -64,7 +64,15 @@ export type ResetIssue =
   | { kind: "capped" }
   | { kind: "unknown" };
 
-/** User records, keyed by normalized username, with a unique normalized email (SPEC §7, §9.1). */
+/**
+ * User records, keyed by normalized username, with a unique normalized email (SPEC §7, §9.1).
+ *
+ * Every write that changes a record's credentials or status (`activate`, `lock`, the swaps)
+ * increments `record_rev` in the same atomic step, and is durable before it resolves: the router
+ * binds each new session to the revision it verified and re-reads it after creating the session
+ * (R3 I1, D-056), so a swap followed by `revokeAllForUser` ends every session verified before it.
+ * `setUpgradeToken` does not change credentials and leaves `record_rev` alone.
+ */
 export interface UserStore {
   /** The record of `username`, or `null`. The router decodes it strictly before use. */
   findByUsername(username: string): Promise<UserRecordDoc | null>;

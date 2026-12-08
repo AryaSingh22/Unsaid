@@ -13,6 +13,7 @@ import {
   unsaidRouter,
   type MongoStores,
   type UnsaidLogEvent,
+  type UnsaidStores,
   type UnsaidMail,
   type UnsaidRouter,
   type UnsaidRouterOptions,
@@ -100,7 +101,14 @@ export interface Harness {
   login(username: string, password: string, opts?: { cookie?: string }): Promise<request.Response>;
 }
 
-export async function harness(opts: Partial<UnsaidRouterOptions> = {}): Promise<Harness> {
+/**
+ * `wrapStores` lets a test interpose on the Mongo stores the router gets (race tests park a store
+ * call; failure tests make one throw). `stores` on the harness stays the unwrapped Mongo stores.
+ */
+export async function harness(
+  opts: Partial<UnsaidRouterOptions> = {},
+  wrapStores?: (stores: MongoStores) => UnsaidStores,
+): Promise<Harness> {
   if (client === undefined) throw new Error("startMongo() first");
   const db = client.db(`unsaid_test_${process.pid}_${dbCounter++}`);
   const stores = mongoStores(db);
@@ -112,7 +120,7 @@ export async function harness(opts: Partial<UnsaidRouterOptions> = {}): Promise<
     realm: REALM,
     expectedOrigin: ORIGIN,
     serverSecret: SECRET,
-    stores,
+    stores: wrapStores === undefined ? stores : wrapStores(stores),
     mail: {
       verifyUrl: VERIFY_URL,
       resetUrl: RESET_URL,
