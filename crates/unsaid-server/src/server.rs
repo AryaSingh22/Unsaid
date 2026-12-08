@@ -589,7 +589,7 @@ where
     /// §10.4); read the record and check the password with one bcrypt and equal work
     /// ([`verify_legacy_login`]: unknown and non-legacy users against a dummy hash; `401`); lock
     /// at the threshold or clear the counter; draw a 32-byte upgrade token and store its SHA-256
-    /// on the record ([`UserStore::set_upgrade_token`], 5 min; `409` if the record changed
+    /// on the record ([`UserStore::set_upgrade_token`], 15 min; `409` if the record changed
     /// meanwhile). The transport then creates the session and answers
     /// [`LegacyLoginSuccess::response`].
     ///

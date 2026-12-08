@@ -5,10 +5,11 @@
 import { createHash } from "node:crypto";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { decodeUserRecord } from "unsaid-wasm";
+import { decodeUserRecord, upgradeTokenTtlSecs } from "unsaid-wasm";
 
 import { KDF, PASSWORD, harness, key, sessionCookieOf, startMongo, stopMongo, type Harness } from "./harness.js";
 import { unsaidRouter, type UnsaidRouterOptions } from "../src/index.js";
+import { newSessionToken } from "../src/session.js";
 
 beforeAll(startMongo);
 afterAll(stopMongo);
@@ -20,6 +21,8 @@ const CAROL_HASH = "$2b$04$EGdrhbKUv8Oc9vGiXX0HQOxSg445d458Muh7DAHskb6QbtCvdxcie
 const DAVE_PASSWORD = "password";
 const DAVE_HASH = "$2a$04$UuTkLRZZ6QofpDOlMz32MuuxEHA43WOemOYHPz6.SjsVsyO1tDU96";
 const NEW_SALT = "BwcHBwcHBwcHBwcHBwcHBw";
+/** The upgrade token's lifetime (SPEC §9.6 step 3: 15 min, D-058). */
+const TOKEN_TTL_MS = upgradeTokenTtlSecs() * 1000;
 
 interface LegacyOffer {
   kdf: unknown;
@@ -105,7 +108,8 @@ describe("legacy/login and the token upgrade (SPEC §9.6)", () => {
     expect(offer.kdf).toEqual(KDF);
     expect(offer.mode).toBe("schnorr-v1");
     expect(offer.upgrade_token).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    expect(offer.expires_at).toBe(new Date(h.clock.t + 300_000).toISOString().replace(/\.\d{3}Z$/, "Z"));
+    expect(TOKEN_TTL_MS).toBe(15 * 60 * 1000);
+    expect(offer.expires_at).toBe(new Date(h.clock.t + TOKEN_TTL_MS).toISOString().replace(/\.\d{3}Z$/, "Z"));
     expect((await h.get("/me", cookie)).status).toBe(200);
     // Only the token's SHA-256 is stored, on the record; the record is still legacy.
     const stored = await users(h).findOne({ username: "carol" });
@@ -180,8 +184,8 @@ describe("legacy/login and the token upgrade (SPEC §9.6)", () => {
     const carol2 = await legacyOk(h);
     expect((await h.post("/upgrade", body, { cookie: carol.cookie })).status).toBe(401);
 
-    // Dead at exactly 5 minutes.
-    h.clock.t += 300_000;
+    // Dead at exactly 15 minutes.
+    h.clock.t += TOKEN_TTL_MS;
     const late = await h.post(
       "/upgrade",
       { upgrade_token: carol2.offer.upgrade_token, new: carolNew() },
@@ -192,7 +196,7 @@ describe("legacy/login and the token upgrade (SPEC §9.6)", () => {
     expect(still?.["legacy_hash"]).toBe(CAROL_HASH);
 
     // Dave's own token works with his session.
-    h.clock.t -= 300_000;
+    h.clock.t -= TOKEN_TTL_MS;
     const daveNew = { salt: NEW_SALT, kdf: KDF, public_key: key(DAVE_PASSWORD, "dave", NEW_SALT).publicKey };
     const ok = await h.post("/upgrade", { upgrade_token: dave.offer.upgrade_token, new: daveNew }, { cookie: dave.cookie });
     expect(ok.status).toBe(200);
@@ -250,13 +254,44 @@ describe("legacy/login and the token upgrade (SPEC §9.6)", () => {
     expect((await h.start("carol")).mode).toBe("legacy-bcrypt");
   });
 
-  it("asks the second-factor hook; a second factor means no cookie and no token", async () => {
+  it("asks the second-factor hook; a second factor means no cookie, but the token comes along (R3 I3)", async () => {
     const h = await legacyHarness({ onPrimaryAuthSuccess: async () => "require_second_factor" });
     const r = await legacyLogin(h, "carol", CAROL_PASSWORD);
     expect(r.status).toBe(200);
-    expect(r.text).toBe('{"status":"second_factor_required"}');
     expect(sessionCookieOf(r)).toBeUndefined();
-    expect(await users(h).findOne({ username: "carol" })).not.toHaveProperty("upgrade_token_hash");
+    const body = r.body as { status: string; upgrade: LegacyOffer };
+    expect(Object.keys(body).sort()).toEqual(["status", "upgrade"]);
+    expect(body.status).toBe("second_factor_required");
+    expect(Object.keys(body.upgrade).sort()).toEqual(["expires_at", "kdf", "mode", "upgrade_token"]);
+    expect(body.upgrade.mode).toBe("schnorr-v1");
+    const stored = await users(h).findOne({ username: "carol" });
+    expect(stored?.["upgrade_token_hash"]).toBe(createHash("sha256").update(Buffer.from(body.upgrade.upgrade_token, "base64url")).digest("base64url"));
+    const up = { upgrade_token: body.upgrade.upgrade_token, new: carolNew() };
+
+    // The token alone grants nothing: without a session, or with another user's, it is the 401.
+    expect((await h.post("/upgrade", up)).status).toBe(401);
+    const dave = await h.post("/legacy/login", { username: "dave", password: DAVE_PASSWORD });
+    expect(dave.status).toBe(200);
+    expect((await h.post("/upgrade", up, { cookie: sessionCookieOf(dave) ?? "" })).status).toBe(401);
+    expect((await users(h).findOne({ username: "carol" }))?.["mode"]).toBe("legacy-bcrypt");
+
+    // Once the second factor has created Carol's session (OQ-18; here, written to the store as
+    // the app's second-factor step would), the token migrates the account within its lifetime.
+    const t = newSessionToken();
+    await h.stores.sessions.create({
+      tokenHash: t.hash,
+      userId: String(stored?.["user_id"]),
+      createdAt: h.clock.t,
+      absoluteExpiresAt: h.clock.t + 3_600_000,
+      idleExpiresAt: h.clock.t + 3_600_000,
+    });
+    h.clock.t += TOKEN_TTL_MS - 1000;
+    const ok = await h.post("/upgrade", up, { cookie: `__Host-unsaid_session=${t.value}` });
+    expect(ok.status).toBe(200);
+    const after = await users(h).findOne({ username: "carol" });
+    expect(after?.["mode"]).toBe("schnorr-v1");
+    expect(after).not.toHaveProperty("legacy_hash");
+    expect(after).not.toHaveProperty("upgrade_token_hash");
   });
 
   it("a reset drops the legacy hash and any upgrade token", async () => {

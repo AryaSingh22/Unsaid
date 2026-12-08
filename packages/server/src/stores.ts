@@ -43,7 +43,7 @@ export interface NewCredentials {
 export interface UpgradeToken {
   /** base64url SHA-256 of the 32-byte token. The token itself is never stored. */
   tokenHash: string;
-  /** RFC 3339: legacy login time + 5 min (`upgradeTokenTtlSecs()`). Dead from this instant on. */
+  /** RFC 3339: legacy login time + 15 min (`upgradeTokenTtlSecs()`). Dead from this instant on. */
   expiresAt: string;
 }
 

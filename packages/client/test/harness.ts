@@ -57,6 +57,8 @@ export class MockServer {
   readonly calls: Call[] = [];
   readonly overrides = new Map<string, Override>();
   now = Math.floor(Date.now() / 1000);
+  /** As if `onPrimaryAuthSuccess` asked for a second factor on `legacy/login` (D-058). */
+  secondFactor = false;
 
   /** `defaultKdf` (JSON): the server's current default; records below it are offered upgrades. */
   constructor(defaultKdf?: string) {
@@ -165,15 +167,16 @@ export class MockServer {
         try {
           const username = login.username;
           this.ctx.verifyLegacyLogin(login, this.records.get(username));
-          this.session = username;
           const token = random(32);
           this.upgradeTokens.set(this.#tokenHash(token), username);
+          // With a second factor: the token, but no session yet (SPEC §9.6, D-058).
+          if (!this.secondFactor) this.session = username;
           return json(200, {
-            status: "ok",
+            status: this.secondFactor ? "second_factor_required" : "ok",
             upgrade: {
               kdf: JSON.parse(this.ctx.defaultKdf),
               upgrade_token: token,
-              expires_at: rfc3339(this.now + 300),
+              expires_at: rfc3339(this.now + wasm.upgradeTokenTtlSecs()),
               mode: "schnorr-v1",
             },
           });

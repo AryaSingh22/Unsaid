@@ -164,6 +164,11 @@ export interface UnsaidClient {
    * posts it with the one-time upgrade token; from then on the account logs in with proofs
    * only. As above, a failed upgrade does not fail the login.
    *
+   * If such a legacy login answers `second_factor_required`, the server still sends the token
+   * (D-058): the client derives the new key at once (the password leaves the worker as usual)
+   * and keeps only the public new record and the token. Once the app's second factor has
+   * created the session, call {@link UnsaidClient.finishUpgrade} to migrate the account.
+   *
    * An account wrapped by `tools/migrate-bcrypt` (`login/start` answers `schnorr-bcrypt-wrap-v1`
    * with `bcrypt: {cost, salt}`, SPEC §9.6) logs in with a proof as usual; the worker derives its
    * key from bcrypt of the password as typed (not normalized; nothing is sent). The server then
@@ -191,7 +196,17 @@ export interface UnsaidClient {
    * expired; `conflict` means the account changed meanwhile: request a new link.
    */
   completeReset(input: CompleteResetInput): Promise<CompleteResetResult>;
-  /** Terminates the worker. Later calls start a new one. */
+  /**
+   * Finishes a legacy account's migration after a second factor (SPEC §9.6, D-058): when the
+   * last `login` was a legacy login that answered `second_factor_required`, posts the held
+   * upgrade token with the new record to `upgrade`, under the session the second factor
+   * created. The token lives 15 minutes from the legacy login. Resolves `true` if the account
+   * now logs in with proofs, `false` if nothing was held or the upgrade failed (the account then
+   * stays legacy, and its next login goes through `legacy/login` again). Never rejects. What it
+   * holds is dropped by this call, by the next `login` and by `close`.
+   */
+  finishUpgrade(): Promise<boolean>;
+  /** Terminates the worker and drops a held legacy upgrade. Later calls start a new one. */
   close(): void;
 }
 
@@ -284,6 +299,11 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
   const allowLegacyLogin = options.legacyLogin === true;
   /** The normalized username of the last successful `login` (public; for `changePassword`). */
   let signedIn: string | undefined;
+  /**
+   * A legacy upgrade waiting for a second factor (D-058): the token (a secret, usable only under
+   * the token user's session) and the already derived, public new record. No password.
+   */
+  let heldUpgrade: { token: string; next: Record<string, unknown> } | undefined;
 
   /** POSTs `body` and returns the parsed JSON of an `expected`-status answer. */
   async function post(path: string, body: Record<string, unknown>, expected: number): Promise<unknown> {
@@ -364,33 +384,50 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
     const body = await post("/legacy/login", { username, password }, 200);
     const { result, upgrade } = decodeLegacyLogin(body);
     signedIn = username;
-    if (result.status === "ok" && upgrade !== undefined) {
-      await tryLegacyUpgrade(ticket, upgrade);
+    if (upgrade !== undefined) {
+      const prepared = await prepareLegacyUpgrade(ticket, upgrade);
+      if (prepared !== undefined) {
+        // With a second factor there is no session yet: hold it for `finishUpgrade` (D-058).
+        if (result.status === "ok") await sendLegacyUpgrade(prepared);
+        else heldUpgrade = prepared;
+      }
     }
     return result;
   }
 
   /**
-   * Runs a token-authorized upgrade (SPEC §9.6 step 4). Never throws: on any failure the record
-   * stays `legacy-bcrypt` and the next login goes through `legacy/login` again.
+   * Derives the new record of a token-authorized upgrade (SPEC §9.6 step 4) from the ticket's
+   * password, freeing it. Never throws: a bad offer or a failed derivation is `undefined`.
    */
-  async function tryLegacyUpgrade(ticket: number, raw: unknown): Promise<void> {
+  async function prepareLegacyUpgrade(
+    ticket: number,
+    raw: unknown,
+  ): Promise<{ token: string; next: Record<string, unknown> } | undefined> {
     try {
       const offer = decodeLegacyUpgradeOffer(raw);
       const salt = toBase64Url(crypto.getRandomValues(new Uint8Array(16)));
       // `register` derives the new key from the ticket's password and frees it.
       const { publicKey } = await engine.call("register", { ticket, realm, salt, kdf: offer.kdf });
-      const body = await post(
-        "/upgrade",
-        {
-          upgrade_token: offer.upgradeToken,
-          new: { salt, kdf: JSON.parse(offer.kdf) as unknown, public_key: publicKey },
-        },
-        200,
-      );
-      decodeUpgrade(body);
+      return {
+        token: offer.upgradeToken,
+        next: { salt, kdf: JSON.parse(offer.kdf) as unknown, public_key: publicKey },
+      };
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Posts a token-authorized upgrade. Never throws: on any failure the record stays
+   * `legacy-bcrypt` and the next login goes through `legacy/login` again.
+   */
+  async function sendLegacyUpgrade(up: { token: string; next: Record<string, unknown> }): Promise<boolean> {
+    try {
+      decodeUpgrade(await post("/upgrade", { upgrade_token: up.token, new: up.next }, 200));
+      return true;
     } catch {
       // Deliberately ignored: the login itself succeeded.
+      return false;
     }
   }
 
@@ -427,6 +464,7 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
       if (!isObject(input)) {
         throw new UnsaidClientError("invalid_config");
       }
+      heldUpgrade = undefined;
       const prepared = await prepare(input.username, input.password);
       const ticket = prepared.ticket;
       // Only a `legacy-bcrypt` account needs the password as typed (SPEC §9.6): held until
@@ -566,7 +604,14 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
       return decodeCompleteReset(body);
     },
 
+    async finishUpgrade() {
+      const held = heldUpgrade;
+      heldUpgrade = undefined;
+      return held === undefined ? false : sendLegacyUpgrade(held);
+    },
+
     close() {
+      heldUpgrade = undefined;
       engine.close();
     },
   };

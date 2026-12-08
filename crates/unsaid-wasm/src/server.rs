@@ -302,7 +302,7 @@ pub fn decode_legacy_login_request(body: Vec<u8>) -> Result<LegacyLogin, WasmErr
     Ok(LegacyLogin { req, username })
 }
 
-/// How long an upgrade token lives, in seconds (5 min, SPEC §9.6 step 3). The transport stores
+/// How long an upgrade token lives, in seconds (15 min, SPEC §9.6 step 3). The transport stores
 /// `now + upgradeTokenTtlSecs()` as the token's deadline.
 #[wasm_bindgen(js_name = upgradeTokenTtlSecs)]
 pub fn upgrade_token_ttl_secs() -> f64 {

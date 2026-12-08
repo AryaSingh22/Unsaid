@@ -63,6 +63,61 @@ describe("the legacyLogin option (R3 I2, D-057)", () => {
   });
 });
 
+describe("a legacy login with a second factor (R3 I3, D-058)", () => {
+  it("holds no password, then finishUpgrade migrates the account once the session exists", async () => {
+    const { server, worker, client } = setup();
+    server.secondFactor = true;
+    await expect(client.login({ username: "carol", password: CAROL_PASSWORD })).resolves.toEqual({
+      status: "second_factor_required",
+    });
+    // The new key is already derived: the worker holds nothing, and no upgrade was sent yet.
+    expect(worker.engine.held).toBe(0);
+    expect(server.calls.map((c) => c.path)).toEqual(["/login/start", "/legacy/login"]);
+    expect(record(server)["mode"]).toBe("legacy-bcrypt");
+
+    // The app's second factor creates the session; then the held upgrade goes out.
+    server.session = "carol";
+    await expect(client.finishUpgrade()).resolves.toBe(true);
+    expect(server.calls.map((c) => c.path)).toEqual(["/login/start", "/legacy/login", "/upgrade"]);
+    const [up] = server.bodies("/upgrade");
+    expect(Object.keys(up ?? {}).sort()).toEqual(["new", "upgrade_token"]);
+    expect(server.calls.at(-1)?.body).not.toContain(CAROL_PASSWORD);
+    expect(record(server)).toMatchObject({ mode: "schnorr-v1" });
+    expect(record(server)).not.toHaveProperty("legacy_hash");
+    // Used once; then nothing is held.
+    await expect(client.finishUpgrade()).resolves.toBe(false);
+    expect(server.calls).toHaveLength(3);
+
+    // The next login is a proof.
+    server.calls.length = 0;
+    await expect(client.login({ username: "carol", password: CAROL_PASSWORD })).resolves.toEqual({ status: "ok" });
+    expect(server.calls.map((c) => c.path)).toEqual(["/login/start", "/login/finish"]);
+  });
+
+  it("finishUpgrade without a held upgrade, or after close, resolves false and sends nothing", async () => {
+    const { server, client } = setup();
+    await expect(client.finishUpgrade()).resolves.toBe(false);
+    expect(server.calls).toHaveLength(0);
+
+    server.secondFactor = true;
+    await client.login({ username: "carol", password: CAROL_PASSWORD });
+    client.close();
+    await expect(client.finishUpgrade()).resolves.toBe(false);
+    expect(server.calls.map((c) => c.path)).toEqual(["/login/start", "/legacy/login"]);
+
+  });
+
+  it("without the second factor's session the server refuses the held token; the account stays legacy", async () => {
+    const { server, client } = setup();
+    server.secondFactor = true;
+    await client.login({ username: "carol", password: CAROL_PASSWORD });
+    expect(server.session).toBeUndefined();
+    await expect(client.finishUpgrade()).resolves.toBe(false);
+    expect(server.calls.map((c) => c.path)).toEqual(["/login/start", "/legacy/login", "/upgrade"]);
+    expect(record(server)["mode"]).toBe("legacy-bcrypt");
+  });
+});
+
 describe("login migrates a legacy-bcrypt account (SPEC §9.6, real bcrypt and proofs)", () => {
   it("logs in once via the legacy path, then only via Unsaid; no bcrypt hash remains", async () => {
     const { server, worker, client } = setup();

@@ -35,7 +35,7 @@
 //! - [`Server::legacy_login`] and [`Server::upgrade_with_token`] (SPEC §9.6 lazy path, D-024,
 //!   D-054): an imported `legacy-bcrypt` record logs in once with its password, checked with
 //!   one bcrypt and equal work ([`verify_legacy_login`]; a dummy hash for everyone else), and
-//!   gets a 32-byte single-use upgrade token (SHA-256 stored on the record, 5 min); the token
+//!   gets a 32-byte single-use upgrade token (SHA-256 stored on the record, 15 min); the token
 //!   form of `upgrade` ([`UpgradeBody`]) then consumes it, swaps the record to `schnorr-v1` and
 //!   deletes the bcrypt hash in one atomic [`UserStore::upgrade_legacy`].
 //! - Instant wrapping (SPEC §9.6, D-055): [`wrap_legacy_record`] turns a `legacy-bcrypt` record

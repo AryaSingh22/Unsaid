@@ -60,9 +60,11 @@
 //   count the attempt (429 during backoff, exactly as `login/finish`) → load the record → one
 //   bcrypt with equal work: the record's `legacy_hash`, or a dummy hash of `legacy.dummyCost` for
 //   unknown and non-legacy users (401; inactive records fail too) → on a counted 401 at the
-//   threshold, lock → clear the counter, ask `onPrimaryAuthSuccess` (`second_factor_required`:
-//   no token, no cookie) → store an upgrade token's hash on the record (5 min; 409 if the record
-//   is no longer legacy and active) → replace any session → 200 `ok` with
+//   threshold, lock → clear the counter, ask `onPrimaryAuthSuccess` → store an upgrade token's
+//   hash on the record (15 min; 409 if the record is no longer legacy and active) → if the hook
+//   asked for a second factor: 200 `second_factor_required` with the same `upgrade` object and
+//   no cookie (R3 I3, D-058: the token form of `/upgrade` needs the token user's session, which
+//   exists only once the second factor is done) → otherwise replace any session → 200 `ok` with
 //   `upgrade: {kdf, upgrade_token, expires_at, mode}`.
 // - `password/reset/request`: per-IP bucket (429) → strict decode, email normalization (400) → a
 //   fresh reset token on every path → one `issueReset` (one record read and one upsert of the
@@ -261,7 +263,7 @@ const CHALLENGE_TTL_SECS = 60;
 const PENDING_TTL_SECS = pendingTtlSecs();
 /** Reset token lifetime (SPEC §9.4: 15 min), from `unsaid-server`. */
 const RESET_TTL_SECS = resetTtlSecs();
-/** Upgrade token lifetime (SPEC §9.6 step 3: 5 min), from `unsaid-server`. */
+/** Upgrade token lifetime (SPEC §9.6 step 3: 15 min, D-058), from `unsaid-server`. */
 const UPGRADE_TOKEN_TTL_SECS = upgradeTokenTtlSecs();
 /** Request bodies (SPEC §8.5). `policy_proof`'s 256 KiB arrives with the circuit (Phase 7). */
 const BODY_LIMIT_BYTES = 64 * 1024;
@@ -1116,19 +1118,29 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
       await limits.recordSuccess(username);
 
       const decision = await onPrimaryAuthSuccess({ userId, username });
-      if (decision === "require_second_factor") {
-        emit(c, "second_factor_required", { userId });
-        res.status(200).json({ status: "second_factor_required" });
-        return;
+      if (decision !== "done" && decision !== "require_second_factor") {
+        throw new Fault(500, "internal_error", "bad onPrimaryAuthSuccess result");
       }
-      if (decision !== "done") throw new Fault(500, "internal_error", "bad onPrimaryAuthSuccess result");
 
-      // The upgrade token (SPEC §9.6 step 3): its hash on the record, bound to this user.
+      // The upgrade token (SPEC §9.6 step 3): its hash on the record, bound to this user. Issued
+      // with a second factor too (R3 I3, D-058), or such accounts would never migrate; it is
+      // usable only under the token user's session, which the second factor has to create.
       const t = nowSecs();
       const token = newVerificationToken();
       const expiresAt = rfc3339(t + UPGRADE_TOKEN_TTL_SECS);
       if (!(await users.setUpgradeToken(userId, { tokenHash: token.hash, expiresAt }, rfc3339(t)))) {
         throw new Fault(409, "conflict", "record changed since the password check");
+      }
+      const upgrade = {
+        kdf: JSON.parse(ctx.defaultKdf) as unknown,
+        upgrade_token: token.value,
+        expires_at: expiresAt,
+        mode: "schnorr-v1",
+      };
+      if (decision === "require_second_factor") {
+        emit(c, "second_factor_required", { userId });
+        res.status(200).json({ status: "second_factor_required", upgrade });
+        return;
       }
 
       const previous = sessionTokenHash(readSessionCookie(req.headers.cookie) ?? "");
@@ -1136,15 +1148,7 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
       const cookie = await newSessionAt(userId, verifiedRev);
       emit(c, "ok", { userId });
       res.setHeader("Set-Cookie", cookie);
-      res.status(200).json({
-        status: "ok",
-        upgrade: {
-          kdf: JSON.parse(ctx.defaultKdf) as unknown,
-          upgrade_token: token.value,
-          expires_at: expiresAt,
-          mode: "schnorr-v1",
-        },
-      });
+      res.status(200).json({ status: "ok", upgrade });
     } finally {
       login.free();
     }
