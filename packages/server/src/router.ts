@@ -1,4 +1,4 @@
-// `unsaidRouter()` and `requireSession()` (SPEC §8.4, §8.5, §10.1, §10.4–10.7, §15.2).
+// `unsaidRouter()` and `requireSession()` (SPEC §8.4, §8.5, §9.1, §10.1, §10.3–10.7, §15.2).
 //
 // Protocol work happens in WASM (`unsaid-wasm`'s stateless server helpers, D-042), storage here.
 // This is the deployed server; `unsaid-server`'s Rust `Server` is the reference model (fuzzing,
@@ -8,8 +8,14 @@
 // docs point here):
 // - Every POST: Origin in `allowedOrigins` (403) → Content-Type exactly `application/json` (400)
 //   → body ≤ 64 KiB (400). After a WASM trap, every request is a 500 (D-049).
-// - `register`: per-IP bucket (429) → strict decode, normalization, KDF window (400) → one
-//   upsert that writes on both paths (D-046) → counter reset if created → 202 `check_email`.
+// - `register`: per-IP bucket (429) → strict decode, normalization, KDF window (400) → a fresh
+//   verification token on every path → one `registerPending` (one read, one two-operation write
+//   on every path; unique username and email, pending replacement; D-046, D-050) → counter reset
+//   if created → queue exactly one mail, sent after the response (D-050) → 202 `check_email`.
+//   The outcome changes only which mail is queued: never the answer, its headers or the log.
+// - `verify`: strict decode (400) → the token, strictly decoded and hashed in WASM (a bad token
+//   is 401) → one atomic `activate` (401 for an unknown, used, replaced or expired token) → 200
+//   `ok`, no session (SPEC §9.1).
 // - `login/start`: per-IP bucket (429) → strict decode (400) → one record parse in WASM on both
 //   paths, the record's or the fake template's parameters (D-046) → store the challenge → 200.
 // - `login/finish`: strict decode (400; a malformed challenge id is 401) → consume the challenge
@@ -34,6 +40,8 @@ import {
   decodeLoginFinishRequest,
   decodeLoginStartRequest,
   decodeUserRecord,
+  decodeVerifyRequest,
+  pendingTtlSecs,
 } from "unsaid-wasm";
 
 import {
@@ -44,6 +52,7 @@ import {
   type UnsaidLogEventType,
   type UnsaidLogResult,
 } from "./log.js";
+import { checkVerifyUrl, mailQueue, newVerificationToken, type UnsaidMail, type UnsaidMailer } from "./mail.js";
 import {
   SESSION_COOKIE,
   clearedSessionCookie,
@@ -52,7 +61,14 @@ import {
   sessionCookie,
   sessionTokenHash,
 } from "./session.js";
-import type { IpEndpoint, IpRate, SessionStore, UnsaidStores, UserRecordDoc } from "./stores.js";
+import type {
+  IpEndpoint,
+  IpRate,
+  RegisterOutcome,
+  SessionStore,
+  UnsaidStores,
+  UserRecordDoc,
+} from "./stores.js";
 
 /** The user handed to `onPrimaryAuthSuccess`. */
 export interface AuthenticatedUser {
@@ -80,6 +96,11 @@ export interface UnsaidRouterOptions {
   serverSecret: string | Uint8Array;
   /** Storage, e.g. `mongoStores(db)`. */
   stores: UnsaidStores;
+  /**
+   * Registration mail (SPEC §9.1, D-050): where verification links point and how mail is sent.
+   * Required: without it no account could ever be verified.
+   */
+  mail: UnsaidMailer;
   /** Refuse `web-unbound` proofs (SPEC §13.3). Default `false`. */
   requireOriginBinding?: boolean;
   /** Per-IP buckets on `register` and `login/start` (SPEC §10.4). Default 30 per 60 s. */
@@ -114,10 +135,14 @@ export interface UnsaidRouter extends Express {
   revokeSession(req: Request, res: Response): Promise<void>;
   /** Revokes every session of `userId`; resolves how many. */
   revokeAllSessions(userId: string): Promise<number>;
+  /** Resolves when every queued mail has been handed to `mail.send` (tests, graceful shutdown). */
+  mailIdle(): Promise<void>;
 }
 
 /** Challenge lifetime (SPEC §8.4, `DEFAULT_CHALLENGE_TTL_SECS`). */
 const CHALLENGE_TTL_SECS = 60;
+/** Pending record and verification token lifetime (SPEC §9.1: 24 h), from `unsaid-server`. */
+const PENDING_TTL_SECS = pendingTtlSecs();
 /** Request bodies (SPEC §8.5). `policy_proof`'s 256 KiB arrives with the circuit (Phase 7). */
 const BODY_LIMIT_BYTES = 64 * 1024;
 const DEFAULT_IP_RATE: IpRate = { capacity: 30, periodSecs: 60 };
@@ -231,6 +256,23 @@ function logResult(status: number): UnsaidLogResult {
   }
 }
 
+/** The one mail a registration queues, always to the request's address (D-050). */
+function registrationMail(
+  outcome: RegisterOutcome,
+  reg: { username: string; email: string },
+  link: string,
+  expiresAt: string,
+): UnsaidMail {
+  switch (outcome) {
+    case "created":
+      return { kind: "verify_email", to: reg.email, username: reg.username, link, expiresAt };
+    case "email_taken":
+      return { kind: "account_exists", to: reg.email };
+    case "username_taken":
+      return { kind: "username_taken", to: reg.email, username: reg.username };
+  }
+}
+
 /** RFC 3339 UTC at second precision (SPEC §8.5). */
 function rfc3339(secs: number): string {
   return new Date(secs * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
@@ -283,6 +325,7 @@ const OPTION_KEYS = {
     "allowedOrigins",
     "serverSecret",
     "stores",
+    "mail",
     "requireOriginBinding",
     "rateLimit",
     "sessions",
@@ -290,6 +333,7 @@ const OPTION_KEYS = {
     "log",
     "now",
   ],
+  mail: ["verifyUrl", "send"],
   rateLimit: ["ip"],
   "rateLimit.ip": ["capacity", "periodSecs"],
   sessions: ["absoluteSecs", "idleSecs"],
@@ -327,6 +371,10 @@ function checkOptionShape(options: unknown): void {
     throw new TypeError("unsaidRouter: allowedOrigins must be an array");
   }
   if (!isPlainObject(o["stores"])) throw new TypeError("unsaidRouter: stores must be an object");
+  onlyKnownKeys(o["mail"], OPTION_KEYS.mail, "mail");
+  const mail = o["mail"] as Record<string, unknown>;
+  if (typeof mail["verifyUrl"] !== "string") throw new TypeError("unsaidRouter: mail.verifyUrl must be a string");
+  if (typeof mail["send"] !== "function") throw new TypeError("unsaidRouter: mail.send must be a function");
   if (o["requireOriginBinding"] !== undefined && typeof o["requireOriginBinding"] !== "boolean") {
     throw new TypeError("unsaidRouter: requireOriginBinding must be a boolean");
   }
@@ -345,7 +393,7 @@ interface Ctx {
 }
 
 /**
- * The Unsaid endpoints of SPEC §8.4 that exist so far (`register`, `login/start`,
+ * The Unsaid endpoints of SPEC §8.4 that exist so far (`register`, `verify`, `login/start`,
  * `login/finish`), as an Express sub-app: `app.use("/unsaid", unsaidRouter({...}))`.
  * Mounting it also lets `requireSession()` (no argument) find its session store.
  *
@@ -379,6 +427,8 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
   const now = options.now ?? Date.now;
   const log = options.log ?? defaultLog;
   const onPrimaryAuthSuccess = options.onPrimaryAuthSuccess ?? (async () => "done" as const);
+  const verifyUrl = checkVerifyUrl(options.mail.verifyUrl, allowedOrigins);
+  const send = options.mail.send.bind(options.mail);
 
   const secret = decodeSecret(options.serverSecret);
   let ctx: ServerContext;
@@ -406,6 +456,9 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
       // A failing log sink must not change the response.
     }
   };
+
+  // Mail leaves after the response, one at a time (SPEC §10.3, D-050).
+  const mails = mailQueue(send, (reason) => emit({ event: "mail", ip: undefined }, "internal_error", { reason }));
 
   const fail = (res: Response, c: Ctx, e: unknown): void => {
     const f = classify(e);
@@ -480,8 +533,8 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
     });
   };
 
-  // POST /register (SPEC §8.4, §10.3): always 202 check_email; one upsert that writes on both
-  // paths (R2 I1).
+  // POST /register (SPEC §8.4, §9.1, §10.3): always 202 check_email; the same work on every path
+  // (R2 I1, D-050); exactly one mail, sent after the response.
   post("/register", "register", async (body, c, _req, res) => {
     await takeIpToken("register", c);
     const reg = JSON.parse(ctx.decodeRegisterRequest(body)) as Pick<
@@ -489,7 +542,11 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
       "username" | "email" | "salt" | "kdf" | "public_key"
     >;
     c.userRef = ctx.logUserRef(reg.username);
-    const at = rfc3339(nowSecs());
+    const t = nowSecs();
+    const at = rfc3339(t);
+    const expiresAt = rfc3339(t + PENDING_TTL_SECS);
+    // Drawn on every path (equal work); only a created record's token is ever mailed.
+    const token = newVerificationToken();
     const record: UserRecordDoc = {
       record_version: 1,
       mode: "schnorr-v1",
@@ -505,11 +562,22 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
       updated_at: at,
     };
     decodeUserRecord(JSON.stringify(record));
-    const created = await users.insertIfAbsent(record);
-    await limits.recordRegistration(reg.username, created);
-    // `created` goes to the mail queue in S13; it never changes the answer or the log.
+    const outcome = await users.registerPending(record, { tokenHash: token.hash, expiresAt });
+    await limits.recordRegistration(reg.username, outcome === "created");
+    // The outcome picks the mail and nothing else: same answer, headers and log line.
+    mails.push(registrationMail(outcome, reg, `${verifyUrl}#t=${token.value}`, expiresAt));
     emit(c, "check_email");
     res.status(202).json({ status: "check_email" });
+  });
+
+  // POST /verify (SPEC §8.4, §9.1): activates the pending record; no session.
+  post("/verify", "verify", async (body, c, _req, res) => {
+    const tokenHash = decodeVerifyRequest(body);
+    const userId = await users.activate(tokenHash, rfc3339(nowSecs()));
+    if (userId === null) throw new Fault(401, "invalid_credentials", "unknown, used or expired verification token");
+    // No `user_id`: it is logged only after authentication (SPEC §10.6), and this is not one.
+    emit(c, "ok");
+    res.status(200).json({ status: "ok" });
   });
 
   // POST /login/start (SPEC §8.4, §10.2): the record's parameters or the fake template.
@@ -622,6 +690,7 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
     res.append("Set-Cookie", clearedSessionCookie());
   };
   app.revokeAllSessions = (userId: string): Promise<number> => sessions.revokeAllForUser(userId);
+  app.mailIdle = (): Promise<void> => mails.idle();
 
   return app;
 }

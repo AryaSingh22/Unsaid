@@ -221,7 +221,10 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
       if (!isObject(input) || typeof input.email !== "string") {
         throw new UnsaidClientError("invalid_config");
       }
-      const email = input.email;
+      // The address first (R2 M7): a bad one is a field error before the password moves.
+      const email = await engine.call("normalizeEmail", { email: input.email }).catch((e: unknown) => {
+        throw fromEngine(e);
+      });
       const prepared = await prepare(input.username, input.password);
       const salt = toBase64Url(crypto.getRandomValues(new Uint8Array(16)));
       const { publicKey } = await engine

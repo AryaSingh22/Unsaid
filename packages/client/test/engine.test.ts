@@ -32,6 +32,7 @@ function tracked(): { api: WasmClientApi; events: Event[]; live: () => number } 
   }
   const api: WasmClientApi = {
     normalizeUsername: (u) => wasm.normalizeUsername(u),
+    normalizeEmail: (e) => wasm.normalizeEmail(e),
     normalizePassword: (p) => track("password", wasm.normalizePassword(p)),
     deriveKeypair: (...args) => {
       events.push("derive");

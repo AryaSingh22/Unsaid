@@ -48,6 +48,15 @@ impl WasmError {
         }
     }
 
+    /// An email address fails the normalization rule (client side, R2 M7).
+    pub(crate) const fn invalid_email() -> Self {
+        Self {
+            code: "invalid_email",
+            status: None,
+            reason: Cow::Borrowed("email fails normalization"),
+        }
+    }
+
     /// A stored value (a user record) does not decode: a server-side failure (`500`).
     pub(crate) const fn invalid_record() -> Self {
         Self {

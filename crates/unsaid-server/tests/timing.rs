@@ -1,7 +1,7 @@
 //! Timing smoke test (S07 "Done when"; SPEC §10.2, §10.3): 1 000 runs each, medians within 10%.
 //!
 //! - `login/start` and `login/finish` for a real user (valid proof) vs an unknown user;
-//! - `register` with a free username vs a taken one.
+//! - `register` with a free username and email vs a taken email, and vs a taken username (D-050).
 //!
 //! Both run with the real [`InMemoryRateLimiter`] (S08): a per-IP rate too large to trip, and the
 //! clock moved past the backoff cap every iteration. So the unknown user's counter keeps growing
@@ -20,6 +20,7 @@ use std::time::Instant;
 use common::*;
 use unsaid_server::{
     BACKOFF_CAP_SECS, Clock, InMemoryRateLimiter, IpRateConfig, LoginStartRequest, RateLimiter,
+    Status,
 };
 
 const RUNS: usize = 1_000;
@@ -119,46 +120,57 @@ fn login_real_vs_unknown() {
 
 fn register_free_vs_taken() {
     let server = limited_server();
-    // The taken name has the same length and character mix as the free ones.
+    // The taken name has the same length and character mix as the free ones. It is active, so
+    // the same name and email is "email taken" (D-050), and the same name with a fresh email is
+    // "username taken".
     let mut taken = ALICE.register_request();
     taken.username = "user-taken-000000".into();
     taken.email = "someone-000000@example.com".into();
     assert!(server.register(IP, &taken).unwrap().created.is_some());
-    // Counters exist for both kinds of name, so the reset lookup hits on both paths.
-    let now = server.clock().now().unwrap();
     let taken_norm = unsaid_core::normalize_username(&taken.username).unwrap();
+    assert!(
+        server
+            .users()
+            .set_status(&taken_norm, Status::Active)
+            .unwrap()
+    );
+    let mut name_only = taken.clone();
+    name_only.email = "someone-999999@example.com".into();
+    // Counters exist for every kind of name, so the reset lookup hits on all paths.
+    let now = server.clock().now().unwrap();
     server.limiter().begin_attempt(&taken_norm, now).unwrap();
 
     let mut free_t = Vec::with_capacity(RUNS);
-    let mut taken_t = Vec::with_capacity(RUNS);
+    let mut email_t = Vec::with_capacity(RUNS);
+    let mut name_t = Vec::with_capacity(RUNS);
     for i in 0..WARMUP + RUNS {
         let mut free = ALICE.register_request();
         free.username = format!("user-fresh-{i:06}");
-        free.email = format!("someone-{i:06}@example.com");
+        free.email = format!("someone-{:06}@example.com", i + 1);
         let free_norm = unsaid_core::normalize_username(&free.username).unwrap();
         server.limiter().begin_attempt(&free_norm, now).unwrap();
-        let run_free = || {
-            let (r, t) = timed(|| server.register(IP, &free).unwrap());
-            assert!(r.created.is_some());
+        let run = |req: &unsaid_server::RegisterRequest, created: bool| {
+            let (r, t) = timed(|| server.register(IP, req).unwrap());
+            assert_eq!(r.created.is_some(), created);
             t
         };
-        let run_taken = || {
-            let (r, t) = timed(|| server.register(IP, &taken).unwrap());
-            assert!(r.created.is_none());
-            t
-        };
-        let (f, k) = if i % 2 == 0 {
-            let f = run_free();
-            (f, run_taken())
-        } else {
-            let k = run_taken();
-            (run_free(), k)
-        };
+        // Rotate the order every iteration, so drift affects all three paths equally.
+        let mut times = [0u128; 3];
+        for k in 0..3 {
+            let which = (i + k) % 3;
+            times[which] = match which {
+                0 => run(&free, true),
+                1 => run(&taken, false),
+                _ => run(&name_only, false),
+            };
+        }
         if i >= WARMUP {
-            free_t.push(f);
-            taken_t.push(k);
+            free_t.push(times[0]);
+            email_t.push(times[1]);
+            name_t.push(times[2]);
         }
     }
     assert_eq!(server.limiter().failures(&taken_norm).unwrap(), 1);
-    check("register", "free", free_t, "taken", taken_t);
+    check("register", "free", free_t.clone(), "email taken", email_t);
+    check("register", "free", free_t, "username taken", name_t);
 }

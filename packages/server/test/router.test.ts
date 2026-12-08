@@ -12,6 +12,7 @@ import {
   PASSWORD,
   SALT,
   SECRET,
+  VERIFY_URL,
   WRONG,
   finishBody,
   harness,
@@ -53,30 +54,113 @@ describe("register", () => {
       created_at: "2027-01-15T08:00:00Z",
     });
     expect(rec?.["user_id"]).toMatch(/^[A-Za-z0-9_-]{22}$/);
+    // The verification state rides on the row: the token's hash and the 24 h TTL deadline.
+    expect(rec?.["verify_token_hash"]).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(rec?.["pending_expires_at"]).toEqual(new Date("2027-01-16T08:00:00Z"));
+    // Reads never return the hidden fields.
+    const read = await h.stores.users.findByUsername("alice");
+    for (const k of ["verify_token_hash", "pending_expires_at", "last_register_attempt", "_id"]) {
+      expect(read).not.toHaveProperty(k);
+    }
+    // One verification mail to the registrant, sent after the response; only the hash is stored.
+    const mails = await h.flushMail();
+    expect(mails).toHaveLength(1);
+    expect(mails[0]).toMatchObject({ kind: "verify_email", to: "alice@example.com", username: "alice", expiresAt: "2027-01-16T08:00:00Z" });
+    const token = await h.tokenFor("alice");
+    expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    const hash = createHash("sha256").update(Buffer.from(token, "base64url")).digest("base64url");
+    expect(rec?.["verify_token_hash"]).toBe(hash);
+    expect(JSON.stringify(rec)).not.toContain(token);
+    expect(JSON.stringify(h.logs)).not.toContain(token);
   });
 
-  it("is byte-identical for a free and a taken username", async () => {
+  it("is byte-identical for free and taken usernames and emails (SPEC §10.3)", async () => {
     const h = await harness();
-    const free = await h.register("alice");
-    const taken = await h.register("alice", WRONG);
+    // An existing, verified account: alice / alice@example.com.
+    expect((await h.register("alice")).status).toBe(202);
+    await h.activate("alice");
+    await h.flushMail();
+    h.mails.length = 0;
+    h.logs.length = 0;
     const strip = (r: request.Response) => {
       const { date: _date, ...rest } = r.headers as Record<string, string>;
       return rest;
     };
-    expect(taken.status).toBe(free.status);
-    expect(taken.text).toBe(free.text);
-    expect(strip(taken)).toEqual(strip(free));
-    // The taken path changed nothing.
-    const rec = await h.db.collection("unsaid_users").findOne({ username: "alice" });
-    expect(rec?.["public_key"]).toBe(key(PASSWORD, "alice", SALT).publicKey);
-    expect(await h.db.collection("unsaid_users").countDocuments()).toBe(1);
-    // ... except the write both paths make (R2 I1), which reads never return.
-    expect(rec?.["last_register_attempt"]).toBe("2027-01-15T08:00:00Z");
+    const cases = [
+      { name: "free username, free email", username: "bob", email: "bob@example.com", mail: "verify_email" },
+      { name: "taken username, taken email", username: "alice", email: "alice@example.com", mail: "account_exists" },
+      { name: "free username, taken email", username: "carol", email: "alice@example.com", mail: "account_exists" },
+      { name: "taken username, free email", username: "alice", email: "dave@example.com", mail: "username_taken" },
+    ];
+    const responses = [];
+    for (const c of cases) {
+      responses.push(await h.register(c.username, WRONG, SALT, c.email));
+    }
+    const [first] = responses;
+    for (const [i, r] of responses.entries()) {
+      const what = cases[i]?.name;
+      expect(r.status, what).toBe(202);
+      expect(r.text, what).toBe('{"status":"check_email"}');
+      expect(r.text, what).toBe(first?.text);
+      expect(strip(r), what).toEqual(strip(first as request.Response));
+    }
+    // Every case logged the same line, apart from the username reference.
+    expect(h.logs.map((e) => [e.event, e.result, e.reason])).toEqual(cases.map(() => ["register", "check_email", undefined]));
+    // Exactly one mail each, always to the address in the request.
+    const mails = await h.flushMail();
+    expect(mails.map((m) => [m.kind, m.to])).toEqual(cases.map((c) => [c.mail, c.email]));
+    // The taken paths changed nothing but the write every path makes (R2 I1).
+    const users = h.db.collection("unsaid_users");
+    const alice = await users.findOne({ username: "alice" });
+    expect(alice).toMatchObject({ status: "active", email: "alice@example.com", public_key: key(PASSWORD, "alice", SALT).publicKey });
+    expect(await users.countDocuments({ username: "carol" })).toBe(0);
+    expect(await users.countDocuments()).toBe(2);
+    expect(alice?.["last_register_attempt"]).toBe("2027-01-15T08:00:00Z");
     h.clock.t += 5_000;
-    await h.register("alice", WRONG);
-    const again = await h.db.collection("unsaid_users").findOne({ username: "alice" });
-    expect(again?.["last_register_attempt"]).toBe("2027-01-15T08:00:05Z");
-    expect(await h.stores.users.findByUsername("alice")).not.toHaveProperty("last_register_attempt");
+    await h.register("alice", WRONG, SALT, "dave@example.com");
+    expect((await users.findOne({ username: "alice" }))?.["last_register_attempt"]).toBe("2027-01-15T08:00:05Z");
+  });
+
+  it("a new registration for a pending address replaces it; a pending name with another address stays held", async () => {
+    const h = await harness();
+    const users = h.db.collection("unsaid_users");
+    await h.register("bob");
+    const firstToken = await h.tokenFor("bob");
+    // Same name and address, new key: replaced; the old link dies.
+    await h.register("bob", WRONG);
+    const secondToken = await h.tokenFor("bob");
+    expect(secondToken).not.toBe(firstToken);
+    expect((await users.findOne({ username: "bob" }))?.["public_key"]).toBe(key(WRONG, "bob", SALT).publicKey);
+    expect((await h.post("/verify", { token: firstToken })).status).toBe(401);
+    // Someone else's address cannot take the pending name.
+    await h.register("bob", PASSWORD, SALT, "mallory@example.com");
+    const mails = await h.flushMail();
+    expect(mails.at(-1)).toEqual({ kind: "username_taken", to: "mallory@example.com", username: "bob" });
+    // Same address, another name: replaced again, and "bob" is free.
+    await h.register("bobby", PASSWORD, SALT, "bob@example.com");
+    expect(await users.countDocuments({ username: "bob" })).toBe(0);
+    expect((await h.post("/verify", { token: secondToken })).status).toBe(401);
+    await h.activate("bobby");
+    expect((await users.findOne({ username: "bobby" }))?.["status"]).toBe("active");
+  });
+
+  it("a pending record dies after 24 h, before the TTL monitor runs", async () => {
+    const h = await harness();
+    const users = h.db.collection("unsaid_users");
+    await h.register("bob");
+    const token = await h.tokenFor("bob");
+    h.clock.t += 24 * 3_600_000 - 1_000;
+    // Still held one second before the deadline.
+    await h.register("bob", PASSWORD, SALT, "mallory@example.com");
+    expect((await h.flushMail()).at(-1)?.kind).toBe("username_taken");
+    h.clock.t += 1_000;
+    expect((await h.post("/verify", { token })).status).toBe(401);
+    // At the deadline the name and the address are free for anyone.
+    await h.register("bob", PASSWORD, SALT, "mallory@example.com");
+    expect((await h.flushMail()).at(-1)?.kind).toBe("verify_email");
+    await h.register("robert", PASSWORD, SALT, "bob@example.com");
+    expect((await h.flushMail()).at(-1)).toMatchObject({ kind: "verify_email", to: "bob@example.com" });
+    expect(await users.countDocuments()).toBe(2);
   });
 
   it("rejects invalid requests with 400 and stores nothing", async () => {
@@ -96,6 +180,83 @@ describe("register", () => {
       expect(r.text).toBe('{"error":"invalid_request"}');
     }
     expect(await h.db.collection("unsaid_users").countDocuments()).toBe(0);
+  });
+});
+
+describe("verify (SPEC §9.1)", () => {
+  it("activates the record once: 200 ok, no session, record_rev + 1, state dropped", async () => {
+    const h = await harness();
+    await h.register("alice");
+    const token = await h.tokenFor("alice");
+    // The pending record cannot log in.
+    expect((await h.login("alice", PASSWORD)).text).toBe(UNIFORM_401);
+    const r = await h.post("/verify", { token });
+    expect(r.status).toBe(200);
+    expect(r.text).toBe('{"status":"ok"}');
+    expect(r.headers["set-cookie"]).toBeUndefined();
+    expect(r.headers["cache-control"]).toBe("no-store");
+    expect(await h.db.collection("unsaid_sessions").countDocuments()).toBe(0);
+    const rec = await h.db.collection("unsaid_users").findOne({ username: "alice" });
+    expect(rec).toMatchObject({ status: "active", record_rev: 1, updated_at: "2027-01-15T08:00:00Z" });
+    expect(rec).not.toHaveProperty("verify_token_hash");
+    expect(rec).not.toHaveProperty("pending_expires_at");
+    // Single use.
+    const again = await h.post("/verify", { token });
+    expect(again.status).toBe(401);
+    expect(again.text).toBe(UNIFORM_401);
+    // Now it logs in, and it never expires.
+    expect((await h.login("alice", PASSWORD)).status).toBe(200);
+    expect(h.logs.filter((e) => e.event === "verify").map((e) => [e.result, e.user_id])).toEqual([
+      ["ok", undefined],
+      ["invalid_credentials", undefined],
+    ]);
+    expect(JSON.stringify(h.logs)).not.toContain(token);
+  });
+
+  it("a malformed token is the uniform 401, a malformed body is 400, and the guard applies", async () => {
+    const h = await harness();
+    await h.register("alice");
+    const token = await h.tokenFor("alice");
+    for (const bad of ["", "short", `${token}=`, token.slice(0, 42), "A".repeat(43), `${token.slice(0, 42)}+`]) {
+      const r = await h.post("/verify", { token: bad });
+      expect(r.status, bad).toBe(401);
+      expect(r.text).toBe(UNIFORM_401);
+    }
+    for (const bad of [{}, { token: 1 }, { token, extra: 1 }, [token], "{bad"]) {
+      const r = await h.post("/verify", bad);
+      expect(r.status, JSON.stringify(bad)).toBe(400);
+      expect(r.text).toBe('{"error":"invalid_request"}');
+    }
+    const foreign = await request(h.app)
+      .post("/unsaid/verify")
+      .set("Origin", "https://evil.example")
+      .set("Content-Type", "application/json")
+      .send(JSON.stringify({ token }));
+    expect(foreign.status).toBe(403);
+    // A GET never changes state (mail scanners prefetch links).
+    expect((await request(h.app).get(`/unsaid/verify?t=${token}`)).status).toBe(404);
+    // Nothing above used the token up.
+    expect((await h.post("/verify", { token })).status).toBe(200);
+  });
+
+  it("delivers mail after the response; a failing mailer is logged without data", async () => {
+    const sent: string[] = [];
+    const h = await harness({
+      mail: {
+        verifyUrl: VERIFY_URL,
+        send: async (m) => {
+          sent.push(m.to);
+          throw new Error(`smtp refused ${m.to}`);
+        },
+      },
+    });
+    const r = await h.register("alice");
+    expect(r.status).toBe(202);
+    await h.unsaid.mailIdle();
+    expect(sent).toEqual(["alice@example.com"]);
+    const failures = h.logs.filter((e) => e.event === "mail");
+    expect(failures).toEqual([{ event: "mail", result: "internal_error", at: "2027-01-15T08:00:00Z", ip: "unknown", reason: "mail send failed" }]);
+    expect(JSON.stringify(h.logs)).not.toContain("alice@example.com");
   });
 });
 
@@ -313,7 +474,8 @@ describe("rate limiting (SPEC §10.4)", () => {
       expect((await h.login("alice", WRONG)).status).toBe(401);
     }
     const rec = await h.db.collection("unsaid_users").findOne({ username: "alice" });
-    expect(rec).toMatchObject({ status: "locked", record_rev: 1 });
+    // Verification made it 1; the lock makes it 2.
+    expect(rec).toMatchObject({ status: "locked", record_rev: 2 });
     h.clock.t += 900_000;
     expect((await h.login("alice", PASSWORD)).text).toBe(UNIFORM_401);
     // An unknown name walks the same path without error.
@@ -425,7 +587,7 @@ describe("sessions (SPEC §10.5)", () => {
 });
 
 describe("MongoDB adapters (SPEC §10.7)", () => {
-  it("has TTL indexes on challenges, sessions, buckets and a unique username index", async () => {
+  it("has TTL indexes on challenges, sessions, buckets, pending records, and unique username and email", async () => {
     const h = await harness();
     const ttl = async (name: string) =>
       (await h.db.collection(name).listIndexes().toArray()).find((i) => i["key"]?.expires_at === 1);
@@ -434,6 +596,9 @@ describe("MongoDB adapters (SPEC §10.7)", () => {
     }
     const users = await h.db.collection("unsaid_users").listIndexes().toArray();
     expect(users.find((i) => i["key"]?.username === 1)?.["unique"]).toBe(true);
+    expect(users.find((i) => i["key"]?.email === 1)?.["unique"]).toBe(true);
+    expect(users.find((i) => i["key"]?.verify_token_hash === 1)?.["unique"]).toBe(true);
+    expect(users.find((i) => i["key"]?.pending_expires_at === 1)?.["expireAfterSeconds"]).toBe(0);
   });
 
   it("opens every collection with majority writes, majority reads and the primary (R2 I2)", async () => {
@@ -509,13 +674,18 @@ describe("MongoDB adapters (SPEC §10.7)", () => {
     const rs = await Promise.all(Array.from({ length: 6 }, (_, i) => h.register("carol", i % 2 ? WRONG : PASSWORD)));
     expect(rs.map((r) => r.status)).toEqual([202, 202, 202, 202, 202, 202]);
     expect(await h.db.collection("unsaid_users").countDocuments({ username: "carol" })).toBe(1);
+    // ... and of one address under different names, exactly one record holds it.
+    const rs2 = await Promise.all(Array.from({ length: 6 }, (_, i) => h.register(`dan${i}`, PASSWORD, SALT, "dan@example.com")));
+    expect(rs2.map((r) => r.status)).toEqual([202, 202, 202, 202, 202, 202]);
+    expect(await h.db.collection("unsaid_users").countDocuments({ email: "dan@example.com" })).toBe(1);
   });
 });
 
 describe("configuration", () => {
-  it("rejects a bad secret, origin or rate", async () => {
+  it("rejects a bad secret, origin, rate or verify URL", async () => {
     const h = await harness();
-    const base = { realm: "example.com", expectedOrigin: ORIGIN, serverSecret: SECRET, stores: h.stores };
+    const mail = { verifyUrl: VERIFY_URL, send: async () => undefined };
+    const base = { realm: "example.com", expectedOrigin: ORIGIN, serverSecret: SECRET, stores: h.stores, mail };
     const { unsaidRouter } = await import("../src/index.js");
     expect(() => unsaidRouter({ ...base, serverSecret: "AAAA" })).toThrow(/serverSecret/);
     expect(() => unsaidRouter({ ...base, serverSecret: new Uint8Array(31) })).toThrow();
@@ -523,18 +693,22 @@ describe("configuration", () => {
     expect(() => unsaidRouter({ ...base, allowedOrigins: ["example.com"] })).toThrow(/origin/);
     expect(() => unsaidRouter({ ...base, rateLimit: { ip: { capacity: 0, periodSecs: 60 } } })).toThrow();
     expect(() => unsaidRouter({ ...base, sessions: { idleSecs: 1.5 } })).toThrow();
+    for (const verifyUrl of ["/verify", "ftp://example.com/verify", `${VERIFY_URL}#t=`, "https://evil.example/verify"]) {
+      expect(() => unsaidRouter({ ...base, mail: { ...mail, verifyUrl } }), verifyUrl).toThrow(/verifyUrl/);
+    }
     expect(() => unsaidRouter(base)).not.toThrow();
   });
 
   it("rejects unknown option keys and mistyped values at runtime (R2 I3)", async () => {
     const h = await harness();
-    const base = { realm: "example.com", expectedOrigin: ORIGIN, serverSecret: SECRET, stores: h.stores };
+    const mail = { verifyUrl: VERIFY_URL, send: async () => undefined };
+    const base = { realm: "example.com", expectedOrigin: ORIGIN, serverSecret: SECRET, stores: h.stores, mail };
     const { unsaidRouter } = await import("../src/index.js");
     // What a plain-JS app or a loosely typed options object can pass.
     const loose = unsaidRouter as (o: unknown) => unknown;
     const unknown: [Record<string, unknown>, string][] = [
       [{ ...base, policy: { requireProof: true } }, "policy"],
-      [{ ...base, mail: {} }, "mail"],
+      [{ ...base, mail: { ...mail, from: "x" } }, "mail.from"],
       [{ ...base, opaqueServerSetup: "x" }, "opaqueServerSetup"],
       [{ ...base, requireOriginBindings: true }, "requireOriginBindings"],
       [{ ...base, rateLimit: { ipp: { capacity: 1, periodSecs: 1 } } }, "rateLimit.ipp"],
@@ -554,6 +728,10 @@ describe("configuration", () => {
       { ...base, sessions: null },
       { ...base, realm: undefined },
       { ...base, stores: undefined },
+      { ...base, mail: undefined },
+      { ...base, mail: { verifyUrl: VERIFY_URL } },
+      { ...base, mail: { send: mail.send } },
+      { ...base, mail: { ...mail, send: "smtp" } },
       { ...base, allowedOrigins: ORIGIN },
       null,
       [],

@@ -226,7 +226,7 @@ fn lock_at_50_failures_rejects_even_a_correct_proof() {
         .unwrap()
         .unwrap();
     assert_eq!(before.status, Status::Active, "49 failures do not lock");
-    assert_eq!(before.record_rev, 0);
+    assert_eq!(before.record_rev, 1, "verification bumped it once");
 
     // The 50th failure locks the record.
     s.clock().advance(BACKOFF_CAP_SECS);
@@ -237,7 +237,7 @@ fn lock_at_50_failures_rejects_even_a_correct_proof() {
         .unwrap()
         .unwrap();
     assert_eq!(locked.status, Status::Locked);
-    assert_eq!(locked.record_rev, 1, "a lock invalidates in-flight swaps");
+    assert_eq!(locked.record_rev, 2, "a lock invalidates in-flight swaps");
     assert_eq!(locked.updated_at, s.clock().now().unwrap());
 
     // Backoff stays at the cap; once it has passed, a correct proof is verified and still fails.
@@ -258,7 +258,7 @@ fn lock_at_50_failures_rejects_even_a_correct_proof() {
         .find_by_username(&ALICE.username)
         .unwrap()
         .unwrap();
-    assert_eq!((after.status, after.record_rev), (Status::Locked, 1));
+    assert_eq!((after.status, after.record_rev), (Status::Locked, 2));
 }
 
 #[test]

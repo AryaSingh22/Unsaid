@@ -126,6 +126,34 @@ impl Drop for LoginFinishRequest {
     }
 }
 
+/// `POST /verify` `{token}` (SPEC §8.4, §9.1).
+///
+/// The token stays a string here: a well-formed body whose token is not 32 bytes of strict
+/// base64url is the uniform 401, like an unknown token, not a 400 (D-050). `Debug` redacts the
+/// token and the string is wiped on drop (CLAUDE.md rules 3–4).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
+pub struct VerifyRequest {
+    /// base64url verification token from the link fragment.
+    pub token: String,
+}
+
+map_only_serde!(VerifyRequest, "a verify request object");
+
+impl fmt::Debug for VerifyRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VerifyRequest")
+            .field("token", &"<redacted>")
+            .finish()
+    }
+}
+
+impl Drop for VerifyRequest {
+    fn drop(&mut self) {
+        self.token.zeroize();
+    }
+}
+
 /// `{"status": …}` success bodies (SPEC §8.5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct StatusBody {
@@ -203,6 +231,25 @@ mod tests {
         let dbg = format!("{r:?}");
         assert!(!dbg.contains("SECRET-S"), "{dbg}");
         assert!(dbg.contains("<redacted>"));
+    }
+
+    #[test]
+    fn verify_request_shape_and_redaction() {
+        let r: VerifyRequest = decode_request(br#"{"token":"SECRET-T"}"#).unwrap();
+        assert_eq!(r.token, "SECRET-T");
+        let dbg = format!("{r:?}");
+        assert!(!dbg.contains("SECRET-T"), "{dbg}");
+        for bad in [
+            r#"{}"#,
+            r#"{"token":1}"#,
+            r#"{"token":null}"#,
+            r#"{"token":"a","x":1}"#,
+            r#"{"token":"a","token":"b"}"#,
+            r#"["a"]"#,
+        ] {
+            let e = decode_request::<VerifyRequest>(bad.as_bytes()).unwrap_err();
+            assert_eq!(e.status(), 400, "{bad}");
+        }
     }
 
     #[test]

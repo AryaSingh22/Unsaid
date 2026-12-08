@@ -179,7 +179,7 @@ Bytes are encoded as **base64url without padding** everywhere in JSON and in Mon
   "bcrypt": { "variant": "2b", "cost": 12, "salt": "<16 bytes>" }, // wrap mode only; salt = raw bcrypt salt bytes (base64url), OQ-24
   "legacy_hash": "<bcrypt modular-crypt string>",                // legacy-bcrypt only; deleted on upgrade
   "opaque_record": "<bytes>",             // opaque mode only (opaque-ke ServerRegistration)
-  "email": "<required: verification, reset, unlock (D-025)>",   // normalized: trimmed, lowercased
+  "email": "<required: verification, reset, unlock (D-025)>",   // normalized: trimmed, lowercased (rule: D-040, final in D-050); unique across records
   "status": "active" | "pending_verification" | "locked",
   "record_rev": 0,                        // integer, +1 on every swap; compare-and-swap key (M5)
   "created_at": "...", "updated_at": "..."
@@ -308,14 +308,15 @@ Challenge: `challenge_id` 16 random bytes, `nonce` 32 random bytes, TTL **60 s**
 2. Server validates `X` (decodes, not identity), validates the proof if policy requires it.
    `email` is **required** (D-025): it is the only channel for verification, reset and unlock.
 3. Server always answers `202 check_email`. If the username/email is free, it creates a `pending_verification` record and sends a verification link; if taken, it sends the existing owner a "someone tried to register with your address" email instead. The response is identical either way.
+   Exactly one mail per registration, always to the address in the request (D-050): the verification link (record created or replaced); "someone tried to register with your address" (the address belongs to an active or locked account); or "that username is not available" (the address is free but the username is held). Which one never changes the response, its headers, its timing or the log line.
 4. Verification activates the record (D-028):
    - Token: 32 random bytes, stored as SHA-256, TTL 24 h, single use.
    - The emailed link carries the token in the URL **fragment** (`https://app/verify#t=<token>`), so it never reaches server logs or `Referer`. The landing page posts `POST /verify {token}`. A `GET` never changes state, so mail scanners that pre-fetch links cannot activate accounts.
-   - Success → `status = active`, `200 {"status":"ok"}`; no session is created. Unknown, used or expired token → `401 invalid_credentials`.
+   - Success → `status = active`, `record_rev` + 1, `200 {"status":"ok"}`; no session is created. Unknown, used, replaced or expired token, or a `token` that is not 32 bytes of strict base64url → `401 invalid_credentials` (a malformed body is `400`, D-050).
 5. **Pending records expire** after 24 h (TTL index), freeing the username and email.
 6. **Pending never blocks the mailbox owner:** if a registration arrives for an email that is held only by a `pending_verification` record, the new registration **replaces** it (new key, new token; the old token dies). Only the mailbox owner can verify, so the latest pending registration for an address is the only one that can win. A username held only by a pending record with a *different* email stays held until it expires.
 7. Password reset (§9.4) on a `pending_verification` account sets it `active` (the mailbox is proven) and replaces the key. This also undoes a pre-hijack (someone registering with the victim's email and their own key).
-Dev/demo uses a local mail catcher (Mailpit) or console output.
+Dev/demo uses a local mail catcher (Mailpit, `docker-compose.yml`). Links carry tokens, so they are never printed to a console or log (CLAUDE.md rule 3, D-050).
 
 ### 9.2 Login
 `login/start` → client derives `x` with returned salt/kdf → proof → `login/finish` → session.
@@ -562,14 +563,18 @@ app.use("/unsaid", unsaidRouter({
   requireOriginBinding: false,
   allowedOrigins: ["https://example.com"],   // §10.5 CSRF Origin check
   onPrimaryAuthSuccess: async (user) => "done",
+  mail: {                                    // required (§9.1, D-050)
+    verifyUrl: "https://example.com/verify", // on an allowed origin; the router appends #t=<token>
+    send: async (mail) => { /* render and deliver; called after the response */ },
+  },
   // Not accepted yet: each arrives with its card, and until then passing it throws (D-044 (1)):
-  // mail: mailer,                                         // S13
   // opaqueServerSetup: process.env.UNSAID_OPAQUE_SETUP,   // S20, mode 3
   // policy: { minLength: 15, requireProof: false },       // S30
 }));
 app.get("/me", requireSession(), handler);
 ```
-Unknown option keys (top level, `rateLimit`, `rateLimit.ip`, `sessions`) and mistyped values throw at runtime, not only in TypeScript (R2 I3). After a WASM trap the router answers `500` and exits the process (D-049); run it under a supervisor.
+`mail.send` receives `{kind: "verify_email", to, username, link, expiresAt}`, `{kind: "account_exists", to}` or `{kind: "username_taken", to, username}` from an in-process queue after the response; a rejection is logged without data and the mail is dropped. `router.mailIdle()` resolves when the queue is empty.
+Unknown option keys (top level, `mail`, `rateLimit`, `rateLimit.ip`, `sessions`) and mistyped values throw at runtime, not only in TypeScript (R2 I3). After a WASM trap the router answers `500` and exits the process (D-049); run it under a supervisor.
 
 ### 15.3 Rust API (core)
 ```rust
@@ -582,8 +587,8 @@ pub fn verify(ctx: &ProofContext, pk: &PublicKey, proof: &Proof) -> Result<(), E
 
 ### 15.4 WASM API (`unsaid-wasm`, D-042)
 One build for both sides (D-007), targets `web` (browser, `@unsaid/client`'s Worker) and `nodejs` (`@unsaid/server`). Errors are thrown as `UnsaidError {code, status?, reason}` (data-free; `status` set when it maps to an HTTP answer). Secrets stay inside opaque handles that the caller `free()`s.
-- **Client:** `normalizePassword(pw) → NormalizedPassword`, `normalizeUsername(u) → string`, `deriveKeypair(pw, realm, username, salt, kdfJson, kdfCeiling?) → KeyPair` (`publicKey`), `prove(key, purpose, newRecord?, realm, username, mode, clientBinding?, challengeId, nonce) → Proof` (`commitment`, `response`).
-- **Server, free functions:** `decodeLoginStartRequest(body) → username`, `decodeLoginFinishRequest(body) → LoginFinish` (`username`, `challengeId`), `decodeUserRecord(json) → canonical json`, `backoffSecs(failures)`, `lockAfterFailures()`, `accountCounterTtlSecs()` (D-048); class `StoredChallenge(id, nonce, username, purpose, expiresAt)`.
+- **Client:** `normalizePassword(pw) → NormalizedPassword`, `normalizeUsername(u) → string`, `normalizeEmail(e) → string` (code `invalid_email`, R2 M7), `deriveKeypair(pw, realm, username, salt, kdfJson, kdfCeiling?) → KeyPair` (`publicKey`), `prove(key, purpose, newRecord?, realm, username, mode, clientBinding?, challengeId, nonce) → Proof` (`commitment`, `response`).
+- **Server, free functions:** `decodeLoginStartRequest(body) → username`, `decodeLoginFinishRequest(body) → LoginFinish` (`username`, `challengeId`), `decodeUserRecord(json) → canonical json`, `decodeVerifyRequest(body) → token hash` (400 / 401, D-050), `backoffSecs(failures)`, `lockAfterFailures()`, `accountCounterTtlSecs()` (D-048), `pendingTtlSecs()` (D-050); class `StoredChallenge(id, nonce, username, purpose, expiresAt)`.
 - **Server, `ServerContext(realm, expectedOrigin, requireOriginBinding, serverSecret, kdfCeiling?, defaultKdf?)`:** `defaultKdf`, `fakeSalt(username)`, `logUserRef(username)` (§10.6), `loginStartParams(username, recordJson?)` (equal work, D-046), `decodeRegisterRequest(body)`, `checkLoginChallenge(finish, challenge, now)`, `verifyLoginProof(finish, challenge, recordJson?) → user_id`. The order a transport calls them in is the header comment of `packages/server/src/router.ts`.
 
 ---

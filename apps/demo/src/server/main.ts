@@ -18,8 +18,13 @@
  * - `UNSAID_SERVER_SECRET`: base64url of 32 bytes. Required with `MONGO_URL`; otherwise a fresh
  *   random secret per run.
  * - `UNSAID_DEMO_AUTO_ACTIVATE`: `1` activates new records at once, `0` keeps them
- *   `pending_verification` (D-045). Default: on only for the throwaway in-memory database in
- *   development; with `MONGO_URL` or `NODE_ENV=production` it must be set to `1` explicitly (R2 M3).
+ *   `pending_verification` until the emailed link is used (D-045, D-050). Default: on only for the
+ *   throwaway in-memory database in development; with `MONGO_URL` or `NODE_ENV=production` it
+ *   must be set to `1` explicitly (R2 M3).
+ * - `MAILPIT_URL`: a Mailpit web/API address, e.g. `http://localhost:8025` (`docker compose up`
+ *   at the repository root starts one). Registration mail is delivered there through Mailpit's
+ *   HTTP send API; open the UI to click the verification link. Without it mail is dropped and
+ *   only its kind is printed: links carry tokens and are never logged (CLAUDE.md rule 3).
  */
 
 import { randomBytes } from "node:crypto";
@@ -28,7 +33,7 @@ import { fileURLToPath } from "node:url";
 
 import express, { type Request, type Response } from "express";
 import { MongoClient } from "mongodb";
-import { mongoStores, requireSession, unsaidRouter, type UserStore } from "@unsaid/server";
+import { mongoStores, requireSession, unsaidRouter, type UnsaidMail, type UserStore } from "@unsaid/server";
 
 import { DEFAULT_PORT, DEMO_REALM, UNSAID_BASE } from "../shared/config.js";
 import { autoActivate } from "./auto-activate.js";
@@ -90,8 +95,63 @@ const activate = autoActivateSetting();
 const users: UserStore = activate ? autoActivate(stores.users) : stores.users;
 if (activate) {
   process.stdout.write(
-    "demo: new registrations are activated at once (no email verification until S13, D-045)\n",
+    "demo: new registrations are activated at once, without email verification (D-045)\n",
   );
+}
+
+/** The text of a registration mail (D-050). The link is the only secret in it. */
+function render(mail: UnsaidMail): { subject: string; text: string } {
+  switch (mail.kind) {
+    case "verify_email":
+      return {
+        subject: "Confirm your email for the Unsaid demo",
+        text: [
+          `Someone registered the username "${mail.username}" with this address.`,
+          "",
+          `If it was you, open this link before ${mail.expiresAt} and press the button:`,
+          mail.link,
+          "",
+          "If it was not you, ignore this mail.",
+        ].join("\n"),
+      };
+    case "account_exists":
+      return {
+        subject: "Someone tried to register with your address",
+        text: [
+          "Someone tried to register a new Unsaid demo account with this address, which already has one.",
+          "If it was you, log in instead. Otherwise ignore this mail.",
+        ].join("\n"),
+      };
+    case "username_taken":
+      return {
+        subject: "That username is not available",
+        text: [
+          `Someone tried to register the username "${mail.username}" with this address, but it is taken.`,
+          "If it was you, register again with another username.",
+        ].join("\n"),
+      };
+  }
+}
+
+/** Delivers to Mailpit's HTTP send API, or drops the mail and prints only its kind. */
+async function sendMail(mail: UnsaidMail): Promise<void> {
+  const mailpit = env["MAILPIT_URL"];
+  if (mailpit === undefined) {
+    process.stdout.write(`demo: ${mail.kind} mail dropped (set MAILPIT_URL to deliver it to Mailpit)\n`);
+    return;
+  }
+  const { subject, text } = render(mail);
+  const res = await fetch(new URL("/api/v1/send", mailpit), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      From: { Email: "noreply@demo.unsaid.localhost", Name: "Unsaid demo" },
+      To: [{ Email: mail.to }],
+      Subject: subject,
+      Text: text,
+    }),
+  });
+  if (!res.ok) throw new Error("Mailpit refused the mail");
 }
 
 const secret = serverSecret();
@@ -100,6 +160,7 @@ const unsaid = unsaidRouter({
   expectedOrigin: origin,
   serverSecret: secret,
   stores: { ...stores, users },
+  mail: { verifyUrl: `${origin}/verify`, send: sendMail },
 });
 if (secret instanceof Uint8Array) secret.fill(0);
 
@@ -156,6 +217,7 @@ server.listen(port, host, () => {
 
 async function shutdown(): Promise<void> {
   server.close();
+  await unsaid.mailIdle();
   await mongo.stop();
   process.exit(0);
 }

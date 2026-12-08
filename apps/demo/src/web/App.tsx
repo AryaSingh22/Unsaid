@@ -1,5 +1,6 @@
 /**
- * The demo pages: register, login, `/me` (with logout) and `/bench`. A tiny history-API router
+ * The demo pages: register, login, `/me` (with logout), `/bench`, and `/verify` (the landing
+ * page of the emailed verification link, SPEC §9.1; not in the nav). A tiny history-API router
  * keeps the dependency list short.
  *
  * Passwords are read from the form on submit and never put in React state; the form is reset
@@ -60,8 +61,10 @@ function describe(e: unknown): string {
       return `The ${field} contains characters that are not allowed.`;
     case "too_long":
       return `The ${field} is too long.`;
+    case "invalid_email":
+      return "The email address is not valid.";
     case "invalid_request":
-      return "The server refused the request. Check the email address.";
+      return "The server refused the request.";
     case "network_error":
       return "Could not reach the server.";
     case "worker_error":
@@ -105,7 +108,8 @@ function Register({ navigate }: { navigate: Navigate }): ReactNode {
       await pending;
       setStatus({
         kind: "ok",
-        text: "Check your email to finish registering. (This demo has no mail yet: the account is active now.)",
+        text:
+          "Check your email to finish registering. (With the throwaway in-memory database the demo activates the account at once; otherwise open the link in Mailpit.)",
       });
     } catch (err) {
       setStatus({ kind: "error", text: describe(err) });
@@ -181,6 +185,66 @@ function Login({ navigate }: { navigate: Navigate }): ReactNode {
       </form>
       <StatusLine status={status} />
       <p className="note">The server receives a zero-knowledge proof, not the password.</p>
+    </section>
+  );
+}
+
+/** Reads `t` from the link's fragment once, then removes it from the address bar and history. */
+function takeFragmentToken(): string | null {
+  const t = new URLSearchParams(window.location.hash.slice(1)).get("t");
+  if (window.location.hash !== "") {
+    window.history.replaceState(null, "", window.location.pathname);
+  }
+  return t;
+}
+
+/**
+ * The landing page of the verification link (SPEC §9.1): `/verify#t=<token>`. The fragment never
+ * reaches the server; the page posts the token only when the user clicks, so a mail scanner that
+ * opens (or even renders) the link cannot verify the account.
+ */
+function Verify({ navigate }: { navigate: Navigate }): ReactNode {
+  const [token] = useState(takeFragmentToken);
+  const [status, setStatus] = useState<Status>({ kind: "idle" });
+  const confirm = async (): Promise<void> => {
+    if (token === null) return;
+    setStatus({ kind: "busy", text: "Verifying…" });
+    try {
+      const res = await fetch(`${UNSAID_BASE}/verify`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token }),
+        credentials: "same-origin",
+        cache: "no-store",
+        redirect: "error",
+      });
+      setStatus(
+        res.status === 200
+          ? { kind: "ok", text: "Email verified. You can log in now." }
+          : { kind: "error", text: "This link is invalid, already used, or expired. Register again to get a new one." },
+      );
+    } catch {
+      setStatus({ kind: "error", text: "Could not reach the server." });
+    }
+  };
+  return (
+    <section>
+      <h1>Verify your email</h1>
+      {token === null ? (
+        <p className="error">This page needs the link from the verification email.</p>
+      ) : (
+        <button type="button" onClick={() => void confirm()} disabled={status.kind === "busy" || status.kind === "ok"}>
+          Confirm my email address
+        </button>
+      )}
+      <StatusLine status={status} />
+      {status.kind === "ok" && (
+        <p>
+          <Link to="/login" path="" navigate={navigate}>
+            Log in
+          </Link>
+        </p>
+      )}
     </section>
   );
 }
@@ -294,10 +358,15 @@ const PAGES: Readonly<Record<string, (p: { navigate: Navigate }) => ReactNode>> 
   "/bench": Bench,
 };
 
+/** Pages reached from links, not from the nav. */
+const HIDDEN_PAGES: Readonly<Record<string, (p: { navigate: Navigate }) => ReactNode>> = {
+  "/verify": Verify,
+};
+
 /** The demo app. */
 export function App(): ReactNode {
   const [path, navigate] = usePath();
-  const Page = PAGES[path];
+  const Page = PAGES[path] ?? HIDDEN_PAGES[path];
   return (
     <main>
       <nav>

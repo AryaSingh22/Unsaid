@@ -1,6 +1,7 @@
 // Equal-work timing smoke test on the deployed path (SPEC §10.2, §10.3, R2 I1): the router over
-// MongoDB, mirroring `crates/unsaid-server/tests/timing.rs`. Real and unknown users (and free
-// and taken names for `register`) run interleaved; their medians must be within 10%.
+// MongoDB, mirroring `crates/unsaid-server/tests/timing.rs`. Real and unknown users (and free vs
+// taken email and free vs taken username for `register`, D-050) run interleaved; their medians
+// must be within 10%.
 //
 // Runs in its own vitest pass (`vitest.timing.config.ts`), after the other files, so Argon2id
 // work in parallel test files does not skew it.
@@ -73,12 +74,25 @@ describe("equal work on the deployed path (SPEC §10.2, §10.3)", () => {
   });
   afterAll(() => new Promise<void>((done) => server.close(() => done())));
 
-  it("register: free vs taken name", async () => {
-    const pk = key(WRONG, "taken", SALT).publicKey;
-    const reg = (username: string) => ({ username, email: `${username}@example.com`, salt: SALT, kdf: KDF, public_key: pk });
+  // "taken" is a verified account (beforeAll), so the same name and address is "email taken" and
+  // the same name with a fresh address is "username taken" (D-050). Free runs use a fresh name
+  // and address each time; names and addresses have the same lengths on every path.
+  const pk = () => key(WRONG, "taken", SALT).publicKey;
+  const reg = (username: string, email: string) => ({ username, email, salt: SALT, kdf: KDF, public_key: pk() });
+  const free = (i: number) => reg(`f${String(i).padStart(4, "0")}`, `f${String(i).padStart(4, "0")}@example.com`);
+
+  it("register: free vs taken email", async () => {
     const r = await compare(
-      (i) => timed("/register", reg(`free${i}`), 202),
-      () => timed("/register", reg("taken"), 202),
+      (i) => timed("/register", free(i), 202),
+      () => timed("/register", reg("taken", "taken@example.com"), 202),
+    );
+    expect(r.ratio, JSON.stringify(r)).toBeLessThan(1 + TOLERANCE);
+  });
+
+  it("register: free vs taken username", async () => {
+    const r = await compare(
+      (i) => timed("/register", reg(`g${String(i).padStart(4, "0")}`, `g${String(i).padStart(4, "0")}@example.com`), 202),
+      () => timed("/register", reg("taken", "other@example.com"), 202),
     );
     expect(r.ratio, JSON.stringify(r)).toBeLessThan(1 + TOLERANCE);
   });

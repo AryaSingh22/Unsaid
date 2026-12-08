@@ -15,7 +15,9 @@
  *   answered something that does not decode strictly), `unsupported_mode` (a record mode this
  *   client version cannot log in to).
  * - Input, from RFC 8265 normalization (SPEC §5, §7.1); `field` says which input:
- *   `empty_string`, `disallowed_code_point`, `invalid_string`, `too_long`.
+ *   `empty_string`, `disallowed_code_point`, `invalid_string`, `too_long`; and
+ *   `invalid_email` (`field: "email"`), the server's email rule checked before `register`
+ *   sends anything (SPEC §7, R2 M7).
  * - KDF (SPEC §6): `kdf_params_out_of_window` (the server asked for parameters outside the
  *   accepted window; nothing was derived or sent), `kdf_failed` (e.g. out of memory).
  * - Environment: `worker_error` (the Web Worker could not start or crashed),
@@ -35,6 +37,7 @@ export type UnsaidErrorCode =
   | "disallowed_code_point"
   | "invalid_string"
   | "too_long"
+  | "invalid_email"
   | "kdf_params_out_of_window"
   | "kdf_failed"
   | "worker_error"
@@ -42,7 +45,7 @@ export type UnsaidErrorCode =
   | "internal_error";
 
 /** The input a normalization error refers to. */
-export type UnsaidErrorField = "username" | "password";
+export type UnsaidErrorField = "username" | "password" | "email";
 
 /** Optional details of an {@link UnsaidClientError}. */
 export interface UnsaidClientErrorDetails {
@@ -95,6 +98,7 @@ const CODES: ReadonlySet<string> = new Set<UnsaidErrorCode>([
   "disallowed_code_point",
   "invalid_string",
   "too_long",
+  "invalid_email",
   "kdf_params_out_of_window",
   "kdf_failed",
   "worker_error",

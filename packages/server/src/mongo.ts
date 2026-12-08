@@ -1,15 +1,27 @@
-// MongoDB implementations of the store interfaces (SPEC §10.4, §10.5, §10.7, D-041, D-044).
+// MongoDB implementations of the store interfaces (SPEC §9.1, §10.4, §10.5, §10.7, D-041, D-044,
+// D-050).
 //
 // Every state change that must be atomic is one single-document operation: `findOneAndDelete`
 // for challenges, an aggregation-pipeline `findOneAndUpdate` for the account counter and the IP
-// buckets, a filtered `updateOne` for `lock`. Expired challenges, sessions, idle buckets and
-// account counters 30 days after their last counted attempt (D-048) are removed by TTL indexes; the router still checks every deadline against its own clock, because
-// the TTL monitor runs only about once a minute.
+// buckets, a filtered `updateOne` for `lock`, a filtered `findOneAndUpdate` for `activate`.
+// `registerPending` spans up to two records (the name's and the address's), so it reads both,
+// decides, and writes with filters that re-check what it read; the unique `username` and `email`
+// indexes turn any race into a retry. Expired challenges, sessions, idle buckets, pending
+// records (24 h) and account counters 30 days after their last counted attempt (D-048) are
+// removed by TTL indexes; the router and the stores still check every deadline against their
+// own clock, because the TTL monitor runs only about once a minute.
 //
 // Those guarantees also need durable writes and fresh reads, so every collection is opened with
 // `COLLECTION_OPTIONS` (R2 I2, D-047) whatever the `MongoClient` or connection string says.
 
-import { MongoServerError, ReadPreference, type Collection, type CollectionOptions, type Db } from "mongodb";
+import {
+  MongoServerError,
+  ReadPreference,
+  type AnyBulkWriteOperation,
+  type Collection,
+  type CollectionOptions,
+  type Db,
+} from "mongodb";
 import { accountCounterTtlSecs, backoffSecs, lockAfterFailures } from "unsaid-wasm";
 
 import type {
@@ -20,7 +32,9 @@ import type {
   IpEndpoint,
   IpRate,
   NewSession,
+  PendingVerification,
   RateLimitStore,
+  RegisterOutcome,
   SessionStore,
   StoredChallengeDoc,
   UnsaidStores,
@@ -41,13 +55,32 @@ export interface MongoStores extends UnsaidStores {
 }
 
 /**
- * A `users` document: the SPEC §7 record plus `last_register_attempt`, which `register` sets on
- * both paths so a taken name writes (and waits for replication) like a free one (R2 I1). It is
- * projected out of every read, so the router only ever sees the record.
+ * A `users` document: the SPEC §7 record plus fields the router never sees (projected out of
+ * every read):
+ * - `last_register_attempt`, which `register` sets on every path so a taken name writes (and
+ *   waits for replication) like a free one (R2 I1);
+ * - while `pending_verification`: `verify_token_hash` (SHA-256 of the emailed token) and
+ *   `pending_expires_at`, the TTL index field (D-050).
  */
 interface UserRow extends UserRecordDoc {
   last_register_attempt?: string;
+  verify_token_hash?: string;
+  pending_expires_at?: Date;
 }
+
+/** Fields of `UserRow` that are not part of the record. */
+const HIDDEN_USER_FIELDS = { _id: 0, last_register_attempt: 0, verify_token_hash: 0, pending_expires_at: 0 } as const;
+
+const PENDING = "pending_verification";
+
+/**
+ * Attempts of one `registerPending` when concurrent registrations of the same name or address
+ * race (each round lets at least one writer win, so this bounds a burst of that many).
+ */
+const REGISTER_ATTEMPTS = 8;
+
+/** `registerPending`'s write found the state changed since its read: read again. */
+class LostRace extends Error {}
 
 interface ChallengeRow {
   _id: string;
@@ -128,6 +161,13 @@ export function mongoStores(db: Db, options: MongoStoresOptions = {}): MongoStor
 
   const ready = (async () => {
     await users.createIndex({ username: 1 }, { unique: true });
+    await users.createIndex({ email: 1 }, { unique: true });
+    await users.createIndex(
+      { verify_token_hash: 1 },
+      { unique: true, partialFilterExpression: { verify_token_hash: { $type: "string" } } },
+    );
+    // Only pending records carry the field, so only they expire (SPEC §9.1 step 5).
+    await users.createIndex({ pending_expires_at: 1 }, { expireAfterSeconds: 0 });
     await challenges.createIndex({ expires_at: 1 }, { expireAfterSeconds: 0 });
     await sessions.createIndex({ expires_at: 1 }, { expireAfterSeconds: 0 });
     await sessions.createIndex({ user_id: 1 });
@@ -154,28 +194,95 @@ class MongoUserStore implements UserStore {
 
   async findByUsername(username: string): Promise<UserRecordDoc | null> {
     await this.ready;
-    return this.col.findOne<UserRecordDoc>(
-      { username },
-      { projection: { _id: 0, last_register_attempt: 0 } },
-    );
+    return this.col.findOne<UserRecordDoc>({ username }, { projection: HIDDEN_USER_FIELDS });
   }
 
-  async insertIfAbsent(record: UserRecordDoc): Promise<boolean> {
+  async registerPending(record: UserRecordDoc, pending: PendingVerification): Promise<RegisterOutcome> {
     await this.ready;
-    try {
-      // One upsert that writes on both paths (SPEC §10.3, R2 I1): a free name inserts the
-      // record, a taken one only stamps `last_register_attempt`; the record is unchanged.
-      const r = await this.col.updateOne(
-        { username: record.username },
-        { $setOnInsert: { ...record }, $set: { last_register_attempt: record.created_at } },
-        { upsert: true },
-      );
-      return r.upsertedCount === 1;
-    } catch (e) {
-      // Two concurrent upserts of a new name: the unique index lets exactly one win.
-      if (isDuplicateKey(e)) return false;
-      throw e;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await this.registerOnce(record, pending);
+      } catch (e) {
+        // A concurrent registration of the same name or address got there first: re-read.
+        if (attempt >= REGISTER_ATTEMPTS || !(e instanceof LostRace || isDuplicateKey(e))) throw e;
+      }
     }
+  }
+
+  /**
+   * One read and one two-operation ordered bulk write on every path (SPEC §10.3, R2 I1): the
+   * read finds the records holding the name or the address; the write deletes the ones being
+   * replaced (none on a taken path) and then inserts the new record (created) or stamps
+   * `last_register_attempt` on the record that blocked it (taken).
+   */
+  private async registerOnce(record: UserRecordDoc, pending: PendingVerification): Promise<RegisterOutcome> {
+    const now = new Date(record.created_at);
+    const rows = await this.col
+      .find(
+        { $or: [{ username: record.username }, { email: record.email }] },
+        { projection: { _id: 1, username: 1, email: 1, status: 1, pending_expires_at: 1 } },
+      )
+      .toArray();
+    // A pending record past its deadline counts as absent, before the TTL monitor deletes it.
+    const present = rows.filter(
+      (r) => !(r.status === PENDING && r.pending_expires_at instanceof Date && r.pending_expires_at <= now),
+    );
+    const byEmail = present.find((r) => r.email === record.email);
+    const byName = present.find((r) => r.username === record.username);
+    let outcome: RegisterOutcome = "created";
+    let blocker = byName;
+    if (byEmail !== undefined && byEmail.status !== PENDING) {
+      outcome = "email_taken";
+      blocker = byEmail;
+    } else if (byName !== undefined && (byName.status !== PENDING || byName.email !== record.email)) {
+      outcome = "username_taken";
+    }
+    const stamp = { last_register_attempt: record.created_at };
+    let write: AnyBulkWriteOperation<UserRow>;
+    if (outcome === "created") {
+      write = {
+        updateOne: {
+          filter: { username: record.username },
+          update: {
+            $setOnInsert: {
+              ...record,
+              verify_token_hash: pending.tokenHash,
+              pending_expires_at: new Date(pending.expiresAt),
+            },
+            $set: stamp,
+          },
+          upsert: true,
+        },
+      };
+    } else {
+      // A taken outcome always has the record that blocked it.
+      if (blocker === undefined) throw new LostRace();
+      write = { updateOne: { filter: { _id: blocker._id }, update: { $set: stamp } } };
+    }
+    // Every row read on the created path is pending or expired (rules 1 and 2); the status filter
+    // keeps a record that was activated meanwhile, and the insert then fails the unique index.
+    const removable = outcome === "created" ? rows.map((r) => r._id) : [];
+    const r = await this.col.bulkWrite(
+      [{ deleteMany: { filter: { _id: { $in: removable }, status: PENDING } } }, write],
+      { ordered: true },
+    );
+    if (outcome === "created" && r.upsertedCount !== 1) throw new LostRace();
+    if (outcome !== "created" && r.matchedCount !== 1) throw new LostRace();
+    return outcome;
+  }
+
+  async activate(tokenHash: string, now: string): Promise<string | null> {
+    await this.ready;
+    const row = await this.col.findOneAndUpdate(
+      { verify_token_hash: tokenHash, status: PENDING, pending_expires_at: { $gt: new Date(now) } },
+      {
+        $set: { status: "active", updated_at: now },
+        $inc: { record_rev: 1 },
+        $unset: { verify_token_hash: "", pending_expires_at: "" },
+      },
+      { projection: { user_id: 1 } },
+    );
+    return row === null ? null : row.user_id;
   }
 
   async lock(username: string, now: string): Promise<void> {

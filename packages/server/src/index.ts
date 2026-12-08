@@ -10,6 +10,7 @@ export {
   type UnsaidSession,
 } from "./router.js";
 export { mongoStores, type MongoStores, type MongoStoresOptions } from "./mongo.js";
+export { MAIL_QUEUE_LIMIT, type UnsaidMail, type UnsaidMailer } from "./mail.js";
 export {
   coarseIp,
   type UnsaidLogEvent,
@@ -25,7 +26,9 @@ export type {
   IpEndpoint,
   IpRate,
   NewSession,
+  PendingVerification,
   RateLimitStore,
+  RegisterOutcome,
   SessionStore,
   StoredChallengeDoc,
   UnsaidStores,

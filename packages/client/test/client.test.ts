@@ -153,6 +153,25 @@ describe("input errors fail before any request", () => {
     const e = await rejection(client.login({ username: "", password: "" }));
     expect(e.field).toBe("username");
   });
+
+  it.each(["", "alice", "a@b@c", "two words@example.com", "@example.com"])(
+    "register checks the email with the server's rule before anything else (R2 M7): %j",
+    async (email) => {
+      const { server, worker, client } = setup();
+      // A bad username too: the address is checked first.
+      const e = await rejection(client.register({ username: "", email, password: PASSWORD }));
+      expect(e.code).toBe("invalid_email");
+      expect(e.field).toBe("email");
+      expect(server.calls).toHaveLength(0);
+      expect(worker.engine.held).toBe(0);
+    },
+  );
+
+  it("register sends the normalized email", async () => {
+    const { server, client } = setup();
+    await client.register({ username: USER, email: "  Alice@Example.COM ", password: PASSWORD });
+    expect(server.bodies("/register")[0]?.["email"]).toBe(EMAIL);
+  });
 });
 
 describe("server responses are untrusted", () => {

@@ -80,10 +80,11 @@ impl<'de> Deserialize<'de> for UserId {
 
 /// A normalized email address (SPEC §7: "trimmed, lowercased").
 ///
-/// **Provisional rule (D-040), to be finalized in S13:** trim Unicode whitespace, lowercase with
-/// Unicode case mapping, then require 1–254 bytes, exactly one `@` with a non-empty part on each
-/// side, and no whitespace or control characters. Input over 1016 bytes (4 × 254) is refused
-/// before any work.
+/// **Rule (D-040, final in D-050):** trim Unicode whitespace, lowercase with Unicode case
+/// mapping, then require 1–254 bytes, exactly one `@` with a non-empty part on each side, and no
+/// whitespace or control characters. Input over 1016 bytes (4 × 254) is refused before any work.
+/// Deliberately no further syntax or deliverability checks: the verification mail is the check.
+/// Clients run the same rule through `unsaid-wasm`'s `normalizeEmail` (R2 M7).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct NormalizedEmail(String);
 

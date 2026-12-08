@@ -1,0 +1,24 @@
+# Development services for the demo (SPEC §9.1: "Dev/demo uses a local mail catcher").
+#
+#   docker compose up -d
+#   MONGO_URL=mongodb://localhost:27017 UNSAID_SERVER_SECRET=<base64url of 32 bytes> \
+#   MAILPIT_URL=http://localhost:8025 UNSAID_DEMO_AUTO_ACTIVATE=0 pnpm --filter demo dev
+#
+# Then register in the demo, open http://localhost:8025 and click the verification link. Both
+# services listen on localhost only. Development only: no auth, no TLS, mail is not kept.
+services:
+  mailpit:
+    # Web UI and the HTTP send API on 8025 (the demo uses `POST /api/v1/send`), SMTP on 1025.
+    image: axllent/mailpit:v1.21.8
+    ports:
+      - "127.0.0.1:8025:8025"
+      - "127.0.0.1:1025:1025"
+  mongo:
+    image: mongo:8.0
+    ports:
+      - "127.0.0.1:27017:27017"
+    volumes:
+      - mongo-data:/data/db
+
+volumes:
+  mongo-data:

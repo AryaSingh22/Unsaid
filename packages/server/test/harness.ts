@@ -13,6 +13,7 @@ import {
   unsaidRouter,
   type MongoStores,
   type UnsaidLogEvent,
+  type UnsaidMail,
   type UnsaidRouter,
   type UnsaidRouterOptions,
 } from "../src/index.js";
@@ -26,6 +27,7 @@ export const SALT = "AQIDBAUGBwgJCgsMDQ4PEA";
 export const PASSWORD = "correct horse battery staple";
 export const WRONG = "incorrect horse battery staple";
 export const T0 = 1_800_000_000_000;
+export const VERIFY_URL = `${ORIGIN}/verify`;
 
 let client: MongoClient | undefined;
 let dbCounter = 0;
@@ -81,11 +83,17 @@ export interface Harness {
   db: Db;
   stores: MongoStores;
   logs: UnsaidLogEvent[];
+  /** Every mail handed to `mail.send`, in order. Call `flushMail()` first. */
+  mails: UnsaidMail[];
+  flushMail(): Promise<UnsaidMail[]>;
   /** Unix ms; tests move it. */
   clock: { t: number };
   post(path: string, body: unknown, opts?: { ip?: string; cookie?: string }): request.Test;
   get(path: string, cookie?: string): request.Test;
-  register(username: string, password?: string, salt?: string): Promise<request.Response>;
+  register(username: string, password?: string, salt?: string, email?: string): Promise<request.Response>;
+  /** The token of the newest verification mail for `username`. */
+  tokenFor(username: string): Promise<string>;
+  /** Verifies `username` through `POST /verify` with its newest mailed token. */
   activate(username: string): Promise<void>;
   start(username: string, ip?: string): Promise<LoginStart>;
   login(username: string, password: string, opts?: { cookie?: string }): Promise<request.Response>;
@@ -97,12 +105,19 @@ export async function harness(opts: Partial<UnsaidRouterOptions> = {}): Promise<
   const stores = mongoStores(db);
   await stores.ready;
   const logs: UnsaidLogEvent[] = [];
+  const mails: UnsaidMail[] = [];
   const clock = { t: T0 };
   const unsaid = unsaidRouter({
     realm: REALM,
     expectedOrigin: ORIGIN,
     serverSecret: SECRET,
     stores,
+    mail: {
+      verifyUrl: VERIFY_URL,
+      send: async (m) => {
+        mails.push(m);
+      },
+    },
     log: (e) => logs.push(e),
     now: () => clock.t,
     ...opts,
@@ -132,20 +147,31 @@ export async function harness(opts: Partial<UnsaidRouterOptions> = {}): Promise<
     if (cookie !== undefined) t.set("Cookie", cookie);
     return t;
   };
-  const register = async (username: string, password = PASSWORD, salt = SALT) => {
+  const register = async (username: string, password = PASSWORD, salt = SALT, email = `${username}@example.com`) => {
     const k = key(password, username, salt);
     return post("/register", {
       username,
-      email: `${username}@example.com`,
+      email,
       salt,
       kdf: KDF,
       public_key: k.publicKey,
     });
   };
+  const flushMail = async () => {
+    await unsaid.mailIdle();
+    return mails;
+  };
+  const tokenFor = async (username: string) => {
+    await flushMail();
+    const m = mails.filter((x) => x.kind === "verify_email" && x.username === username).at(-1);
+    if (m?.kind !== "verify_email") throw new Error("tokenFor: no verification mail");
+    const prefix = `${VERIFY_URL}#t=`;
+    if (!m.link.startsWith(prefix)) throw new Error("tokenFor: unexpected link");
+    return m.link.slice(prefix.length);
+  };
   const activate = async (username: string) => {
-    // S13 adds email verification; until then tests activate the record directly.
-    const r = await db.collection("unsaid_users").updateOne({ username }, { $set: { status: "active" } });
-    if (r.modifiedCount !== 1) throw new Error("activate: no such record");
+    const r = await post("/verify", { token: await tokenFor(username) });
+    if (r.status !== 200) throw new Error(`activate: verify answered ${r.status}`);
   };
   const start = async (username: string, ip?: string) => {
     const r = await post("/login/start", { username }, ip === undefined ? {} : { ip });
@@ -156,7 +182,7 @@ export async function harness(opts: Partial<UnsaidRouterOptions> = {}): Promise<
     const s = await start(username);
     return post("/login/finish", finishBody(key(password, username, s.salt, s.kdf), username, s), o);
   };
-  return { app, unsaid, db, stores, logs, clock, post, get, register, activate, start, login };
+  return { app, unsaid, db, stores, logs, mails, flushMail, clock, post, get, register, tokenFor, activate, start, login };
 }
 
 /** The `name=value` of the session `Set-Cookie`, or `undefined`. */

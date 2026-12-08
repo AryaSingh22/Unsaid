@@ -1,4 +1,5 @@
-//! The server state machine: `register`, `login/start`, `login/finish` (SPEC §8.3, §8.4, §10).
+//! The server state machine: `register`, `verify`, `login/start`, `login/finish` (SPEC §8.3,
+//! §8.4, §9.1, §10).
 
 use std::net::IpAddr;
 
@@ -15,23 +16,43 @@ use crate::error::{AuthFault, InternalFault, RequestFault, ServerError};
 use crate::limit::{IpEndpoint, IpKey};
 use crate::messages::{
     LoginFinishRequest, LoginStartRequest, LoginStartResponse, RegisterRequest, StatusBody,
+    VerifyRequest,
 };
 use crate::record::{NormalizedEmail, RecordMode, Status, UserId, UserRecord};
 use crate::secret::ServerSecret;
 use crate::store::{
     Admission, Attempt, BackendError, Challenge, ChallengePurpose, ChallengeStore, Clock,
-    InsertOutcome, RateLimiter, UserStore,
+    PendingVerification, RateLimiter, RegisterOutcome, UserStore,
 };
+use crate::verify::{PENDING_TTL_SECS, RegistrationMail, VerificationToken, VerificationTokenHash};
+use zeroize::Zeroize;
 
 /// Result of [`Server::register`].
 ///
 /// The wire answer is always `202 {"status":"check_email"}` ([`Registration::response`]).
-/// [`Registration::created`] is for the mail queue (S13) only and must never change the
-/// response, its headers or its timing (SPEC §10.3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// [`Registration::created`] and [`Registration::mail`] are for the transport's mail queue only
+/// and must never change the response, its headers, its timing or the log (SPEC §10.3). Queue
+/// the mail; never send it inside the request.
+#[derive(Debug)]
 pub struct Registration {
-    /// The new record's id, or `None` if the username was taken.
+    /// The new record's id, or `None` if nothing was stored.
     pub created: Option<UserId>,
+    /// The one mail to queue, always to the request's email (D-050).
+    pub mail: RegistrationMail,
+}
+
+/// Result of a successful [`Server::verify`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Verified {
+    /// The activated user. No session is created (SPEC §9.1).
+    pub user_id: UserId,
+}
+
+impl Verified {
+    /// `200 {"status":"ok"}`.
+    pub const fn response(&self) -> StatusBody {
+        StatusBody::OK
+    }
 }
 
 impl Registration {
@@ -117,14 +138,15 @@ where
         &self.limiter
     }
 
-    /// `POST /register` (SPEC §8.4, §10.3, §10.4).
+    /// `POST /register` (SPEC §8.4, §9.1, §10.3, §10.4).
     ///
     /// Takes a token from `client`'s `register` bucket first. Then validates the request
     /// (username and email normalization, KDF window; `salt` and `public_key` were strictly
-    /// decoded with the body), stores a `pending_verification` record with **one**
-    /// [`UserStore::insert_if_absent`] call, and calls [`RateLimiter::record_registration`]
-    /// once, on both the free and the taken path. Both paths return `Ok` with the same
-    /// response.
+    /// decoded with the body), draws a verification token, and makes **one**
+    /// [`UserStore::register_pending`] call and one [`RateLimiter::record_registration`] call,
+    /// on every path. Every path returns `Ok` with the same response and exactly one mail
+    /// (D-050): the verification link if the record was stored, otherwise "account exists" or
+    /// "username taken", always to the request's email.
     ///
     /// # Errors
     /// `429` ([`ServerError::RateLimited`]) when `client`'s bucket is empty; `400`
@@ -143,6 +165,21 @@ where
             .map_err(|_| RequestFault::KdfOutOfWindow)?;
         let now = self.clock.now()?;
         let user_id = UserId::from_bytes(random_bytes()?);
+        // Drawn and hashed on every path (equal work); dropped (wiped) unless it is mailed.
+        let token = {
+            let mut bytes = random_bytes::<{ VerificationToken::LEN }>()?;
+            let token = VerificationToken::from_bytes(bytes);
+            bytes.zeroize();
+            token
+        };
+        let pending = PendingVerification {
+            token_hash: token.hash(),
+            expires_at: now
+                .unix_seconds()
+                .checked_add(PENDING_TTL_SECS)
+                .and_then(|t| Timestamp::from_unix_seconds(t).ok())
+                .ok_or(ServerError::Internal(InternalFault::Invariant))?,
+        };
         let record = UserRecord {
             record_version: UserRecord::VERSION,
             mode: RecordMode::SchnorrV1,
@@ -151,20 +188,46 @@ where
             salt: req.salt,
             kdf: req.kdf,
             public_key: req.public_key,
-            email,
+            email: email.clone(),
             status: Status::PendingVerification,
             record_rev: 0,
             created_at: now,
             updated_at: now,
         };
-        let created = match self.users.insert_if_absent(record)? {
-            InsertOutcome::Inserted => Some(user_id),
-            InsertOutcome::AlreadyExists => None,
-        };
+        let outcome = self.users.register_pending(record, pending, now)?;
+        let created = (outcome == RegisterOutcome::Created).then_some(user_id);
         // A new record starts with a clean counter (SPEC §10.4 M14); a taken name resets nothing.
         self.limiter
             .record_registration(&username, created.is_some())?;
-        Ok(Registration { created })
+        let mail = match outcome {
+            RegisterOutcome::Created => RegistrationMail::Verify {
+                to: email,
+                username,
+                token,
+            },
+            RegisterOutcome::EmailTaken => RegistrationMail::AccountExists { to: email },
+            RegisterOutcome::UsernameTaken => RegistrationMail::UsernameTaken {
+                to: email,
+                username,
+            },
+        };
+        Ok(Registration { created, mail })
+    }
+
+    /// `POST /verify` (SPEC §8.4, §9.1): [`decode_verify_token`], then one
+    /// [`UserStore::activate`]. Success makes the record `active`; no session is created.
+    ///
+    /// # Errors
+    /// `400` for a malformed body; the uniform `401` for a malformed, unknown, used, replaced or
+    /// expired token; `500` for a backend failure.
+    pub fn verify(&self, req: &VerifyRequest) -> Result<Verified, ServerError> {
+        let token_hash = decode_verify_token(req)?;
+        let now = self.clock.now()?;
+        let user_id = self
+            .users
+            .activate(&token_hash, now)?
+            .ok_or(AuthFault::UnknownToken)?;
+        Ok(Verified { user_id })
     }
 
     /// `POST /login/start` (SPEC §8.4, §10.2, §10.4).
@@ -332,6 +395,19 @@ pub fn check_challenge(
         return Err(AuthFault::PurposeMismatch.into());
     }
     Ok(())
+}
+
+/// The stored lookup key of a `POST /verify` request: its token, strictly decoded (32 bytes of
+/// base64url), hashed with SHA-256 (SPEC §9.1, D-028). The token bytes are wiped before this
+/// returns. Shared by [`Server::verify`] and the WASM helpers (D-042).
+///
+/// # Errors
+/// The uniform `401` with [`AuthFault::MalformedToken`]: a bad token in a well-formed body is
+/// an authentication failure, like an unknown one (D-050).
+pub fn decode_verify_token(req: &VerifyRequest) -> Result<VerificationTokenHash, ServerError> {
+    let token =
+        VerificationToken::from_base64(&req.token).map_err(|_| AuthFault::MalformedToken)?;
+    Ok(token.hash())
 }
 
 /// The proof fields of a `login/finish` request after the client-binding check (SPEC §13.3) and

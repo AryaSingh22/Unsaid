@@ -10,8 +10,8 @@
 
 import { isIPv4, isIPv6 } from "node:net";
 
-/** The endpoint an event belongs to. */
-export type UnsaidLogEventType = "register" | "login_start" | "login_finish";
+/** The endpoint an event belongs to; `mail` is the registration mail queue (D-050). */
+export type UnsaidLogEventType = "register" | "verify" | "login_start" | "login_finish" | "mail";
 
 /** How a request ended (the response code, or `ok` / `check_email` / `second_factor_required`). */
 export type UnsaidLogResult =

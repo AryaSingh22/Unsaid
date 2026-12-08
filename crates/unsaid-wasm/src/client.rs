@@ -116,6 +116,19 @@ pub fn normalize_username(username: &str) -> Result<String, WasmError> {
         .to_owned())
 }
 
+/// Normalizes an email address with the server's rule (SPEC §7, D-040, final in D-050): trim,
+/// Unicode lowercase, 1–254 bytes, exactly one `@` with a non-empty part on each side, no
+/// whitespace or control characters. A client checks it before `register` (R2 M7), so a bad
+/// address is reported as a field error instead of a server `400`.
+///
+/// Throws `UnsaidError` with code `invalid_email`.
+#[wasm_bindgen(js_name = normalizeEmail)]
+pub fn normalize_email(email: &str) -> Result<String, WasmError> {
+    unsaid_server::NormalizedEmail::parse(email)
+        .map(|e| e.as_str().to_owned())
+        .ok_or_else(WasmError::invalid_email)
+}
+
 /// A derived key pair `(x, X)` (SPEC §6): an opaque handle. Only `X` has a getter. Pass it to
 /// [`prove`], then call `free()`, which zeroizes `x`.
 #[wasm_bindgen]

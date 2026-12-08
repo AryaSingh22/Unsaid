@@ -16,7 +16,7 @@ import type * as Wasm from "unsaid-wasm";
 /** The `unsaid-wasm` exports the engine uses. The web and nodejs builds both provide them. */
 export type WasmClientApi = Pick<
   typeof Wasm,
-  "normalizeUsername" | "normalizePassword" | "deriveKeypair" | "prove"
+  "normalizeUsername" | "normalizeEmail" | "normalizePassword" | "deriveKeypair" | "prove"
 >;
 
 /** A failure inside the engine: a data-free code, plus the input it refers to, if any. */
@@ -24,8 +24,11 @@ export interface EngineFailure {
   /** An `UnsaidError` code from the bindings, or `internal_error`. */
   readonly code: string;
   /** Which input failed normalization. */
-  readonly field?: "username" | "password";
+  readonly field?: EngineField;
 }
+
+/** The inputs a normalization failure can refer to. */
+export type EngineField = "username" | "password" | "email";
 
 /** Thrown by {@link Engine} methods. Carries only an {@link EngineFailure}. */
 export class EngineError extends Error {
@@ -79,6 +82,11 @@ export interface Engine {
    * stores the normalized password under a new ticket.
    */
   prepare(username: string, password: string): Prepared;
+  /**
+   * Normalizes an email address with the server's rule (SPEC §7, D-050), so a bad address is a
+   * field error before any request (R2 M7). Throws with `field: "email"`.
+   */
+  normalizeEmail(email: string): string;
   /** Consumes `ticket`: derives the key pair for a new record and returns `X` (base64url). */
   register(ticket: number, realm: string, salt: string, kdf: string): { readonly publicKey: string };
   /** Consumes `ticket`: derives the key with the record's salt and KDF and proves (`login`). */
@@ -95,7 +103,7 @@ interface Held {
 }
 
 /** Runs `fn`, turning a thrown `UnsaidError` into an {@link EngineError}. */
-function guard<T>(fn: () => T, field?: "username" | "password"): T {
+function guard<T>(fn: () => T, field?: EngineField): T {
   try {
     return fn();
   } catch (e) {
@@ -138,6 +146,10 @@ export function createEngine(wasm: WasmClientApi): Engine {
       const ticket = nextTicket++;
       tickets.set(ticket, { username: normalizedUsername, password: normalizedPassword });
       return { ticket, username: normalizedUsername };
+    },
+
+    normalizeEmail(email) {
+      return guard(() => wasm.normalizeEmail(email), "email");
     },
 
     register(ticket, realm, salt, kdf) {

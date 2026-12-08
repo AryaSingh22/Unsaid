@@ -4,17 +4,21 @@
 //! [`decode_request`], calls one [`Server`] method, and turns the result into a response with
 //! [`ServerError::status`] / [`ServerError::body`] or the success types' `response()`.
 //!
-//! - [`Server::register`] (SPEC §8.4, §10.3): validates the `new` record and stores it with one
-//!   atomic insert-if-absent, so free and taken usernames do the same store work and get the
-//!   same `202`.
+//! - [`Server::register`] (SPEC §8.4, §9.1, §10.3): validates the `new` record and stores it as
+//!   `pending_verification` with one atomic [`UserStore::register_pending`] (unique username and
+//!   email, pending replacement, D-050), so every path does the same store work, gets the same
+//!   `202` and yields exactly one [`RegistrationMail`] for the transport's queue.
+//! - [`Server::verify`] (SPEC §9.1): a 32-byte token, stored only as SHA-256, single use, 24 h
+//!   ([`PENDING_TTL_SECS`]); one atomic [`UserStore::activate`].
 //! - [`Server::login_start`] (SPEC §8.4, §10.2): a stored single-use challenge plus the record's
 //!   salt, `kdf` and mode, or the fake template (`HMAC-SHA256` salt) for unknown usernames.
 //! - [`Server::login_finish`] (SPEC §8.3, §10.1, §10.2, §13.3): atomic challenge consume,
 //!   username/purpose/expiry checks, the client-binding accept set, strict proof decoding, and
 //!   verification against the stored key or the dummy key `X_dummy` with equal work. Every
 //!   authentication failure is the same [`ServerError::InvalidCredentials`].
-//! - The storage-free steps of `login/finish` are public free functions, [`check_challenge`],
-//!   [`decode_login_proof`] and [`verify_login_proof`], for transports that keep their own
+//! - The storage-free steps of `login/finish` and `verify` are public free functions,
+//!   [`check_challenge`], [`decode_login_proof`], [`verify_login_proof`] and
+//!   [`decode_verify_token`], for transports that keep their own
 //!   storage (the TypeScript server through `unsaid-wasm`, D-042). [`Server`] calls the same
 //!   functions, so the two paths cannot drift.
 //!
@@ -56,6 +60,7 @@ mod secret;
 mod serde_util;
 mod server;
 mod store;
+mod verify;
 
 pub use config::{ConfigError, DEFAULT_CHALLENGE_TTL_SECS, ServerConfig};
 pub use error::{AuthFault, InternalFault, RequestFault, ServerError};
@@ -68,15 +73,16 @@ pub use memory::SystemClock;
 pub use memory::{InMemoryChallengeStore, InMemoryUserStore, ManualClock};
 pub use messages::{
     ErrorBody, LoginFinishRequest, LoginStartRequest, LoginStartResponse, RegisterRequest,
-    StatusBody, decode_request,
+    StatusBody, VerifyRequest, decode_request,
 };
 pub use record::{NormalizedEmail, RecordMode, Status, UserId, UserRecord};
 pub use secret::ServerSecret;
 pub use server::{
-    LoginProof, LoginSuccess, Registration, Server, check_challenge, decode_login_proof,
-    verify_login_proof,
+    LoginProof, LoginSuccess, Registration, Server, Verified, check_challenge, decode_login_proof,
+    decode_verify_token, verify_login_proof,
 };
 pub use store::{
     Admission, Attempt, BackendError, Challenge, ChallengePurpose, ChallengeStore, Clock,
-    InsertOutcome, RateLimiter, UserStore,
+    PendingVerification, RateLimiter, RegisterOutcome, UserStore,
 };
+pub use verify::{PENDING_TTL_SECS, RegistrationMail, VerificationToken, VerificationTokenHash};
