@@ -2,12 +2,20 @@
  * Message protocol between the main thread and the Web Worker that runs the {@link Engine}.
  *
  * Requests carry an `id`; the worker answers each with `{ id, ok: true, value }` or
- * `{ id, ok: false, error: EngineFailure }`. Only `prepare` carries the password; every other
- * message and every answer holds public values only.
+ * `{ id, ok: false, error: EngineFailure }`. Only `prepare` and `prepareChange` carry
+ * passwords; every other message and every answer holds public values only.
  */
 
 import { UnsaidClientError } from "./errors";
-import { EngineError, type Engine, type EngineFailure, type LoginChallenge, type Prepared, type ProofResult } from "./engine";
+import {
+  EngineError,
+  type Engine,
+  type EngineFailure,
+  type LoginChallenge,
+  type NewRecordWire,
+  type Prepared,
+  type ProofResult,
+} from "./engine";
 
 /** Each operation's arguments and result. */
 export interface EngineOps {
@@ -15,6 +23,9 @@ export interface EngineOps {
   normalizeEmail: { args: { email: string }; result: string };
   register: { args: { ticket: number; realm: string; salt: string; kdf: string }; result: { publicKey: string } };
   login: { args: { ticket: number; challenge: LoginChallenge }; result: ProofResult };
+  prepareChange: { args: { username: string; oldPassword: string; newPassword: string }; result: Prepared };
+  deriveNew: { args: { ticket: number; realm: string; salt: string; kdf: string }; result: { publicKey: string } };
+  change: { args: { ticket: number; challenge: LoginChallenge; next: NewRecordWire }; result: ProofResult };
   discard: { args: { ticket: number }; result: null };
 }
 
@@ -62,6 +73,12 @@ function run(engine: Engine, req: Request): unknown {
       return engine.register(req.args.ticket, req.args.realm, req.args.salt, req.args.kdf);
     case "login":
       return engine.login(req.args.ticket, req.args.challenge);
+    case "prepareChange":
+      return engine.prepareChange(req.args.username, req.args.oldPassword, req.args.newPassword);
+    case "deriveNew":
+      return engine.deriveNew(req.args.ticket, req.args.realm, req.args.salt, req.args.kdf);
+    case "change":
+      return engine.change(req.args.ticket, req.args.challenge, req.args.next);
     case "discard":
       engine.discard(req.args.ticket);
       return null;
@@ -188,7 +205,11 @@ export class WorkerEngine {
       const field = error["field"];
       const code = error["code"];
       pending.reject(
-        new EngineError(field === "username" || field === "password" || field === "email" ? { code, field } : { code }),
+        new EngineError(
+          field === "username" || field === "password" || field === "newPassword" || field === "email"
+            ? { code, field }
+            : { code },
+        ),
       );
     } else {
       pending.reject(new EngineError({ code: "internal_error" }));

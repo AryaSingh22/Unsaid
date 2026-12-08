@@ -12,7 +12,10 @@
 //! `packages/server/src/router.ts` (the normative description, R2 M6). For `login/finish`:
 //! [`decode_login_finish_request`], consume the challenge,
 //! [`ServerContext::check_login_challenge`], count the attempt,
-//! [`ServerContext::verify_login_proof`], then lock or clear the counter.
+//! [`ServerContext::verify_login_proof`], then lock or clear the counter. For `password/change`
+//! (SPEC §9.3): [`ServerContext::decode_password_change_request`] (the `new` payload first),
+//! the session, consume the challenge, [`ServerContext::check_change_challenge`], count the
+//! attempt, [`ServerContext::verify_change_proof`], lock or clear, then the compare-and-swap.
 //!
 //! **Equal work across the boundary (SPEC §10.2, R2 I1).** [`ServerContext::login_start_params`]
 //! and [`ServerContext::verify_login_proof`] parse exactly one record on both paths: the stored
@@ -25,14 +28,17 @@
 //! `500`.
 
 use serde::Serialize;
+use unsaid_core::NewRecord;
 use unsaid_core::{
     ChallengeId, KdfParams, NormalizedUsername, PublicKey, Salt, Timestamp, normalize_username,
 };
 use unsaid_server::{
     AuthFault, Challenge, ChallengePurpose, InternalFault, LOCK_AFTER_FAILURES, LoginFinishRequest,
-    LoginStartRequest, NormalizedEmail, RecordMode, RegisterRequest, RequestFault, ServerConfig,
-    ServerError, ServerSecret, Status, UserId, UserRecord, VerifyRequest, check_challenge,
-    decode_login_proof, decode_request, decode_verify_token, verify_login_proof,
+    LoginStartRequest, NormalizedEmail, PasswordChangeRequest, PasswordChangeStartRequest,
+    RecordMode, RegisterRequest, RequestFault, ServerConfig, ServerError, ServerSecret, Status,
+    UserId, UserRecord, VerifyRequest, check_challenge, check_new_record, decode_change_proof,
+    decode_login_proof, decode_request, decode_verify_token, verify_change_proof,
+    verify_login_proof,
 };
 use wasm_bindgen::prelude::wasm_bindgen;
 use zeroize::Zeroizing;
@@ -142,6 +148,39 @@ pub fn decode_login_finish_request(body: &[u8]) -> Result<LoginFinish, WasmError
         username,
         challenge_id,
     })
+}
+
+/// Decodes a `password/change/start` body (UTF-8 JSON bytes, SPEC §9.3): it must be exactly
+/// `{}`. Throws `400` otherwise.
+#[wasm_bindgen(js_name = decodePasswordChangeStartRequest)]
+pub fn decode_password_change_start_request(body: &[u8]) -> Result<(), WasmError> {
+    let _: PasswordChangeStartRequest = decode_request(body)?;
+    Ok(())
+}
+
+/// A strictly decoded `password/change` body (SPEC §9.3) whose `new` payload passed the KDF
+/// window, with its decoded challenge id. The proof fields stay inside;
+/// [`ServerContext::verify_change_proof`] decodes them.
+#[wasm_bindgen]
+pub struct PasswordChange {
+    req: PasswordChangeRequest,
+    new: NewRecord,
+    challenge_id: ChallengeId,
+}
+
+#[wasm_bindgen]
+impl PasswordChange {
+    /// The canonical base64url challenge id to consume.
+    #[wasm_bindgen(getter, js_name = challengeId)]
+    pub fn challenge_id(&self) -> String {
+        self.challenge_id.to_base64()
+    }
+
+    /// The validated new record as canonical JSON `{"salt","kdf","public_key"}`, for the swap.
+    #[wasm_bindgen(getter, js_name = newRecord)]
+    pub fn new_record(&self) -> Result<String, WasmError> {
+        serde_json::to_string(&self.req.new).map_err(|_| invariant())
+    }
 }
 
 /// Decodes a `login/start` body (UTF-8 JSON bytes) and returns the normalized username.
@@ -417,6 +456,91 @@ impl ServerContext {
         }
         check_challenge(&challenge.0, &finish.username, ChallengePurpose::Login, now)?;
         Ok(())
+    }
+
+    /// Decodes a `password/change` body (UTF-8 JSON bytes, SPEC §9.3) in the order of
+    /// `Server::password_change`: strict body including `new` (`400`), the KDF window of `new`
+    /// (`400`, SPEC §8.5: before the challenge is touched), then the challenge id (`401`).
+    #[wasm_bindgen(js_name = decodePasswordChangeRequest)]
+    pub fn decode_password_change_request(&self, body: &[u8]) -> Result<PasswordChange, WasmError> {
+        let req: PasswordChangeRequest = decode_request(body)?;
+        let new = check_new_record(&self.config, &req.new)?;
+        let challenge_id = ChallengeId::from_base64(&req.challenge_id)
+            .map_err(|_| ServerError::from(AuthFault::MalformedChallengeId))?;
+        Ok(PasswordChange {
+            req,
+            new,
+            challenge_id,
+        })
+    }
+
+    /// The challenge checks of `password/change`: `challenge` must be the one consumed with
+    /// `change.challengeId`, unexpired at `now` (unix seconds), issued for `username` (the
+    /// session user's stored, normalized username) and for `change-password`. Run before
+    /// counting the attempt. Throws the uniform `401`; a `username` that is not normalized is a
+    /// broken stored value (no `status`: answer `500`).
+    #[wasm_bindgen(js_name = checkChangeChallenge)]
+    pub fn check_change_challenge(
+        &self,
+        change: &PasswordChange,
+        challenge: &StoredChallenge,
+        username: &str,
+        now: f64,
+    ) -> Result<(), WasmError> {
+        let now = timestamp(now)?;
+        let username = stored_username(username)?;
+        if challenge.0.id != change.challenge_id {
+            return Err(ServerError::from(AuthFault::UnknownChallenge).into());
+        }
+        check_challenge(
+            &challenge.0,
+            &username,
+            ChallengePurpose::ChangePassword,
+            now,
+        )?;
+        Ok(())
+    }
+
+    /// The verification step of `password/change` (SPEC §9.3): checks the client binding,
+    /// decodes `R` and `s` strictly, and verifies with `purpose = change-password` and the new
+    /// record as `ACTION` against `record` (the session user's stored record JSON as read now, or
+    /// `undefined`), with the equal work of login. Returns the user id (base64url). The
+    /// transport then swaps with the `record_rev` of the same `record`.
+    ///
+    /// The challenge's id, username and purpose are checked again (not expiry: the attempt is
+    /// already counted). Throws the uniform `401` for every authentication failure, and `500` if
+    /// `record` does not decode or belongs to another username.
+    #[wasm_bindgen(js_name = verifyChangeProof)]
+    pub fn verify_change_proof(
+        &self,
+        change: &PasswordChange,
+        challenge: &StoredChallenge,
+        username: &str,
+        record: Option<String>,
+    ) -> Result<String, WasmError> {
+        let username = stored_username(username)?;
+        let challenge = &challenge.0;
+        if challenge.id != change.challenge_id {
+            return Err(ServerError::from(AuthFault::UnknownChallenge).into());
+        }
+        if challenge.username != username {
+            return Err(ServerError::from(AuthFault::UsernameMismatch).into());
+        }
+        if challenge.purpose != ChallengePurpose::ChangePassword {
+            return Err(ServerError::from(AuthFault::PurposeMismatch).into());
+        }
+        let (record, exists) = self.load_record(&username, record.as_deref())?;
+        let proof = decode_change_proof(&self.config, &change.req)?;
+        let verified = verify_change_proof(
+            &self.config,
+            &self.secret,
+            &username,
+            challenge,
+            &change.new,
+            &proof,
+            exists.then_some(&record),
+        )?;
+        Ok(verified.user_id.to_base64())
     }
 
     /// Step 5 of `login/finish` (module docs): checks the client binding, decodes `R` and `s`

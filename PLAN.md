@@ -87,7 +87,7 @@ Next: <next card id>
 | R2 | Integration + clarity review | 2 | ✅ (findings in docs/reviews/R2.md; base `7f13309`, tag `review-R1` was missing) |
 | R2f | Integration review fixes (I1–I5; trivial M2–M5, M8; M1, M6) | 2 | ✅ (D-046…D-049; M7 → S13; tag `review-R1` on `7f13309` and `review-R2` after merge) |
 | S13 | Enumeration-safe registration + email (+ R2 M7) | 3 | ✅ (D-050) |
-| S14 | Password change | 3 | ⬜ |
+| S14 | Password change | 3 | ✅ (D-051) |
 | S15 | Password reset | 3 | ⬜ |
 | S16 | Record versioning + upgrade flow | 3 | ⬜ |
 | S17 | bcrypt lazy migration | 3 | ⬜ |

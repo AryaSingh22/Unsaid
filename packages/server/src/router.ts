@@ -1,4 +1,4 @@
-// `unsaidRouter()` and `requireSession()` (SPEC §8.4, §8.5, §9.1, §10.1, §10.3–10.7, §15.2).
+// `unsaidRouter()` and `requireSession()` (SPEC §8.4, §8.5, §9.1, §9.3, §10.1, §10.3–10.7, §15.2).
 //
 // Protocol work happens in WASM (`unsaid-wasm`'s stateless server helpers, D-042), storage here.
 // This is the deployed server; `unsaid-server`'s Rust `Server` is the reference model (fuzzing,
@@ -23,6 +23,18 @@
 //   (429 during backoff, D-041) → load the record → client binding, strict `R`/`s`, equal-work
 //   verification (401) → on a counted 401 at the threshold, lock the record → on success, clear
 //   the counter, ask `onPrimaryAuthSuccess`, replace any session → 200.
+// - `password/change/start`: strict decode, exactly `{}` (400) → live session (401) → the
+//   session user's record (401 if none) → its parameters → store a `change-password` challenge
+//   for its username → 200 in the `login/start` shape. No per-IP bucket (a session is required);
+//   challenges keep coming during backoff (SPEC §10.4).
+// - `password/change`: strict decode with `new` validated first, KDF window included (400,
+//   nothing consumed; a malformed challenge id is 401) → live session (401) → the session user's
+//   record (401 if none) → consume the challenge atomically (401) → expiry, the session user's
+//   username and purpose `change-password` (401) → count the attempt (429 during backoff) →
+//   re-read the record by user id → client binding, strict `R`/`s`, equal-work verification with
+//   the new record as `ACTION` (401) → on a counted 401 at the threshold, lock → clear the
+//   counter → compare-and-swap on the `record_rev` just verified (409 if lost) → revoke every
+//   session of the user, then a new session for this browser → 200 + new cookie (SPEC §9.3).
 
 import { randomBytes } from "node:crypto";
 
@@ -39,9 +51,11 @@ import {
   StoredChallenge,
   decodeLoginFinishRequest,
   decodeLoginStartRequest,
+  decodePasswordChangeStartRequest,
   decodeUserRecord,
   decodeVerifyRequest,
   pendingTtlSecs,
+  type PasswordChange,
 } from "unsaid-wasm";
 
 import {
@@ -64,6 +78,7 @@ import {
 import type {
   IpEndpoint,
   IpRate,
+  NewCredentials,
   RegisterOutcome,
   SessionStore,
   UnsaidStores,
@@ -249,6 +264,8 @@ function logResult(status: number): UnsaidLogResult {
       return "invalid_credentials";
     case 403:
       return "forbidden_origin";
+    case 409:
+      return "conflict";
     case 429:
       return "rate_limited";
     default:
@@ -390,11 +407,14 @@ interface Ctx {
   event: UnsaidLogEventType;
   ip: string | undefined;
   userRef?: string;
+  /** The session's user, once a session-authenticated endpoint has checked it. */
+  userId?: string;
 }
 
 /**
  * The Unsaid endpoints of SPEC §8.4 that exist so far (`register`, `verify`, `login/start`,
- * `login/finish`), as an Express sub-app: `app.use("/unsaid", unsaidRouter({...}))`.
+ * `login/finish`, `password/change/start`, `password/change`), as an Express sub-app:
+ * `app.use("/unsaid", unsaidRouter({...}))`.
  * Mounting it also lets `requireSession()` (no argument) find its session store.
  *
  * After a WASM trap the router fails closed (D-049): it answers that request and every later one
@@ -447,7 +467,8 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
 
   const emit = (c: Ctx, result: UnsaidLogResult, extra: { userId?: string; reason?: string } = {}) => {
     const event: UnsaidLogEvent = { event: c.event, result, at: rfc3339(nowSecs()), ip: coarseIp(c.ip) };
-    if (extra.userId !== undefined) event.user_id = extra.userId;
+    const userId = extra.userId ?? c.userId;
+    if (userId !== undefined) event.user_id = userId;
     else if (c.userRef !== undefined) event.user_ref = c.userRef;
     if (extra.reason !== undefined) event.reason = extra.reason;
     try {
@@ -479,6 +500,36 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
     if (a.kind === "limited") {
       throw new Fault(429, "rate_limited", "per-IP bucket empty", a.retryAfterSecs);
     }
+  };
+
+  /** The user of the request's live session (sliding its idle deadline), or the uniform 401. */
+  const sessionUser = async (req: Request, c: Ctx): Promise<string> => {
+    const hash = sessionTokenHash(readSessionCookie(req.headers.cookie) ?? "");
+    const userId = hash === null ? null : await sessions.touch(hash, now(), idleSecs * 1000);
+    if (userId === null) throw new Fault(401, "invalid_credentials", "no live session");
+    c.userId = userId;
+    return userId;
+  };
+
+  /** The session user's record, or the uniform 401 (an account removed under a live session). */
+  const sessionRecord = async (userId: string): Promise<UserRecordDoc> => {
+    const record = await users.findByUserId(userId);
+    if (record === null) throw new Fault(401, "invalid_credentials", "session user has no record");
+    return record;
+  };
+
+  /** A fresh session for `userId`: stores its hash and returns the `Set-Cookie` value. */
+  const newSession = async (userId: string): Promise<string> => {
+    const token = newSessionToken();
+    const t = now();
+    await sessions.create({
+      tokenHash: token.hash,
+      userId,
+      createdAt: t,
+      absoluteExpiresAt: t + absoluteSecs * 1000,
+      idleExpiresAt: t + idleSecs * 1000,
+    });
+    return sessionCookie(token.value, absoluteSecs);
   };
 
   const app = express() as UnsaidRouter;
@@ -653,21 +704,100 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
       // A fresh token on every login; a session the browser already had is revoked.
       const previous = sessionTokenHash(readSessionCookie(req.headers.cookie) ?? "");
       if (previous !== null) await sessions.revoke(previous);
-      const token = newSessionToken();
-      const t = now();
-      await sessions.create({
-        tokenHash: token.hash,
-        userId,
-        createdAt: t,
-        absoluteExpiresAt: t + absoluteSecs * 1000,
-        idleExpiresAt: t + idleSecs * 1000,
-      });
+      const cookie = await newSession(userId);
       emit(c, "ok", { userId });
-      res.setHeader("Set-Cookie", sessionCookie(token.value, absoluteSecs));
+      res.setHeader("Set-Cookie", cookie);
       res.status(200).json({ status: "ok" });
     } finally {
       challenge?.free();
       finish.free();
+    }
+  });
+
+  // POST /password/change/start (SPEC §9.3, OQ-8): a change-password challenge for the session's
+  // user, in the login/start shape.
+  post("/password/change/start", "password_change_start", async (body, c, req, res) => {
+    decodePasswordChangeStartRequest(body);
+    const userId = await sessionUser(req, c);
+    const stored = await sessionRecord(userId);
+    const username = stored.username;
+    const { salt, kdf, mode } = JSON.parse(ctx.loginStartParams(username, JSON.stringify(stored))) as {
+      salt: string;
+      kdf: unknown;
+      mode: string;
+    };
+    const expiresAt = nowSecs() + CHALLENGE_TTL_SECS;
+    const challenge = {
+      id: randomB64(16),
+      nonce: randomB64(32),
+      username,
+      purpose: "change-password" as const,
+      expiresAt,
+    };
+    await challenges.put(challenge);
+    emit(c, "ok");
+    res.status(200).json({
+      challenge_id: challenge.id,
+      nonce: challenge.nonce,
+      salt,
+      kdf,
+      mode,
+      expires_at: rfc3339(expiresAt),
+    });
+  });
+
+  // POST /password/change (SPEC §9.3, §8.5, §10.4): verify against the current record, swap it
+  // with one compare-and-swap, revoke every session, issue a new one.
+  post("/password/change", "password_change", async (body, c, req, res) => {
+    // `new` first: an invalid one is a 400 that consumes nothing (SPEC §8.5).
+    const change: PasswordChange = ctx.decodePasswordChangeRequest(body);
+    let challenge: StoredChallenge | undefined;
+    try {
+      const userId = await sessionUser(req, c);
+      const username = (await sessionRecord(userId)).username;
+      const stored = await challenges.consume(change.challengeId);
+      if (stored === null) throw new Fault(401, "invalid_credentials", "unknown challenge");
+      challenge = new StoredChallenge(
+        stored.id,
+        stored.nonce,
+        stored.username,
+        stored.purpose,
+        stored.expiresAt,
+      );
+      ctx.checkChangeChallenge(change, challenge, username, nowSecs());
+      // Every proof verification counts, so a stolen session gets no free guesses (SPEC §10.4).
+      const attempt = await limits.beginAttempt(username, nowSecs());
+      if (attempt.kind === "limited") {
+        throw new Fault(429, "rate_limited", "account backoff", attempt.retryAfterSecs);
+      }
+      let expectedRev: number;
+      try {
+        // The record as it is now; its `record_rev` is the compare-and-swap key.
+        const record = await users.findByUserId(userId);
+        ctx.verifyChangeProof(change, challenge, username, record === null ? undefined : JSON.stringify(record));
+        // `verifyChangeProof` never accepts a missing record.
+        if (record === null) throw new Fault(500, "internal_error", "verified without a record");
+        expectedRev = record.record_rev;
+      } catch (e) {
+        if (attempt.lockIfRejected && classify(e).status === 401) {
+          await users.lock(username, rfc3339(nowSecs()));
+        }
+        throw e;
+      }
+      await limits.recordSuccess(username);
+      const next = JSON.parse(change.newRecord) as NewCredentials;
+      if (!(await users.swapCredentials(userId, expectedRev, next, rfc3339(nowSecs())))) {
+        throw new Fault(409, "conflict", "record changed since verification");
+      }
+      // Every session of the user ends, this one included; this browser gets a new token (M8).
+      await sessions.revokeAllForUser(userId);
+      const cookie = await newSession(userId);
+      emit(c, "ok");
+      res.setHeader("Set-Cookie", cookie);
+      res.status(200).json({ status: "ok" });
+    } finally {
+      challenge?.free();
+      change.free();
     }
   });
 

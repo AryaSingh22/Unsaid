@@ -7,8 +7,10 @@
  * `prepare` normalizes the username and password and keeps the `NormalizedPassword` handle;
  * `register` or `login` consumes the ticket, and every handle is freed (zeroized) as soon as
  * the next step has used it — the password right after Argon2, the key right after proving.
- * `discard` drops an unused ticket. No secret ever leaves the engine: results are the public
- * key, or the public proof `(R, s)`.
+ * A password change (SPEC §9.3) holds two passwords under one ticket: `prepareChange`, then
+ * `deriveNew` (the new key's `X'`; the new password is freed), then `change` (the old key's
+ * proof, which consumes the ticket). `discard` drops an unused ticket. No secret ever leaves the
+ * engine: results are public keys, or the public proof `(R, s)`.
  */
 
 import type * as Wasm from "unsaid-wasm";
@@ -28,7 +30,7 @@ export interface EngineFailure {
 }
 
 /** The inputs a normalization failure can refer to. */
-export type EngineField = "username" | "password" | "email";
+export type EngineField = "username" | "password" | "newPassword" | "email";
 
 /** Thrown by {@link Engine} methods. Carries only an {@link EngineFailure}. */
 export class EngineError extends Error {
@@ -67,6 +69,16 @@ export interface LoginChallenge {
   readonly nonce: string;
 }
 
+/** The `new` record a change proof authorizes (SPEC §8.1 `ACTION`, §9.3). All values public. */
+export interface NewRecordWire {
+  /** base64url, 16 bytes. */
+  readonly salt: string;
+  /** KDF parameters as JSON. */
+  readonly kdf: string;
+  /** `X'`, base64url. */
+  readonly publicKey: string;
+}
+
 /** The public proof `(R, s)` (SPEC §8.4). */
 export interface ProofResult {
   /** `R`, base64url. */
@@ -91,6 +103,21 @@ export interface Engine {
   register(ticket: number, realm: string, salt: string, kdf: string): { readonly publicKey: string };
   /** Consumes `ticket`: derives the key with the record's salt and KDF and proves (`login`). */
   login(ticket: number, challenge: LoginChallenge): ProofResult;
+  /**
+   * Normalizes `username`, then `oldPassword` (field `password`), then `newPassword` (field
+   * `newPassword`), and stores both passwords under a new ticket (SPEC §9.3).
+   */
+  prepareChange(username: string, oldPassword: string, newPassword: string): Prepared;
+  /**
+   * Derives the new key pair from the ticket's new password (freed here, whatever happens) with
+   * a fresh `salt` and the client's `kdf`, and returns `X'`. The ticket stays for `change`.
+   */
+  deriveNew(ticket: number, realm: string, salt: string, kdf: string): { readonly publicKey: string };
+  /**
+   * Consumes `ticket` (after `deriveNew`): derives the old key with the record's salt and KDF
+   * and proves `change-password` with `next` as `ACTION`.
+   */
+  change(ticket: number, challenge: LoginChallenge, next: NewRecordWire): ProofResult;
   /** Frees `ticket` if it is still held. Idempotent. */
   discard(ticket: number): void;
   /** How many tickets are held (for tests: must be 0 after every flow). */
@@ -100,6 +127,8 @@ export interface Engine {
 interface Held {
   readonly username: string;
   readonly password: Wasm.NormalizedPassword;
+  /** A change's new password, until `deriveNew` has used (and freed) it. */
+  newPassword?: Wasm.NormalizedPassword | undefined;
 }
 
 /** Runs `fn`, turning a thrown `UnsaidError` into an {@link EngineError}. */
@@ -120,22 +149,55 @@ export function createEngine(wasm: WasmClientApi): Engine {
   const tickets = new Map<number, Held>();
   let nextTicket = 1;
 
-  /** Removes and returns a ticket; the caller must free its password. */
+  /** Removes and returns a ticket; the caller must free its password. A change ticket whose
+   * new password was never used is not a valid input to `register`/`login`/`change`: it is freed
+   * and refused. */
   function take(ticket: number): Held {
     const held = tickets.get(ticket);
     if (held === undefined) {
       throw new EngineError({ code: "internal_error" });
     }
     tickets.delete(ticket);
+    if (held.newPassword !== undefined) {
+      held.newPassword.free();
+      held.password.free();
+      throw new EngineError({ code: "internal_error" });
+    }
     return held;
+  }
+
+  /** Derives the key pair from `password` and frees it, whatever happens. */
+  function deriveFrom(
+    password: Wasm.NormalizedPassword,
+    username: string,
+    realm: string,
+    salt: string,
+    kdf: string,
+  ): Wasm.KeyPair {
+    try {
+      return guard(() => wasm.deriveKeypair(password, realm, username, salt, kdf));
+    } finally {
+      password.free();
+    }
   }
 
   /** Derives the key pair and frees the password, whatever happens. */
   function derive(held: Held, realm: string, salt: string, kdf: string): Wasm.KeyPair {
+    return deriveFrom(held.password, held.username, realm, salt, kdf);
+  }
+
+  /** Proves with `key` and frees it, then returns the public `(R, s)`. */
+  function proveWith(key: Wasm.KeyPair, run: (key: Wasm.KeyPair) => Wasm.Proof): ProofResult {
+    let proof: Wasm.Proof;
     try {
-      return guard(() => wasm.deriveKeypair(held.password, realm, held.username, salt, kdf));
+      proof = guard(() => run(key));
     } finally {
-      held.password.free();
+      key.free();
+    }
+    try {
+      return { commitment: proof.commitment, response: proof.response };
+    } finally {
+      proof.free();
     }
   }
 
@@ -164,19 +226,49 @@ export function createEngine(wasm: WasmClientApi): Engine {
     login(ticket, c) {
       const held = take(ticket);
       const key = derive(held, c.realm, c.salt, c.kdf);
-      let proof: Wasm.Proof;
+      return proveWith(key, (k) =>
+        wasm.prove(k, "login", undefined, c.realm, held.username, c.mode, undefined, c.challengeId, c.nonce),
+      );
+    },
+
+    prepareChange(username, oldPassword, newPassword) {
+      const normalizedUsername = guard(() => wasm.normalizeUsername(username), "username");
+      const old = guard(() => wasm.normalizePassword(oldPassword), "password");
+      let next: Wasm.NormalizedPassword;
       try {
-        proof = guard(() =>
-          wasm.prove(key, "login", undefined, c.realm, held.username, c.mode, undefined, c.challengeId, c.nonce),
-        );
+        next = guard(() => wasm.normalizePassword(newPassword), "newPassword");
+      } catch (e) {
+        old.free();
+        throw e;
+      }
+      const ticket = nextTicket++;
+      tickets.set(ticket, { username: normalizedUsername, password: old, newPassword: next });
+      return { ticket, username: normalizedUsername };
+    },
+
+    deriveNew(ticket, realm, salt, kdf) {
+      const held = tickets.get(ticket);
+      const next = held?.newPassword;
+      if (held === undefined || next === undefined) {
+        throw new EngineError({ code: "internal_error" });
+      }
+      held.newPassword = undefined;
+      const key = deriveFrom(next, held.username, realm, salt, kdf);
+      try {
+        return { publicKey: key.publicKey };
       } finally {
         key.free();
       }
-      try {
-        return { commitment: proof.commitment, response: proof.response };
-      } finally {
-        proof.free();
-      }
+    },
+
+    change(ticket, c, next) {
+      const held = take(ticket);
+      const key = derive(held, c.realm, c.salt, c.kdf);
+      // The exact `{salt, kdf, public_key}` the request carries (SPEC §8.1 ACTION).
+      const record = `{"salt":${JSON.stringify(next.salt)},"kdf":${next.kdf},"public_key":${JSON.stringify(next.publicKey)}}`;
+      return proveWith(key, (k) =>
+        wasm.prove(k, "change-password", record, c.realm, held.username, c.mode, undefined, c.challengeId, c.nonce),
+      );
     },
 
     discard(ticket) {
@@ -184,6 +276,7 @@ export function createEngine(wasm: WasmClientApi): Engine {
       if (held !== undefined) {
         tickets.delete(ticket);
         held.password.free();
+        held.newPassword?.free();
       }
     },
 

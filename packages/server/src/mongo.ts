@@ -3,7 +3,8 @@
 //
 // Every state change that must be atomic is one single-document operation: `findOneAndDelete`
 // for challenges, an aggregation-pipeline `findOneAndUpdate` for the account counter and the IP
-// buckets, a filtered `updateOne` for `lock`, a filtered `findOneAndUpdate` for `activate`.
+// buckets, a filtered `updateOne` for `lock` and for the password-change compare-and-swap
+// (`swapCredentials`, filtered on `record_rev`), a filtered `findOneAndUpdate` for `activate`.
 // `registerPending` spans up to two records (the name's and the address's), so it reads both,
 // decides, and writes with filters that re-check what it read; the unique `username` and `email`
 // indexes turn any race into a retry. Expired challenges, sessions, idle buckets, pending
@@ -31,6 +32,7 @@ import type {
   ChallengeStore,
   IpEndpoint,
   IpRate,
+  NewCredentials,
   NewSession,
   PendingVerification,
   RateLimitStore,
@@ -162,6 +164,8 @@ export function mongoStores(db: Db, options: MongoStoresOptions = {}): MongoStor
   const ready = (async () => {
     await users.createIndex({ username: 1 }, { unique: true });
     await users.createIndex({ email: 1 }, { unique: true });
+    // Sessions name their user by id (password change, SPEC §9.3).
+    await users.createIndex({ user_id: 1 }, { unique: true });
     await users.createIndex(
       { verify_token_hash: 1 },
       { unique: true, partialFilterExpression: { verify_token_hash: { $type: "string" } } },
@@ -195,6 +199,32 @@ class MongoUserStore implements UserStore {
   async findByUsername(username: string): Promise<UserRecordDoc | null> {
     await this.ready;
     return this.col.findOne<UserRecordDoc>({ username }, { projection: HIDDEN_USER_FIELDS });
+  }
+
+  async findByUserId(userId: string): Promise<UserRecordDoc | null> {
+    await this.ready;
+    return this.col.findOne<UserRecordDoc>({ user_id: userId }, { projection: HIDDEN_USER_FIELDS });
+  }
+
+  async swapCredentials(userId: string, expectedRev: number, next: NewCredentials, now: string): Promise<boolean> {
+    await this.ready;
+    // One filtered single-document update: of two changes verified against the same revision,
+    // exactly one matches (SPEC §9.3).
+    const r = await this.col.updateOne(
+      { user_id: userId, status: "active", record_rev: expectedRev },
+      {
+        $set: {
+          salt: next.salt,
+          kdf: next.kdf,
+          public_key: next.public_key,
+          mode: "schnorr-v1",
+          record_version: 1,
+          updated_at: now,
+        },
+        $inc: { record_rev: 1 },
+      },
+    );
+    return r.matchedCount === 1;
   }
 
   async registerPending(record: UserRecordDoc, pending: PendingVerification): Promise<RegisterOutcome> {

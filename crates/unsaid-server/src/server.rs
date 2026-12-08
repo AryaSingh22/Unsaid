@@ -1,5 +1,5 @@
-//! The server state machine: `register`, `verify`, `login/start`, `login/finish` (SPEC §8.3,
-//! §8.4, §9.1, §10).
+//! The server state machine: `register`, `verify`, `login/start`, `login/finish`,
+//! `password/change/start`, `password/change` (SPEC §8.3, §8.4, §9.1, §9.3, §10).
 
 use std::net::IpAddr;
 
@@ -7,16 +7,16 @@ use curve25519_dalek::ristretto::RistrettoPoint;
 use rand_core::{OsRng, RngCore};
 use subtle::{Choice, ConditionallySelectable};
 use unsaid_core::{
-    ChallengeId, Commitment, Nonce, NormalizedUsername, Proof, ProofContext, PublicKey, Purpose,
-    Response, Timestamp, normalize_username, verify,
+    ChallengeId, Commitment, NewRecord, Nonce, NormalizedUsername, Proof, ProofContext, PublicKey,
+    Purpose, Response, Timestamp, normalize_username, verify,
 };
 
 use crate::config::ServerConfig;
 use crate::error::{AuthFault, InternalFault, RequestFault, ServerError};
 use crate::limit::{IpEndpoint, IpKey};
 use crate::messages::{
-    LoginFinishRequest, LoginStartRequest, LoginStartResponse, RegisterRequest, StatusBody,
-    VerifyRequest,
+    LoginFinishRequest, LoginStartRequest, LoginStartResponse, NewRecordPayload,
+    PasswordChangeRequest, PasswordChangeStartRequest, RegisterRequest, StatusBody, VerifyRequest,
 };
 use crate::record::{NormalizedEmail, RecordMode, Status, UserId, UserRecord};
 use crate::secret::ServerSecret;
@@ -74,6 +74,34 @@ impl LoginSuccess {
     pub const fn response(&self) -> StatusBody {
         StatusBody::OK
     }
+}
+
+/// Result of a successful [`Server::password_change`] (SPEC §9.3).
+///
+/// The record is already swapped. The transport must now revoke **every** session of
+/// [`PasswordChanged::user_id`], the current one included, and give the current browser a new
+/// session token (new cookie, old token hash deleted, M8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PasswordChanged {
+    /// The user whose password changed.
+    pub user_id: UserId,
+}
+
+impl PasswordChanged {
+    /// `200 {"status":"ok"}`.
+    pub const fn response(&self) -> StatusBody {
+        StatusBody::OK
+    }
+}
+
+/// What [`verify_change_proof`] read from the record it verified against: the swap's
+/// compare-and-swap key (SPEC §9.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChangeVerified {
+    /// The record's user.
+    pub user_id: UserId,
+    /// The record's `record_rev` when the proof was verified.
+    pub record_rev: u64,
 }
 
 /// The Unsaid server: configuration, `server_secret`, stores, clock and rate limiter.
@@ -330,6 +358,122 @@ where
         Ok(LoginSuccess { user_id })
     }
 
+    /// `POST /password/change/start` `{}` (SPEC §9.3, OQ-8) for the session's user.
+    ///
+    /// The transport authenticates the session and passes its user's normalized username; the
+    /// body (already decoded, so it is exactly `{}`) names nobody. Answers in the `login/start`
+    /// shape with the record's salt, `kdf` and mode and a fresh `change-password` challenge.
+    /// Challenges keep being issued during backoff; the limit is enforced at `password/change`
+    /// (SPEC §10.4). No per-IP bucket: a session is required.
+    ///
+    /// # Errors
+    /// The uniform `401` ([`AuthFault::UnknownSessionUser`]) if the user has no record; `500` for
+    /// a backend failure.
+    pub fn password_change_start(
+        &self,
+        session_user: &NormalizedUsername,
+        _req: &PasswordChangeStartRequest,
+    ) -> Result<LoginStartResponse, ServerError> {
+        let record = self
+            .users
+            .find_by_username(session_user)?
+            .ok_or(AuthFault::UnknownSessionUser)?;
+        let challenge =
+            self.issue_challenge(session_user.clone(), ChallengePurpose::ChangePassword)?;
+        Ok(LoginStartResponse {
+            challenge_id: challenge.id,
+            nonce: challenge.nonce,
+            salt: record.salt,
+            kdf: record.kdf,
+            mode: record.mode,
+            expires_at: challenge.expires_at,
+        })
+    }
+
+    /// `POST /password/change` (SPEC §9.3) for the session's user (see
+    /// [`Server::password_change_start`]).
+    ///
+    /// Order: the `new` payload first ([`check_new_record`], `400` without touching the
+    /// challenge, SPEC §8.5); decode `challenge_id`; **consume** the challenge; expiry, username
+    /// (the session's) and purpose `change-password`; count the attempt (SPEC §10.4: every proof
+    /// verification counts, so a stolen session gets no free guesses); binding and strict `R`,
+    /// `s`; read the record and verify with `purpose = change-password` and `ACTION` = the new
+    /// record ([`verify_change_proof`]); lock at the threshold or clear the counter, as in
+    /// `login/finish`; then one compare-and-swap on the `record_rev` read for verification
+    /// ([`UserStore::swap_credentials`]). The transport then revokes every session of the user
+    /// and issues a new one ([`PasswordChanged`]).
+    ///
+    /// # Errors
+    /// `400` for an invalid `new`; the uniform `401` for every authentication failure; `409`
+    /// ([`ServerError::Conflict`]) if the record changed after verification; `429` during
+    /// backoff; `500` for a backend failure.
+    pub fn password_change(
+        &self,
+        session_user: &NormalizedUsername,
+        req: &PasswordChangeRequest,
+    ) -> Result<PasswordChanged, ServerError> {
+        let new = check_new_record(&self.config, &req.new)?;
+        let challenge_id = ChallengeId::from_base64(&req.challenge_id)
+            .map_err(|_| AuthFault::MalformedChallengeId)?;
+        let now = self.clock.now()?;
+        let challenge = self
+            .challenges
+            .consume(&challenge_id)?
+            .ok_or(AuthFault::UnknownChallenge)?;
+        check_challenge(
+            &challenge,
+            session_user,
+            ChallengePurpose::ChangePassword,
+            now,
+        )?;
+        let lock_if_rejected = match self.limiter.begin_attempt(session_user, now)? {
+            Attempt::Verify { lock_if_rejected } => lock_if_rejected,
+            Attempt::Limited { retry_after_secs } => {
+                return Err(ServerError::RateLimited { retry_after_secs });
+            }
+        };
+        let result = self.change_counted(session_user, req, &challenge, &new);
+        match &result {
+            Ok(_) => self.limiter.record_success(session_user)?,
+            Err(ServerError::InvalidCredentials(_)) if lock_if_rejected => {
+                self.users.lock(session_user, now)?;
+            }
+            Err(_) => {}
+        }
+        let verified = result?;
+        if !self
+            .users
+            .swap_credentials(session_user, verified.record_rev, &new, now)?
+        {
+            return Err(ServerError::Conflict);
+        }
+        Ok(PasswordChanged {
+            user_id: verified.user_id,
+        })
+    }
+
+    /// The part of `password/change` after the attempt was counted (as
+    /// [`Server::finish_counted`]).
+    fn change_counted(
+        &self,
+        username: &NormalizedUsername,
+        req: &PasswordChangeRequest,
+        challenge: &Challenge,
+        new: &NewRecord,
+    ) -> Result<ChangeVerified, ServerError> {
+        let proof = decode_change_proof(&self.config, req)?;
+        let record = self.users.find_by_username(username)?;
+        verify_change_proof(
+            &self.config,
+            &self.secret,
+            username,
+            challenge,
+            new,
+            &proof,
+            record.as_ref(),
+        )
+    }
+
     /// Takes one token from `client`'s bucket for `endpoint` (SPEC §10.4). Runs before anything
     /// that depends on the username, so a `429` here is identical for known and unknown names.
     fn admit_ip(&self, endpoint: IpEndpoint, client: IpAddr) -> Result<(), ServerError> {
@@ -410,9 +554,10 @@ pub fn decode_verify_token(req: &VerifyRequest) -> Result<VerificationTokenHash,
     Ok(token.hash())
 }
 
-/// The proof fields of a `login/finish` request after the client-binding check (SPEC §13.3) and
-/// strict decoding of `R` and `s`. Only [`decode_login_proof`] builds one, so
-/// [`verify_login_proof`] never sees a binding outside the accepted set.
+/// The proof fields of a `login/finish` or `password/change` request after the client-binding
+/// check (SPEC §13.3) and strict decoding of `R` and `s`. Only [`decode_login_proof`] and
+/// [`decode_change_proof`] build one, so verification never sees a binding outside the accepted
+/// set.
 #[derive(Clone, Debug)]
 pub struct LoginProof<'c> {
     /// The server's own copy of the accepted binding (borrowed from the [`ServerConfig`]).
@@ -431,17 +576,108 @@ pub fn decode_login_proof<'c>(
     config: &'c ServerConfig,
     req: &LoginFinishRequest,
 ) -> Result<LoginProof<'c>, ServerError> {
+    decode_proof_fields(
+        config,
+        req.client_binding.as_deref(),
+        &req.commitment,
+        &req.response,
+    )
+}
+
+/// [`decode_login_proof`] for a `password/change` request (SPEC §9.3, OQ-19: the binding rules
+/// are those of login).
+///
+/// # Errors
+/// As [`decode_login_proof`].
+pub fn decode_change_proof<'c>(
+    config: &'c ServerConfig,
+    req: &PasswordChangeRequest,
+) -> Result<LoginProof<'c>, ServerError> {
+    decode_proof_fields(
+        config,
+        req.client_binding.as_deref(),
+        &req.commitment,
+        &req.response,
+    )
+}
+
+fn decode_proof_fields<'c>(
+    config: &'c ServerConfig,
+    client_binding: Option<&str>,
+    commitment: &str,
+    response: &str,
+) -> Result<LoginProof<'c>, ServerError> {
     let binding = config
-        .accept_client_binding(req.client_binding.as_deref())
+        .accept_client_binding(client_binding)
         .ok_or(AuthFault::ClientBindingRejected)?;
     let commitment =
-        Commitment::from_base64(&req.commitment).map_err(|_| AuthFault::MalformedCommitment)?;
-    let response =
-        Response::from_base64(&req.response).map_err(|_| AuthFault::MalformedResponse)?;
+        Commitment::from_base64(commitment).map_err(|_| AuthFault::MalformedCommitment)?;
+    let response = Response::from_base64(response).map_err(|_| AuthFault::MalformedResponse)?;
     Ok(LoginProof {
         binding,
         proof: Proof::new(commitment, response),
     })
+}
+
+/// Validates a strictly decoded `new` payload (SPEC §8.5): its `kdf` must lie inside the
+/// accepted window (`salt` and the non-identity `public_key` were checked by the decoder).
+/// Run **first** on every endpoint that carries `new`, so an invalid one is `400` without
+/// consuming the challenge or token.
+///
+/// # Errors
+/// `400` ([`RequestFault::KdfOutOfWindow`]).
+pub fn check_new_record(
+    config: &ServerConfig,
+    new: &NewRecordPayload,
+) -> Result<NewRecord, ServerError> {
+    config
+        .kdf_window()
+        .check(&new.kdf)
+        .map_err(|_| RequestFault::KdfOutOfWindow)?;
+    Ok(NewRecord {
+        salt: new.salt,
+        kdf: new.kdf,
+        public_key: new.public_key,
+    })
+}
+
+/// The verification step of `password/change` (SPEC §9.3): as [`verify_login_proof`], with
+/// `purpose = change-password` and `ACTION` = `new` (SPEC §8.1), so a login proof, or a change
+/// proof for another `new` record, never verifies. Returns the record's user id and the
+/// `record_rev` it had, the compare-and-swap key of the swap.
+///
+/// `challenge` must have passed [`check_challenge`] for `username` and
+/// [`ChallengePurpose::ChangePassword`]. Equal work for a missing record, as for login.
+///
+/// # Errors
+/// The uniform `401` ([`AuthFault::ProofRejected`]) for a wrong proof, a missing record or a
+/// record that is not active; `500` if an internal invariant fails.
+pub fn verify_change_proof(
+    config: &ServerConfig,
+    secret: &ServerSecret,
+    username: &NormalizedUsername,
+    challenge: &Challenge,
+    new: &NewRecord,
+    proof: &LoginProof<'_>,
+    record: Option<&UserRecord>,
+) -> Result<ChangeVerified, ServerError> {
+    let accepted = verify_proof(
+        config,
+        secret,
+        username,
+        record,
+        Purpose::ChangePassword(*new),
+        proof.binding,
+        challenge,
+        &proof.proof,
+    )?;
+    match record {
+        Some(r) if bool::from(accepted) => Ok(ChangeVerified {
+            user_id: r.user_id,
+            record_rev: r.record_rev,
+        }),
+        _ => Err(AuthFault::ProofRejected.into()),
+    }
 }
 
 /// The last step of `login/finish` (SPEC §8.3, §10.2): verifies a login proof against `record`
@@ -482,7 +718,7 @@ pub fn verify_login_proof(
 }
 
 /// The equation step of SPEC §8.3 with the equal-work rule of §10.2, shared by every
-/// proof-carrying endpoint (login now; change-password and upgrade in S14/S16).
+/// proof-carrying endpoint (login, change-password; upgrade in S16).
 ///
 /// Both paths compute `X_dummy`, compress it, and decode one 32-byte key: the stored `X`
 /// when a record exists, otherwise `X_dummy`'s own encoding. The key used is chosen with

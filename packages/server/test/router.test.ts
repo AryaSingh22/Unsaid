@@ -597,6 +597,7 @@ describe("MongoDB adapters (SPEC §10.7)", () => {
     const users = await h.db.collection("unsaid_users").listIndexes().toArray();
     expect(users.find((i) => i["key"]?.username === 1)?.["unique"]).toBe(true);
     expect(users.find((i) => i["key"]?.email === 1)?.["unique"]).toBe(true);
+    expect(users.find((i) => i["key"]?.user_id === 1)?.["unique"]).toBe(true);
     expect(users.find((i) => i["key"]?.verify_token_hash === 1)?.["unique"]).toBe(true);
     expect(users.find((i) => i["key"]?.pending_expires_at === 1)?.["expireAfterSeconds"]).toBe(0);
   });

@@ -1,4 +1,4 @@
-// Storage interfaces of the Unsaid router (SPEC §9.1, §10.4, §10.5, §10.7). `mongoStores` implements
+// Storage interfaces of the Unsaid router (SPEC §9.1, §9.3, §10.4, §10.5, §10.7). `mongoStores` implements
 // them on MongoDB; any other backend must keep the same atomicity, noted per method.
 
 /** A stored user record (SPEC §7), exactly as `decodeUserRecord` accepts it. */
@@ -25,6 +25,13 @@ export interface PendingVerification {
   expiresAt: string;
 }
 
+/** The `new` payload of a password change (SPEC §9.3), as validated by WASM `newRecord`. */
+export interface NewCredentials {
+  salt: string;
+  kdf: Record<string, unknown>;
+  public_key: string;
+}
+
 /** What `registerPending` did (D-050). It picks the mail; it never changes the response. */
 export type RegisterOutcome = "created" | "email_taken" | "username_taken";
 
@@ -32,6 +39,8 @@ export type RegisterOutcome = "created" | "email_taken" | "username_taken";
 export interface UserStore {
   /** The record of `username`, or `null`. The router decodes it strictly before use. */
   findByUsername(username: string): Promise<UserRecordDoc | null>;
+  /** The record whose `user_id` is `userId` (a session's user), or `null`. */
+  findByUserId(userId: string): Promise<UserRecordDoc | null>;
   /**
    * Registers the `pending_verification` `record` with `pending`, following SPEC §9.1 and the
    * rules of `unsaid-server`'s `UserStore::register_pending` (D-050). "Now" is
@@ -60,6 +69,14 @@ export interface UserStore {
    * already-locked record is unchanged.
    */
   lock(username: string, now: string): Promise<void>;
+  /**
+   * The password-change swap (SPEC §9.3, M5), one atomic compare-and-swap: if the record of
+   * `userId` is `active` and its `record_rev` is still `expectedRev` (read when the proof was
+   * verified), set `salt`, `kdf`, `public_key` from `next`, `mode = "schnorr-v1"`,
+   * `record_version = 1`, `record_rev` + 1, `updated_at = now` (RFC 3339) and resolve `true`;
+   * otherwise change nothing and resolve `false` (the router answers `409 conflict`).
+   */
+  swapCredentials(userId: string, expectedRev: number, next: NewCredentials, now: string): Promise<boolean>;
 }
 
 /** What a challenge is for (the transcript purposes, SPEC §8.1). */

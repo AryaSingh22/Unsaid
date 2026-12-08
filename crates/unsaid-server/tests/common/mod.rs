@@ -6,13 +6,15 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::sync::LazyLock;
 
 use unsaid_core::{
-    KdfParams, KdfWindow, NormalizedUsername, ProofContext, PublicKey, Purpose, Salt, SecretKey,
-    Timestamp, WEB_UNBOUND, derive_keypair, kdf_v1, normalize_password, normalize_username, prove,
+    KdfParams, KdfWindow, NewRecord, NormalizedUsername, ProofContext, PublicKey, Purpose, Salt,
+    SecretKey, Timestamp, WEB_UNBOUND, derive_keypair, kdf_v1, normalize_password,
+    normalize_username, prove,
 };
 use unsaid_server::{
     Admission, Attempt, BackendError, InMemoryChallengeStore, InMemoryUserStore, IpEndpoint, IpKey,
-    LoginFinishRequest, LoginStartRequest, LoginStartResponse, ManualClock, RateLimiter,
-    RegisterRequest, RegistrationMail, Server, ServerConfig, ServerSecret, VerifyRequest,
+    LoginFinishRequest, LoginStartRequest, LoginStartResponse, ManualClock, NewRecordPayload,
+    PasswordChangeRequest, RateLimiter, RegisterRequest, RegistrationMail, Server, ServerConfig,
+    ServerSecret, VerifyRequest,
 };
 
 pub const REALM: &[u8] = b"example.com";
@@ -84,7 +86,7 @@ pub struct Client {
     pub pk: PublicKey,
 }
 
-fn client(typed: &'static str, email: &'static str, password: &str, salt: u8) -> Client {
+pub fn client(typed: &'static str, email: &'static str, password: &str, salt: u8) -> Client {
     let username = normalize_username(typed).unwrap();
     let salt = Salt::from_bytes([salt; 16]);
     let kdf = kdf_v1();
@@ -164,6 +166,61 @@ impl Client {
             response: proof.response().to_base64(),
             client_binding: binding.map(str::to_owned),
         }
+    }
+}
+
+impl Client {
+    /// The `new` payload for this client's record (salt, kdf, `X`).
+    pub fn new_payload(&self) -> NewRecordPayload {
+        NewRecordPayload {
+            salt: self.salt,
+            kdf: self.kdf,
+            public_key: self.pk,
+        }
+    }
+
+    /// A `password/change` request proving with this client's key over `start` (a
+    /// `password/change/start` answer) for `purpose`, carrying `new` on the wire.
+    pub fn change_request_with(
+        &self,
+        start: &LoginStartResponse,
+        purpose: Purpose,
+        new: NewRecordPayload,
+        binding: Option<&str>,
+    ) -> PasswordChangeRequest {
+        let ctx = ProofContext::new(
+            purpose,
+            REALM,
+            &self.username,
+            start.mode.proof_mode(),
+            binding.map_or(WEB_UNBOUND, str::as_bytes),
+            start.challenge_id,
+            start.nonce,
+        )
+        .unwrap();
+        let proof = prove(&ctx, &self.sk, &self.pk);
+        PasswordChangeRequest {
+            challenge_id: start.challenge_id.to_base64(),
+            commitment: proof.commitment().to_base64(),
+            response: proof.response().to_base64(),
+            client_binding: binding.map(str::to_owned),
+            new,
+        }
+    }
+
+    /// A correct `password/change` request from this (old) key to `next`'s record.
+    pub fn change_request(
+        &self,
+        start: &LoginStartResponse,
+        next: &Client,
+    ) -> PasswordChangeRequest {
+        let new = next.new_payload();
+        let purpose = Purpose::ChangePassword(NewRecord {
+            salt: new.salt,
+            kdf: new.kdf,
+            public_key: new.public_key,
+        });
+        self.change_request_with(start, purpose, new, None)
     }
 }
 

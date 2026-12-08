@@ -67,6 +67,9 @@ pub enum AuthFault {
     /// No pending record holds this token: never issued, already used, replaced or expired.
     #[error("unknown, used or expired verification token")]
     UnknownToken,
+    /// The session is valid but its user has no record (SPEC §9.3).
+    #[error("session user has no record")]
+    UnknownSessionUser,
 }
 
 /// A server-side failure (`500`). Logged; the transport chooses the body.
@@ -91,6 +94,10 @@ pub enum ServerError {
     /// `401 {"error":"invalid_credentials"}`: every authentication failure (SPEC §10.1).
     #[error("invalid credentials: {0}")]
     InvalidCredentials(AuthFault),
+    /// `409 {"error":"conflict"}`: the record changed between verification and the swap
+    /// (compare-and-swap lost, SPEC §8.5, OQ-20). The challenge is consumed; the client restarts.
+    #[error("conflict: record changed since verification")]
+    Conflict,
     /// `429 {"error":"rate_limited"}` with `Retry-After` (SPEC §10.4).
     #[error("rate limited")]
     RateLimited {
@@ -108,6 +115,7 @@ impl ServerError {
         match self {
             Self::InvalidRequest(_) => 400,
             Self::InvalidCredentials(_) => 401,
+            Self::Conflict => 409,
             Self::RateLimited { .. } => 429,
             Self::Internal(_) => 500,
         }
@@ -119,6 +127,7 @@ impl ServerError {
         match self {
             Self::InvalidRequest(_) => Some(ErrorBody::INVALID_REQUEST),
             Self::InvalidCredentials(_) => Some(ErrorBody::INVALID_CREDENTIALS),
+            Self::Conflict => Some(ErrorBody::CONFLICT),
             Self::RateLimited { .. } => Some(ErrorBody::RATE_LIMITED),
             Self::Internal(_) => None,
         }
