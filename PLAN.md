@@ -99,6 +99,7 @@ Next: <next card id>
 | S20b | OPAQUE change + reset + Playwright e2e | 4 | ✅ (D-064) |
 | S21 | Mutual auth check + benchmarks | 4 | ✅ (D-065; real Android row incl. `bcrypt-wrap-12` still open, Q2) |
 | R4 | OPAQUE review | 4 | ✅ (findings in docs/reviews/R4.md; base `6779f7f`, tags `review-R1`…`review-R3` were missing; C1 register/start OPRF oracle bypasses lockout) |
+| R4f | OPAQUE review fixes (C1, I1, I2; trivial M1, M2; M7 audit; M4 → S27; M3, M5, M6 deferred) | 4 | ✅ (D-066…D-069; owner rulings: C1 (a)+(b), protocol bump waived, `chacha20poly1305` approved; `cargo audit` still reports RUSTSEC-2026-0387 (`crypto-bigint`) and RUSTSEC-2026-0620 (`curve25519-dalek`) for an owner ruling, D-069; tag `review-R1` on `7f13309`, `review-R2` on `17c9ed9`, `review-R3` on `6779f7f` and `review-R4` after merge) |
 | S22 | Attack lab shell + network inspector | 5 | ⬜ |
 | S23 | Replay + breach/dictionary demos | 5 | ⬜ |
 | S24 | Nonce-reuse + phishing demos | 5 | ⬜ |
@@ -422,8 +423,8 @@ Next: <next card id>
 ### S27 — Extension mode (origin binding)
 - **Spec:** §13.3, §8.1 (`client-binding`)
 - **Read:** packages/client, core ProofContext, extension/ (new)
-- **Do:** MV3 extension bundling the WASM SDK; origin taken from `sender.origin`/tab URL; page ↔ content script ↔ service worker messaging with origin checks; server `requireOriginBinding`.
-- **Done when:** e2e: extension login works on the real origin; proof generated for a phishing origin is rejected by the real server; `web-unbound` rejected when binding is required.
+- **Do:** MV3 extension bundling the WASM SDK; origin taken from `sender.origin`/tab URL; page ↔ content script ↔ service worker messaging with origin checks; server `requireOriginBinding`. **R4 M4 (D-069):** a client option for OPAQUE-only deployments that refuses a `schnorr-v1` (or any non-OPAQUE) mode answer with `unsupported_mode` before sending anything, so a rewritten `login/start`/`password/change/start` answer cannot downgrade an OPAQUE account to a Schnorr proof (an offline guessing oracle, SPEC §2.4); the extension pins it for OPAQUE accounts.
+- **Done when:** e2e: extension login works on the real origin; proof generated for a phishing origin is rejected by the real server; `web-unbound` rejected when binding is required; an OPAQUE-only client refuses a Schnorr mode answer and sends no proof.
 
 ### R6 — Code-integrity review (new session)
 - **Scope:** `git diff review-R5..HEAD`
