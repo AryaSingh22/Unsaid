@@ -50,6 +50,8 @@ export class MockServer {
   session: string | undefined;
   /** Live reset tokens: SHA-256 (base64url) → username. */
   readonly resets = new Map<string, string>();
+  /** Live upgrade tokens of legacy logins (SPEC §9.6): SHA-256 (base64url) → username. */
+  readonly upgradeTokens = new Map<string, string>();
   /** The fragment of the last reset link "mailed" (`t=<token>&u=<username>`), if any. */
   lastResetLink: string | undefined;
   readonly calls: Call[] = [];
@@ -66,6 +68,30 @@ export class MockServer {
       undefined,
       defaultKdf,
     );
+    // The imported test hashes have cost 4; so does the dummy (SPEC §9.6 "same cost").
+    this.ctx.setLegacyDummyCost(4);
+  }
+
+  /** Stores an imported `legacy-bcrypt` account (SPEC §9.6) with bcrypt hash `hash`. */
+  importLegacy(username: string, hash: string): void {
+    const record = {
+      record_version: 1,
+      mode: "legacy-bcrypt",
+      username,
+      user_id: random(16),
+      legacy_hash: hash,
+      email: `${username}@example.com`,
+      status: "active",
+      record_rev: 0,
+      created_at: rfc3339(this.now),
+      updated_at: rfc3339(this.now),
+    };
+    this.records.set(username, wasm.decodeUserRecord(JSON.stringify(record)));
+  }
+
+  /** The SHA-256 (base64url) of a 32-byte token, through the server's own decoder. */
+  #tokenHash(token: string): string {
+    return wasm.decodeVerifyRequest(new TextEncoder().encode(JSON.stringify({ token })));
   }
 
   /** The `fetch` to hand to the client. */
@@ -110,21 +136,38 @@ export class MockServer {
       }
       case "/login/start": {
         const username = wasm.decodeLoginStartRequest(body);
-        const fakeSalt = this.ctx.fakeSalt(username);
-        const stored = this.records.get(username);
-        const record = stored === undefined ? undefined : (JSON.parse(stored) as Record<string, unknown>);
+        // The record's parameters, the fake template's, or (legacy) its mode with the template's.
+        const { salt, kdf, mode } = JSON.parse(this.ctx.loginStartParams(username, this.records.get(username))) as {
+          salt: string;
+          kdf: unknown;
+          mode: string;
+        };
         const id = random(16);
         const nonce = random(32);
         const expiresAt = this.now + 60;
         this.challenges.set(id, { nonce, username, purpose: "login", expiresAt });
-        return json(200, {
-          challenge_id: id,
-          nonce,
-          salt: record?.["salt"] ?? fakeSalt,
-          kdf: record?.["kdf"] ?? JSON.parse(this.ctx.defaultKdf),
-          mode: "schnorr-v1",
-          expires_at: rfc3339(expiresAt),
-        });
+        return json(200, { challenge_id: id, nonce, salt, kdf, mode, expires_at: rfc3339(expiresAt) });
+      }
+      case "/legacy/login": {
+        const login = wasm.decodeLegacyLoginRequest(body);
+        try {
+          const username = login.username;
+          this.ctx.verifyLegacyLogin(login, this.records.get(username));
+          this.session = username;
+          const token = random(32);
+          this.upgradeTokens.set(this.#tokenHash(token), username);
+          return json(200, {
+            status: "ok",
+            upgrade: {
+              kdf: JSON.parse(this.ctx.defaultKdf),
+              upgrade_token: token,
+              expires_at: rfc3339(this.now + 300),
+              mode: "schnorr-v1",
+            },
+          });
+        } finally {
+          login.free();
+        }
       }
       case "/login/finish": {
         const finish = wasm.decodeLoginFinishRequest(body);
@@ -153,19 +196,16 @@ export class MockServer {
         const username = this.session;
         const stored = username === undefined ? undefined : this.records.get(username);
         if (username === undefined || stored === undefined) return json(401, { error: "invalid_credentials" });
-        const record = JSON.parse(stored) as Record<string, unknown>;
+        const { salt, kdf, mode } = JSON.parse(this.ctx.loginStartParams(username, stored)) as {
+          salt: string;
+          kdf: unknown;
+          mode: string;
+        };
         const id = random(16);
         const nonce = random(32);
         const expiresAt = this.now + 60;
         this.challenges.set(id, { nonce, username, purpose: "change-password", expiresAt });
-        return json(200, {
-          challenge_id: id,
-          nonce,
-          salt: record["salt"],
-          kdf: record["kdf"],
-          mode: record["mode"],
-          expires_at: rfc3339(expiresAt),
-        });
+        return json(200, { challenge_id: id, nonce, salt, kdf, mode, expires_at: rfc3339(expiresAt) });
       }
       case "/password/change": {
         const change = this.ctx.decodePasswordChangeRequest(body);
@@ -192,6 +232,22 @@ export class MockServer {
         const up = this.ctx.decodeUpgradeRequest(body);
         const username = this.session;
         if (username === undefined) return json(401, { error: "invalid_credentials" });
+        if (up.form === "token") {
+          // SPEC §9.6 step 4: the session user's live token; swap and delete the hash at once.
+          const owner = this.upgradeTokens.get(up.tokenHash);
+          this.upgradeTokens.delete(up.tokenHash);
+          const current = this.records.get(username);
+          if (owner !== username || current === undefined) return json(401, { error: "invalid_credentials" });
+          const { legacy_hash: _gone, ...record } = JSON.parse(current) as Record<string, unknown>;
+          const next = JSON.parse(up.newRecord) as Record<string, unknown>;
+          this.records.set(
+            username,
+            wasm.decodeUserRecord(
+              JSON.stringify({ ...record, ...next, mode: "schnorr-v1", record_rev: (record["record_rev"] as number) + 1 }),
+            ),
+          );
+          return json(200, { status: "ok" });
+        }
         const c = this.challenges.get(up.challengeId);
         this.challenges.delete(up.challengeId);
         if (c === undefined) return json(401, { error: "invalid_credentials" });

@@ -32,18 +32,26 @@
 //! - [`Server::upgrade`] (SPEC §9.5, D-053): for the session's user, the `password/change`
 //!   order with purpose `upgrade`, a `new` whose KDF costs reach the current default
 //!   ([`check_upgrade_record`]), and the same compare-and-swap. Sessions are kept.
+//! - [`Server::legacy_login`] and [`Server::upgrade_with_token`] (SPEC §9.6 lazy path, D-024,
+//!   D-054): an imported `legacy-bcrypt` record logs in once with its password, checked with
+//!   one bcrypt and equal work ([`verify_legacy_login`]; a dummy hash for everyone else), and
+//!   gets a 32-byte single-use upgrade token (SHA-256 stored on the record, 5 min); the token
+//!   form of `upgrade` ([`UpgradeBody`]) then consumes it, swaps the record to `schnorr-v1` and
+//!   deletes the bcrypt hash in one atomic [`UserStore::upgrade_legacy`].
 //! - The storage-free steps of `login/finish`, `password/change`, `upgrade`, `verify` and
 //!   `password/reset/complete` are public free
 //!   functions, [`check_challenge`], [`decode_login_proof`], [`verify_login_proof`],
 //!   [`upgrade_due`], [`check_new_record`], [`decode_change_proof`], [`verify_change_proof`],
 //!   [`check_upgrade_record`], [`decode_upgrade_proof`], [`verify_upgrade_proof`],
-//!   [`decode_verify_token`] and [`decode_reset_token`], for transports that keep their own
+//!   [`decode_verify_token`], [`decode_reset_token`], [`decode_upgrade_token`],
+//!   [`start_params`] and [`verify_legacy_login`], for transports that keep their own
 //!   storage (the TypeScript server through `unsaid-wasm`, D-042). [`Server`] calls the same
 //!   functions, so the two paths cannot drift.
 //!
 //! - Rate limiting and lockout (SPEC §10.4): a per-IP token bucket on `register`,
-//!   `login/start` and `password/reset/request`; per-account backoff checked and counted atomically before every proof
-//!   verification, for unknown usernames too; a lock at [`LOCK_AFTER_FAILURES`]; a reset on
+//!   `login/start`, `password/reset/request` and `legacy/login`; per-account backoff checked and
+//!   counted atomically before every proof or legacy password verification, for unknown
+//!   usernames too; a lock at [`LOCK_AFTER_FAILURES`]; a reset on
 //!   success and on registration of a new record.
 //!
 //! Storage is behind traits ([`UserStore`], [`ChallengeStore`], [`Clock`], [`RateLimiter`]) with
@@ -71,6 +79,7 @@
 
 mod config;
 mod error;
+mod legacy;
 mod limit;
 mod memory;
 mod messages;
@@ -84,6 +93,10 @@ mod verify;
 
 pub use config::{ConfigError, DEFAULT_CHALLENGE_TTL_SECS, ServerConfig};
 pub use error::{AuthFault, InternalFault, RequestFault, ServerError};
+pub use legacy::{
+    BcryptVariant, DEFAULT_LEGACY_DUMMY_COST, LEGACY_BCRYPT_MAX_COST, LEGACY_BCRYPT_MIN_COST,
+    LegacyHash, UPGRADE_TOKEN_TTL_SECS, verify_legacy_login,
+};
 pub use limit::{
     ACCOUNT_COUNTER_TTL_SECS, BACKOFF_AFTER_FAILURES, BACKOFF_BASE_SECS, BACKOFF_CAP_SECS,
     InMemoryRateLimiter, IpEndpoint, IpKey, IpRateConfig, LOCK_AFTER_FAILURES, backoff_secs,
@@ -92,23 +105,25 @@ pub use limit::{
 pub use memory::SystemClock;
 pub use memory::{InMemoryChallengeStore, InMemoryUserStore, ManualClock};
 pub use messages::{
-    ErrorBody, LoginFinishRequest, LoginFinishResponse, LoginStartRequest, LoginStartResponse,
-    NewRecordPayload, PasswordChangeRequest, PasswordChangeStartRequest,
-    PasswordResetCompleteRequest, PasswordResetRequest, RegisterRequest, StatusBody, UpgradeOffer,
-    UpgradeRequest, VerifyRequest, decode_request,
+    ErrorBody, LegacyLoginRequest, LegacyLoginResponse, LegacyUpgradeOffer, LoginFinishRequest,
+    LoginFinishResponse, LoginStartRequest, LoginStartResponse, NewRecordPayload,
+    PasswordChangeRequest, PasswordChangeStartRequest, PasswordResetCompleteRequest,
+    PasswordResetRequest, RegisterRequest, StatusBody, UpgradeBody, UpgradeOffer, UpgradeRequest,
+    UpgradeTokenRequest, VerifyRequest, decode_request,
 };
 pub use record::{NormalizedEmail, RecordMode, Status, UserId, UserRecord};
 pub use reset::{RESET_MAIL_WINDOW_SECS, RESET_MAILS_PER_WINDOW, RESET_TTL_SECS, ResetMail};
 pub use secret::ServerSecret;
 pub use server::{
-    ChangeVerified, LoginProof, LoginSuccess, PasswordChanged, PasswordReset, Registration,
-    ResetRequested, Server, Upgraded, Verified, check_challenge, check_new_record,
+    ChangeVerified, LegacyLoginSuccess, LoginProof, LoginSuccess, PasswordChanged, PasswordReset,
+    Registration, ResetRequested, Server, Upgraded, Verified, check_challenge, check_new_record,
     check_upgrade_record, decode_change_proof, decode_login_proof, decode_reset_token,
-    decode_upgrade_proof, decode_verify_token, upgrade_due, verify_change_proof,
-    verify_login_proof, verify_upgrade_proof,
+    decode_upgrade_proof, decode_upgrade_token, decode_verify_token, start_params, upgrade_due,
+    verify_change_proof, verify_login_proof, verify_upgrade_proof,
 };
 pub use store::{
     Admission, Attempt, BackendError, Challenge, ChallengePurpose, ChallengeStore, Clock,
-    PendingReset, PendingVerification, RateLimiter, RegisterOutcome, ResetIssue, UserStore,
+    PendingReset, PendingUpgrade, PendingVerification, RateLimiter, RegisterOutcome, ResetIssue,
+    UserStore,
 };
 pub use verify::{PENDING_TTL_SECS, RegistrationMail, VerificationToken, VerificationTokenHash};

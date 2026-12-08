@@ -36,11 +36,12 @@ pub use client::{
 };
 pub use error::WasmError;
 pub use server::{
-    LoginFinish, PasswordChange, ResetComplete, ServerContext, StoredChallenge,
-    account_counter_ttl_secs, backoff_secs, decode_login_finish_request,
-    decode_login_start_request, decode_password_change_start_request, decode_reset_request,
-    decode_user_record, decode_verify_request, lock_after_failures, pending_ttl_secs,
-    reset_mail_window_secs, reset_mails_per_window, reset_ttl_secs,
+    LegacyLogin, LoginFinish, PasswordChange, ResetComplete, ServerContext, StoredChallenge,
+    Upgrade, account_counter_ttl_secs, backoff_secs, decode_legacy_login_request,
+    decode_login_finish_request, decode_login_start_request, decode_password_change_start_request,
+    decode_reset_request, decode_user_record, decode_verify_request, lock_after_failures,
+    pending_ttl_secs, reset_mail_window_secs, reset_mails_per_window, reset_ttl_secs,
+    upgrade_token_ttl_secs,
 };
 
 #[cfg(test)]
@@ -629,7 +630,8 @@ mod tests {
         let new = new_record_json().replace(KDF, KDF_V2);
         let body = change_body(&change_proof(k, "upgrade", Some(&new)), &new);
         let up = raised.decode_upgrade_request(body.as_bytes()).unwrap();
-        assert_eq!(up.challenge_id(), CID);
+        assert_eq!(up.challenge_id().unwrap(), CID);
+        assert_eq!(up.form(), "proof");
         assert_eq!(up.new_record().unwrap(), new);
         let c = challenge("upgrade");
         raised
@@ -673,6 +675,124 @@ mod tests {
             .err()
             .unwrap();
         assert_eq!(auth_status(&e), (Some(400), "invalid_request"));
+    }
+
+    /// "correctbatteryhorsestapler" at cost 4 (a published bcrypt vector).
+    const LEGACY: &str = "$2b$04$EGdrhbKUv8Oc9vGiXX0HQOxSg445d458Muh7DAHskb6QbtCvdxcie";
+
+    fn legacy_record(status: &str) -> String {
+        format!(
+            r#"{{"record_version":1,"mode":"legacy-bcrypt","username":"alice","user_id":"AAECAwQFBgcICQoLDA0ODw","legacy_hash":"{LEGACY}","email":"alice@example.com","status":"{status}","record_rev":0,"created_at":"2027-01-15T08:00:00Z","updated_at":"2027-01-15T08:00:00Z"}}"#
+        )
+    }
+
+    fn legacy_body(username: &str, password: &str) -> Vec<u8> {
+        format!(r#"{{"username":"{username}","password":"{password}"}}"#).into_bytes()
+    }
+
+    #[test]
+    fn legacy_login_through_the_server_helpers() {
+        let mut ctx = server_ctx(false);
+        ctx.set_legacy_dummy_cost(4).unwrap();
+        for bad in [0, 3, 17, 31] {
+            assert_eq!(
+                server_ctx(false)
+                    .set_legacy_dummy_cost(bad)
+                    .unwrap_err()
+                    .code(),
+                "invalid_config"
+            );
+        }
+        let rec = legacy_record("active");
+        assert_eq!(decode_user_record(&rec).unwrap(), rec);
+
+        // login/start: the legacy mode with the template's salt and kdf.
+        let start = ctx.login_start_params("Alice", Some(rec.clone())).unwrap();
+        let unknown = ctx.login_start_params("Alice", None).unwrap();
+        assert_eq!(
+            start,
+            unknown.replace(r#""mode":"schnorr-v1""#, r#""mode":"legacy-bcrypt""#)
+        );
+
+        let ok = decode_legacy_login_request(legacy_body("Alice", "correctbatteryhorsestapler"))
+            .unwrap();
+        assert_eq!(ok.username(), "alice");
+        assert_eq!(
+            ctx.verify_legacy_login(&ok, Some(rec.clone())).unwrap(),
+            "AAECAwQFBgcICQoLDA0ODw"
+        );
+        // Unknown user, wrong password, inactive record, a schnorr-v1 record: the uniform 401.
+        let wrong = decode_legacy_login_request(legacy_body("alice", "wrong")).unwrap();
+        let schnorr = record(&alice().public_key(), "active");
+        for (login, stored) in [
+            (&ok, None),
+            (&wrong, Some(rec.clone())),
+            (&ok, Some(legacy_record("locked"))),
+            (&ok, Some(legacy_record("pending_verification"))),
+            (&ok, Some(schnorr)),
+        ] {
+            let e = ctx.verify_legacy_login(login, stored).unwrap_err();
+            assert_eq!(auth_status(&e), (Some(401), "invalid_credentials"));
+        }
+        // Another user's record, or a broken one: 500.
+        let bob = rec.replace(r#""alice""#, r#""bob""#);
+        assert_eq!(
+            ctx.verify_legacy_login(&ok, Some(bob))
+                .unwrap_err()
+                .status(),
+            Some(500)
+        );
+        let broken = rec.replace("$04$", "$03$");
+        assert_eq!(decode_user_record(&broken).unwrap_err().status(), Some(500));
+
+        // Strict body; a bad username is 400.
+        for bad in [
+            br#"{"username":"alice"}"#.to_vec(),
+            br#"{"username":"alice","password":null}"#.to_vec(),
+            br#"{"username":"alice","password":"x","x":1}"#.to_vec(),
+            br#"["alice","x"]"#.to_vec(),
+            legacy_body("", "x"),
+        ] {
+            let e = decode_legacy_login_request(bad).err().unwrap();
+            assert_eq!(auth_status(&e), (Some(400), "invalid_request"));
+        }
+    }
+
+    #[test]
+    fn upgrade_token_form_through_the_server_helpers() {
+        let ctx = server_ctx(false);
+        let new = new_record_json();
+        let token = "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8";
+        let body = format!(r#"{{"upgrade_token":"{token}","new":{new}}}"#);
+        let up = ctx.decode_upgrade_request(body.as_bytes()).unwrap();
+        assert_eq!(up.form(), "token");
+        assert_eq!(up.new_record().unwrap(), new);
+        // SHA-256 of the 32 token bytes, as stored by the transport.
+        let expected = unsaid_server::VerificationToken::from_base64(token)
+            .unwrap()
+            .hash()
+            .to_base64();
+        assert_eq!(up.token_hash().unwrap(), expected);
+        assert_eq!(up.challenge_id().unwrap_err().status(), Some(500));
+        let c = challenge("upgrade");
+        assert_eq!(
+            ctx.check_upgrade_challenge(&up, &c, "alice", T0)
+                .unwrap_err()
+                .status(),
+            Some(500)
+        );
+        // A malformed token is the uniform 401; an invalid `new` is 400 first.
+        let e = ctx
+            .decode_upgrade_request(body.replace(token, "short").as_bytes())
+            .err()
+            .unwrap();
+        assert_eq!(auth_status(&e), (Some(401), "invalid_credentials"));
+        let low = body
+            .replace(r#""m_kib":19456"#, r#""m_kib":1024"#)
+            .replace(token, "short");
+        let e = ctx.decode_upgrade_request(low.as_bytes()).err().unwrap();
+        assert_eq!(auth_status(&e), (Some(400), "invalid_request"));
+        assert_eq!(upgrade_token_ttl_secs(), 300.0);
     }
 
     #[test]

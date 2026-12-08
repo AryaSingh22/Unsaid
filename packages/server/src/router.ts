@@ -40,14 +40,26 @@
 //   counter → compare-and-swap on the `record_rev` just verified (409 if lost) → revoke every
 //   session of the user, then a new session for this browser → 200 + new cookie (SPEC §9.3).
 // - `upgrade`: strict decode with `new` validated first, the KDF window and every cost at least
-//   the default included (400, nothing consumed; an `upgrade_token` is 400 until S17; a malformed
-//   challenge id is 401) → live session (401) → the session user's record (401 if none) → consume
-//   the challenge atomically (401) → expiry, the session user's username and purpose `upgrade`
-//   (401) → count the attempt (429 during backoff) → re-read the record by user id → client
-//   binding, strict `R`/`s`, equal-work verification of the *old* key with the new record as
-//   `ACTION` (401) → on a counted 401 at the threshold, lock → clear the counter →
-//   compare-and-swap on the `record_rev` just verified (409 if lost) → 200 `ok`; sessions are
-//   kept (SPEC §9.5, D-053).
+//   the default included, and exactly one of the proof form and the token form (400, nothing
+//   consumed; a malformed challenge id or token is 401) → live session (401). Proof form: the
+//   session user's record (401 if none) → consume the challenge atomically (401) → expiry, the
+//   session user's username and purpose `upgrade` (401) → count the attempt (429 during backoff)
+//   → re-read the record by user id → client binding, strict `R`/`s`, equal-work verification of
+//   the *old* key with the new record as `ACTION` (401) → on a counted 401 at the threshold, lock
+//   → clear the counter → compare-and-swap on the `record_rev` just verified (409 if lost) → 200
+//   `ok`; sessions are kept (SPEC §9.5, D-053). Token form (SPEC §9.6 step 4): the token hashed in
+//   WASM → one atomic `upgradeLegacy` on the session user's record: the live token matches, the
+//   record becomes `schnorr-v1`, `legacy_hash` and the token are deleted, all in one update (401
+//   otherwise; not a proof verification, so not counted) → 200 `ok`; sessions are kept.
+// - `legacy/login` (SPEC §9.6 lazy path, D-024, D-054): per-IP bucket (429) → strict decode,
+//   username normalization (400; the password goes into WASM and the body bytes are wiped) →
+//   count the attempt (429 during backoff, exactly as `login/finish`) → load the record → one
+//   bcrypt with equal work: the record's `legacy_hash`, or a dummy hash of `legacy.dummyCost` for
+//   unknown and non-legacy users (401; inactive records fail too) → on a counted 401 at the
+//   threshold, lock → clear the counter, ask `onPrimaryAuthSuccess` (`second_factor_required`:
+//   no token, no cookie) → store an upgrade token's hash on the record (5 min; 409 if the record
+//   is no longer legacy and active) → replace any session → 200 `ok` with
+//   `upgrade: {kdf, upgrade_token, expires_at, mode}`.
 // - `password/reset/request`: per-IP bucket (429) → strict decode, email normalization (400) → a
 //   fresh reset token on every path → one `issueReset` (one record read and one upsert of the
 //   address's reset entry on every path; 3 mails per address per hour; D-052) → queue the reset
@@ -73,6 +85,7 @@ import express, {
 import {
   ServerContext,
   StoredChallenge,
+  decodeLegacyLoginRequest,
   decodeLoginFinishRequest,
   decodeLoginStartRequest,
   decodePasswordChangeStartRequest,
@@ -81,6 +94,8 @@ import {
   decodeVerifyRequest,
   pendingTtlSecs,
   resetTtlSecs,
+  upgradeTokenTtlSecs,
+  type LegacyLogin,
   type PasswordChange,
   type ResetComplete,
   type Upgrade,
@@ -175,10 +190,16 @@ export interface UnsaidRouterOptions {
    */
   kdf?: { default?: UnsaidKdfParams; ceiling?: UnsaidKdfParams };
   /**
-   * Per-IP buckets on `register`, `login/start` and `password/reset/request` (SPEC §10.4), one
-   * bucket per endpoint. Default 30 per 60 s.
+   * Per-IP buckets on `register`, `login/start`, `password/reset/request` and `legacy/login`
+   * (SPEC §10.4), one bucket per endpoint. Default 30 per 60 s.
    */
   rateLimit?: { ip?: IpRate };
+  /**
+   * The lazy bcrypt migration (SPEC §9.6, D-054). `dummyCost` is the bcrypt cost of the dummy
+   * hash that `legacy/login` checks unknown and non-legacy usernames against; set it to the cost
+   * of your imported hashes so both take the same time. Integer 4…16, default 12.
+   */
+  legacy?: { dummyCost?: number };
   /** Session lifetimes (SPEC §10.5). Defaults: absolute 24 h, idle 2 h. */
   sessions?: { absoluteSecs?: number; idleSecs?: number };
   /** Second-factor hook (SPEC §10.5). Default: always `"done"`. */
@@ -219,6 +240,8 @@ const CHALLENGE_TTL_SECS = 60;
 const PENDING_TTL_SECS = pendingTtlSecs();
 /** Reset token lifetime (SPEC §9.4: 15 min), from `unsaid-server`. */
 const RESET_TTL_SECS = resetTtlSecs();
+/** Upgrade token lifetime (SPEC §9.6 step 3: 5 min), from `unsaid-server`. */
+const UPGRADE_TOKEN_TTL_SECS = upgradeTokenTtlSecs();
 /** Request bodies (SPEC §8.5). `policy_proof`'s 256 KiB arrives with the circuit (Phase 7). */
 const BODY_LIMIT_BYTES = 64 * 1024;
 const DEFAULT_IP_RATE: IpRate = { capacity: 30, periodSecs: 60 };
@@ -407,6 +430,7 @@ const OPTION_KEYS = {
     "requireOriginBinding",
     "kdf",
     "rateLimit",
+    "legacy",
     "sessions",
     "onPrimaryAuthSuccess",
     "log",
@@ -414,6 +438,7 @@ const OPTION_KEYS = {
   ],
   mail: ["verifyUrl", "resetUrl", "send"],
   kdf: ["default", "ceiling"],
+  legacy: ["dummyCost"],
   rateLimit: ["ip"],
   "rateLimit.ip": ["capacity", "periodSecs"],
   sessions: ["absoluteSecs", "idleSecs"],
@@ -444,6 +469,13 @@ function checkOptionShape(options: unknown): void {
     if (ip !== undefined) onlyKnownKeys(ip, OPTION_KEYS["rateLimit.ip"], "rateLimit.ip");
   }
   if (o["sessions"] !== undefined) onlyKnownKeys(o["sessions"], OPTION_KEYS.sessions, "sessions");
+  if (o["legacy"] !== undefined) {
+    onlyKnownKeys(o["legacy"], OPTION_KEYS.legacy, "legacy");
+    const cost = (o["legacy"] as Record<string, unknown>)["dummyCost"];
+    if (cost !== undefined && typeof cost !== "number") {
+      throw new TypeError("unsaidRouter: legacy.dummyCost must be a number");
+    }
+  }
   if (o["kdf"] !== undefined) {
     onlyKnownKeys(o["kdf"], OPTION_KEYS.kdf, "kdf");
     const kdf = o["kdf"] as Record<string, unknown>;
@@ -485,7 +517,7 @@ interface Ctx {
 /**
  * The Unsaid endpoints of SPEC §8.4 that exist so far (`register`, `verify`, `login/start`,
  * `login/finish`, `password/change/start`, `password/change`, `password/reset/request`,
- * `password/reset/complete`, `upgrade`), as an Express sub-app:
+ * `password/reset/complete`, `upgrade`, `legacy/login`), as an Express sub-app:
  * `app.use("/unsaid", unsaidRouter({...}))`.
  * Mounting it also lets `requireSession()` (no argument) find its session store.
  *
@@ -539,6 +571,14 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
     );
   } finally {
     secret.fill(0);
+  }
+  const dummyCost = options.legacy?.dummyCost;
+  if (dummyCost !== undefined) {
+    if (!Number.isInteger(dummyCost) || dummyCost < 0 || dummyCost > 0xffff_ffff) {
+      throw new TypeError("unsaidRouter: legacy.dummyCost must be an integer in 4..16");
+    }
+    // Outside 4..16 this throws the WASM `UnsaidError` (`invalid_config`).
+    ctx.setLegacyDummyCost(dummyCost);
   }
 
   const nowSecs = (): number => Math.floor(now() / 1000);
@@ -666,10 +706,8 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
   // (R2 I1, D-050); exactly one mail, sent after the response.
   post("/register", "register", async (body, c, _req, res) => {
     await takeIpToken("register", c);
-    const reg = JSON.parse(ctx.decodeRegisterRequest(body)) as Pick<
-      UserRecordDoc,
-      "username" | "email" | "salt" | "kdf" | "public_key"
-    >;
+    const reg = JSON.parse(ctx.decodeRegisterRequest(body)) as Pick<UserRecordDoc, "username" | "email"> &
+      NewCredentials;
     c.userRef = ctx.logUserRef(reg.username);
     const t = nowSecs();
     const at = rfc3339(t);
@@ -893,16 +931,27 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
     }
   });
 
-  // POST /upgrade (SPEC §9.5, §8.5, §10.4): the proof form (the `upgrade_token` form arrives
-  // with S17). Verify the old key against the current record, swap it with one compare-and-swap;
-  // sessions stay (the password did not change).
+  // POST /upgrade (SPEC §9.5, §9.6, §8.5, §10.4). Proof form: verify the old key against the
+  // current record, swap it with one compare-and-swap. Token form (a `legacy-bcrypt` record):
+  // consume the token and swap in one update. Sessions stay (the password did not change).
   post("/upgrade", "upgrade", async (body, c, req, res) => {
     // `new` first: an invalid one is a 400 that consumes nothing (SPEC §8.5).
     const up: Upgrade = ctx.decodeUpgradeRequest(body);
     let challenge: StoredChallenge | undefined;
     try {
-      // OQ-10: the session the offering login created (its user's challenge, below).
+      // OQ-10: the session the offering login created (its user's challenge or token, below).
       const userId = await sessionUser(req, c);
+      if (up.form === "token") {
+        // SPEC §9.6 step 4: bound to this user; consumed in the same update that swaps the
+        // record to schnorr-v1 and deletes the bcrypt hash.
+        const next = JSON.parse(up.newRecord) as NewCredentials;
+        if (!(await users.upgradeLegacy(userId, up.tokenHash, next, rfc3339(nowSecs())))) {
+          throw new Fault(401, "invalid_credentials", "unknown, used or expired upgrade token");
+        }
+        emit(c, "ok");
+        res.status(200).json({ status: "ok" });
+        return;
+      }
       const username = (await sessionRecord(userId)).username;
       const stored = await challenges.consume(up.challengeId);
       if (stored === null) throw new Fault(401, "invalid_credentials", "unknown challenge");
@@ -943,6 +992,75 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
     } finally {
       challenge?.free();
       up.free();
+    }
+  });
+
+  // POST /legacy/login (SPEC §9.6 lazy path, D-024, D-054): an imported account's password,
+  // once; on success a session and a token-authorized upgrade offer.
+  post("/legacy/login", "legacy_login", async (body, c, req, res) => {
+    await takeIpToken("legacy_login", c);
+    let login: LegacyLogin;
+    try {
+      // The password goes into WASM (wiped there); never a JS string here.
+      login = decodeLegacyLoginRequest(body);
+    } finally {
+      // Best effort: the body copies JS holds (the parser's chunks are not reachable).
+      body.fill(0);
+      if (Buffer.isBuffer(req.body)) req.body.fill(0);
+    }
+    try {
+      const username = login.username;
+      c.userRef = ctx.logUserRef(username);
+      // Counted exactly as `login/finish` (SPEC §9.6, §10.4).
+      const attempt = await limits.beginAttempt(username, nowSecs());
+      if (attempt.kind === "limited") {
+        throw new Fault(429, "rate_limited", "account backoff", attempt.retryAfterSecs);
+      }
+      let userId: string;
+      try {
+        // One stringify and one record parse on both paths; one bcrypt (dummy or real).
+        const record = await users.findByUsername(username);
+        userId = ctx.verifyLegacyLogin(login, record === null ? undefined : JSON.stringify(record));
+      } catch (e) {
+        if (attempt.lockIfRejected && classify(e).status === 401) {
+          await users.lock(username, rfc3339(nowSecs()));
+        }
+        throw e;
+      }
+      await limits.recordSuccess(username);
+
+      const decision = await onPrimaryAuthSuccess({ userId, username });
+      if (decision === "require_second_factor") {
+        emit(c, "second_factor_required", { userId });
+        res.status(200).json({ status: "second_factor_required" });
+        return;
+      }
+      if (decision !== "done") throw new Fault(500, "internal_error", "bad onPrimaryAuthSuccess result");
+
+      // The upgrade token (SPEC §9.6 step 3): its hash on the record, bound to this user.
+      const t = nowSecs();
+      const token = newVerificationToken();
+      const expiresAt = rfc3339(t + UPGRADE_TOKEN_TTL_SECS);
+      if (!(await users.setUpgradeToken(userId, { tokenHash: token.hash, expiresAt }, rfc3339(t)))) {
+        throw new Fault(409, "conflict", "record changed since the password check");
+      }
+
+      const previous = sessionTokenHash(readSessionCookie(req.headers.cookie) ?? "");
+      if (previous !== null) await sessions.revoke(previous);
+      const cookie = await newSession(userId);
+      emit(c, "ok", { userId });
+      res.setHeader("Set-Cookie", cookie);
+      res.status(200).json({
+        status: "ok",
+        upgrade: {
+          kdf: JSON.parse(ctx.defaultKdf) as unknown,
+          upgrade_token: token.value,
+          expires_at: expiresAt,
+          mode: "schnorr-v1",
+        },
+      });
+    } finally {
+      login.free();
     }
   });
 

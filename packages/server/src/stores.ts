@@ -1,15 +1,20 @@
 // Storage interfaces of the Unsaid router (SPEC §9.1, §9.3, §9.4, §10.4, §10.5, §10.7). `mongoStores` implements
 // them on MongoDB; any other backend must keep the same atomicity, noted per method.
 
-/** A stored user record (SPEC §7), exactly as `decodeUserRecord` accepts it. */
+/**
+ * A stored user record (SPEC §7), exactly as `decodeUserRecord` accepts it. A `schnorr-v1`
+ * record has `salt`, `kdf` and `public_key`; an imported `legacy-bcrypt` record has
+ * `legacy_hash` (the bcrypt modular-crypt string) and none of the three (SPEC §9.6, D-054).
+ */
 export interface UserRecordDoc {
   record_version: number;
   mode: string;
   username: string;
   user_id: string;
-  salt: string;
-  kdf: Record<string, unknown>;
-  public_key: string;
+  salt?: string;
+  kdf?: Record<string, unknown>;
+  public_key?: string;
+  legacy_hash?: string;
   email: string;
   status: string;
   record_rev: number;
@@ -30,6 +35,14 @@ export interface NewCredentials {
   salt: string;
   kdf: Record<string, unknown>;
   public_key: string;
+}
+
+/** An upgrade token as stored (SPEC §9.6 step 3). */
+export interface UpgradeToken {
+  /** base64url SHA-256 of the 32-byte token. The token itself is never stored. */
+  tokenHash: string;
+  /** RFC 3339: legacy login time + 5 min (`upgradeTokenTtlSecs()`). Dead from this instant on. */
+  expiresAt: string;
 }
 
 /** What `registerPending` did (D-050). It picks the mail; it never changes the response. */
@@ -115,10 +128,27 @@ export interface UserStore {
    * is not a pending record past its deadline at `now` and its `record_rev` is still
    * `expectedRev`, set `salt`, `kdf`, `public_key` from `next`, `mode = "schnorr-v1"`,
    * `record_version = 1`, **`status = "active"`** (from any status), `record_rev` + 1,
-   * `updated_at = now`, drop its verification state and any legacy (`bcrypt`, `legacy_hash`)
-   * or OPAQUE data, and resolve `true`; otherwise change nothing and resolve `false` (`409`).
+   * `updated_at = now`, drop its verification state, any legacy (`bcrypt`, `legacy_hash`) or
+   * OPAQUE data and any upgrade token, and resolve `true`; otherwise change nothing and resolve
+   * `false` (`409`).
    */
   resetCredentials(userId: string, expectedRev: number, next: NewCredentials, now: string): Promise<boolean>;
+  /**
+   * After a successful `legacy/login` (SPEC §9.6 step 3), one atomic step: if the record of
+   * `userId` is `legacy-bcrypt` and `active`, store `token` on it (replacing any earlier one, so
+   * at most one is live) and resolve `true`; otherwise change nothing and resolve `false` (the
+   * record changed since the password check: `409`). `now` is RFC 3339.
+   */
+  setUpgradeToken(userId: string, token: UpgradeToken, now: string): Promise<boolean>;
+  /**
+   * The token-authorized upgrade (SPEC §9.6 step 4, D-024), **one atomic single-document
+   * update**: if the record of `userId` is `legacy-bcrypt`, `active`, and holds an upgrade token
+   * with `tokenHash` live at `now` (RFC 3339), set `salt`, `kdf`, `public_key` from `next`,
+   * `mode = "schnorr-v1"`, `record_version = 1`, `record_rev` + 1, `updated_at = now`, **delete
+   * `legacy_hash`** and the token (single use), and resolve `true`; otherwise change nothing and
+   * resolve `false` (the uniform `401`).
+   */
+  upgradeLegacy(userId: string, tokenHash: string, next: NewCredentials, now: string): Promise<boolean>;
 }
 
 /** What a challenge is for (the transcript purposes, SPEC §8.1). */
@@ -169,8 +199,8 @@ export interface SessionStore {
   revokeAllForUser(userId: string): Promise<number>;
 }
 
-/** Endpoints with a per-IP token bucket (D-041). */
-export type IpEndpoint = "register" | "login_start" | "reset_request";
+/** Endpoints with a per-IP token bucket (D-041, SPEC §10.4). */
+export type IpEndpoint = "register" | "login_start" | "reset_request" | "legacy_login";
 
 /** Per-IP bucket size: `capacity` requests per `periodSecs` (SPEC §10.4). */
 export interface IpRate {

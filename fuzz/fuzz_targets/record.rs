@@ -1,5 +1,6 @@
-//! Record decoding (SPEC §7, §16): the stored `schnorr-v1` `UserRecord` of `unsaid-server` (S07,
-//! D-037 (a)), plus the `KdfParams` and `Timestamp` field decoders on their own.
+//! Record decoding (SPEC §7, §16): the stored `UserRecord` of `unsaid-server` (`schnorr-v1`
+//! since S07, D-037 (a); `legacy-bcrypt` with its `legacy_hash` since S17), plus the `KdfParams`
+//! and `Timestamp` field decoders on their own.
 //!
 //! Decoding must never panic; anything accepted must re-encode to JSON that decodes to the same
 //! value, and the KDF window and the `NEW_RECORD` encoder must accept any decoded value without
@@ -16,7 +17,7 @@
 use libfuzzer_sys::fuzz_target;
 use serde_json::Value;
 use unsaid_core::{KdfParams, KdfWindow, NewRecord, Timestamp};
-use unsaid_server::UserRecord;
+use unsaid_server::{LegacyHash, UserRecord};
 
 fuzz_target!(|data: &[u8]| {
     let Ok(text) = core::str::from_utf8(data) else {
@@ -36,21 +37,28 @@ fuzz_target!(|data: &[u8]| {
             record
         );
         assert_eq!(record.record_version, UserRecord::VERSION);
-        let _ = KdfWindow::DEFAULT.check(&record.kdf);
-        let bytes = NewRecord {
-            salt: record.salt,
-            kdf: record.kdf,
-            public_key: record.public_key,
+        // The fields match the mode (a legacy record has a hash and no key, and vice versa).
+        assert_eq!(record.schnorr().is_some(), record.legacy_hash.is_none());
+        if let Some(h) = &record.legacy_hash {
+            assert_eq!(LegacyHash::parse(&h.to_mcf()).as_ref(), Some(h));
         }
-        .to_bytes();
-        // SPEC §8.1: 0x01 ‖ salt (16) ‖ u32_le m_kib ‖ u32_le t ‖ u32_le p ‖ public_key (32).
-        let mut expected = vec![0x01];
-        expected.extend_from_slice(record.salt.as_bytes());
-        expected.extend_from_slice(&record.kdf.m_kib.to_le_bytes());
-        expected.extend_from_slice(&record.kdf.t.to_le_bytes());
-        expected.extend_from_slice(&record.kdf.p.to_le_bytes());
-        expected.extend_from_slice(record.public_key.as_bytes());
-        assert_eq!(bytes.as_slice(), expected.as_slice(), "NEW_RECORD layout");
+        if let Some((salt, kdf, public_key)) = record.schnorr() {
+            let _ = KdfWindow::DEFAULT.check(&kdf);
+            let bytes = NewRecord {
+                salt,
+                kdf,
+                public_key,
+            }
+            .to_bytes();
+            // SPEC §8.1: 0x01 ‖ salt (16) ‖ u32_le m_kib ‖ u32_le t ‖ u32_le p ‖ public_key (32).
+            let mut expected = vec![0x01];
+            expected.extend_from_slice(salt.as_bytes());
+            expected.extend_from_slice(&kdf.m_kib.to_le_bytes());
+            expected.extend_from_slice(&kdf.t.to_le_bytes());
+            expected.extend_from_slice(&kdf.p.to_le_bytes());
+            expected.extend_from_slice(public_key.as_bytes());
+            assert_eq!(bytes.as_slice(), expected.as_slice(), "NEW_RECORD layout");
+        }
     }
     // The other record field decoders on the same input.
     if let Ok(kdf) = serde_json::from_str::<KdfParams>(text) {

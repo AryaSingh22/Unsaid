@@ -14,8 +14,8 @@ use unsaid_core::{NewRecord, NormalizedUsername, Purpose, Timestamp, normalize_u
 use unsaid_server::{
     AuthFault, BackendError, InMemoryChallengeStore, InMemoryRateLimiter, InMemoryUserStore,
     LoginStartResponse, ManualClock, NormalizedEmail, PasswordChangeStartRequest, PendingReset,
-    PendingVerification, RegisterOutcome, RequestFault, ResetIssue, Server, ServerError,
-    ServerSecret, Status, UserId, UserRecord, UserStore, VerificationTokenHash,
+    PendingUpgrade, PendingVerification, RegisterOutcome, RequestFault, ResetIssue, Server,
+    ServerError, ServerSecret, Status, UserId, UserRecord, UserStore, VerificationTokenHash,
 };
 
 /// Alice after a change: same username, new password, new salt.
@@ -63,7 +63,7 @@ fn change_swaps_the_record_and_only_the_new_password_logs_in() {
     // The login-start shape with the record's parameters (OQ-8).
     assert_eq!(
         (st.salt, st.kdf, st.mode),
-        (before.salt, before.kdf, before.mode)
+        (before.salt.unwrap(), before.kdf.unwrap(), before.mode)
     );
     let done = s
         .password_change(&ALICE.username, &ALICE.change_request(&st, &ALICE_NEW))
@@ -75,8 +75,8 @@ fn change_swaps_the_record_and_only_the_new_password_logs_in() {
     );
 
     let after = record(&s, &ALICE.username);
-    assert_eq!(after.salt, ALICE_NEW.salt);
-    assert_eq!(after.public_key, ALICE_NEW.pk);
+    assert_eq!(after.salt, Some(ALICE_NEW.salt));
+    assert_eq!(after.public_key, Some(ALICE_NEW.pk));
     assert_eq!(after.record_rev, before.record_rev + 1);
     assert_eq!(after.status, Status::Active);
     assert_eq!(
@@ -337,6 +337,25 @@ impl UserStore for RacingStore {
         self.inner
             .reset_credentials(user_id, expected_rev, new, now)
     }
+
+    fn set_upgrade_token(
+        &self,
+        username: &NormalizedUsername,
+        pending: PendingUpgrade,
+        now: Timestamp,
+    ) -> Result<bool, BackendError> {
+        self.inner.set_upgrade_token(username, pending, now)
+    }
+
+    fn upgrade_legacy(
+        &self,
+        username: &NormalizedUsername,
+        token_hash: &VerificationTokenHash,
+        new: &NewRecord,
+        now: Timestamp,
+    ) -> Result<Option<UserId>, BackendError> {
+        self.inner.upgrade_legacy(username, token_hash, new, now)
+    }
 }
 
 #[test]
@@ -374,8 +393,8 @@ fn concurrent_changes_one_wins_the_other_is_409() {
         .unwrap();
     assert_eq!(after.record_rev, before.record_rev + 1, "exactly one swap");
     match (ra, rb) {
-        (Ok(_), Err(ServerError::Conflict)) => assert_eq!(after.public_key, ALICE_NEW.pk),
-        (Err(ServerError::Conflict), Ok(_)) => assert_eq!(after.public_key, ALICE_OTHER.pk),
+        (Ok(_), Err(ServerError::Conflict)) => assert_eq!(after.public_key, Some(ALICE_NEW.pk)),
+        (Err(ServerError::Conflict), Ok(_)) => assert_eq!(after.public_key, Some(ALICE_OTHER.pk)),
         other => panic!("expected one success and one 409, got {other:?}"),
     }
     assert_eq!(ServerError::Conflict.status(), 409);

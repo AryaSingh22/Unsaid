@@ -36,6 +36,7 @@ export type {
   SessionStore,
   StoredChallengeDoc,
   UnsaidStores,
+  UpgradeToken,
   UserRecordDoc,
   UserStore,
 } from "./stores.js";

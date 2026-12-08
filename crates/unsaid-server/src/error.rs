@@ -85,6 +85,18 @@ pub enum AuthFault {
     /// expired or replaced pending registration).
     #[error("reset token's account no longer exists")]
     ResetAccountGone,
+    /// `legacy/login`: wrong password, unknown user, a record that is not `legacy-bcrypt`, or
+    /// one that is not active (SPEC §9.6 step 2). One fault for all, like
+    /// [`AuthFault::ProofRejected`].
+    #[error("legacy password rejected")]
+    LegacyRejected,
+    /// An `upgrade_token` that is not 32 bytes of strict base64url (SPEC §9.6 step 4).
+    #[error("malformed upgrade token")]
+    MalformedUpgradeToken,
+    /// No live upgrade token with this hash on the session user's `legacy-bcrypt` record: never
+    /// issued, already used, replaced by a later legacy login, or expired.
+    #[error("unknown, used or expired upgrade token")]
+    UnknownUpgradeToken,
 }
 
 /// A server-side failure (`500`). Logged; the transport chooses the body.

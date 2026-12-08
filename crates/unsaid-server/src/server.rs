@@ -1,6 +1,7 @@
 //! The server state machine: `register`, `verify`, `login/start`, `login/finish`,
 //! `password/change/start`, `password/change`, `password/reset/request`,
-//! `password/reset/complete`, `upgrade` (SPEC §8.3, §8.4, §9.1, §9.3, §9.4, §9.5, §10).
+//! `password/reset/complete`, `upgrade` (both forms), `legacy/login` (SPEC §8.3, §8.4, §9.1,
+//! §9.3, §9.4, §9.5, §9.6, §10).
 
 use std::net::IpAddr;
 
@@ -14,19 +15,22 @@ use unsaid_core::{
 
 use crate::config::ServerConfig;
 use crate::error::{AuthFault, InternalFault, RequestFault, ServerError};
+use crate::legacy::{UPGRADE_TOKEN_TTL_SECS, verify_legacy_login};
 use crate::limit::{IpEndpoint, IpKey};
 use crate::messages::{
-    LoginFinishRequest, LoginFinishResponse, LoginStartRequest, LoginStartResponse,
-    NewRecordPayload, PasswordChangeRequest, PasswordChangeStartRequest,
-    PasswordResetCompleteRequest, PasswordResetRequest, RegisterRequest, StatusBody, UpgradeOffer,
-    UpgradeRequest, VerifyRequest,
+    LegacyLoginRequest, LegacyLoginResponse, LegacyUpgradeOffer, LoginFinishRequest,
+    LoginFinishResponse, LoginStartRequest, LoginStartResponse, NewRecordPayload,
+    PasswordChangeRequest, PasswordChangeStartRequest, PasswordResetCompleteRequest,
+    PasswordResetRequest, RegisterRequest, StatusBody, UpgradeOffer, UpgradeRequest,
+    UpgradeTokenRequest, VerifyRequest,
 };
 use crate::record::{NormalizedEmail, RecordMode, Status, UserId, UserRecord};
 use crate::reset::{RESET_TTL_SECS, ResetMail};
 use crate::secret::ServerSecret;
 use crate::store::{
     Admission, Attempt, BackendError, Challenge, ChallengePurpose, ChallengeStore, Clock,
-    PendingReset, PendingVerification, RateLimiter, RegisterOutcome, ResetIssue, UserStore,
+    PendingReset, PendingUpgrade, PendingVerification, RateLimiter, RegisterOutcome, ResetIssue,
+    UserStore,
 };
 use crate::verify::{PENDING_TTL_SECS, RegistrationMail, VerificationToken, VerificationTokenHash};
 use zeroize::Zeroize;
@@ -82,6 +86,28 @@ impl LoginSuccess {
         LoginFinishResponse {
             status: "ok",
             upgrade: self.upgrade,
+        }
+    }
+}
+
+/// Result of a successful [`Server::legacy_login`] (SPEC §9.6 step 3). The transport creates the
+/// session, as for `login/finish`, and answers [`LegacyLoginSuccess::response`]. The upgrade
+/// token's hash is already stored on the record.
+#[derive(Debug)]
+pub struct LegacyLoginSuccess {
+    /// The authenticated user.
+    pub user_id: UserId,
+    /// The token-authorized upgrade offer (always present: a `legacy-bcrypt` record is always
+    /// due).
+    pub upgrade: LegacyUpgradeOffer,
+}
+
+impl LegacyLoginSuccess {
+    /// `200 {"status":"ok", upgrade}` (SPEC §8.4).
+    pub const fn response(&self) -> LegacyLoginResponse<'_> {
+        LegacyLoginResponse {
+            status: "ok",
+            upgrade: &self.upgrade,
         }
     }
 }
@@ -275,9 +301,10 @@ where
             mode: RecordMode::SchnorrV1,
             username: username.clone(),
             user_id,
-            salt: req.salt,
-            kdf: req.kdf,
-            public_key: req.public_key,
+            salt: Some(req.salt),
+            kdf: Some(req.kdf),
+            public_key: Some(req.public_key),
+            legacy_hash: None,
             email: email.clone(),
             status: Status::PendingVerification,
             record_rev: 0,
@@ -326,8 +353,9 @@ where
     /// apply here: challenges keep being issued during backoff, and the limit is enforced at
     /// finish (SPEC §10.4). Always computes the fake salt, then answers with the record's salt, `kdf` and mode, or
     /// for an unknown username with the fake template (fake salt, current default `kdf`,
-    /// `schnorr-v1`). Pending and locked records answer like active ones (OQ-16). Either way a
-    /// real challenge is stored.
+    /// `schnorr-v1`). Pending and locked records answer like active ones (OQ-16). A
+    /// `legacy-bcrypt` record answers its mode with the template's salt and `kdf` (it has
+    /// neither, SPEC §9.6 step 1). Either way a real challenge is stored.
     ///
     /// # Errors
     /// `429` ([`ServerError::RateLimited`]) when `client`'s bucket is empty; `400` if the
@@ -342,10 +370,7 @@ where
         // Equal work (SPEC §10.2 M4): every start computes the fake salt.
         let fake_salt = self.secret.fake_salt(&username)?;
         let record = self.users.find_by_username(&username)?;
-        let (salt, kdf, mode) = match &record {
-            Some(r) => (r.salt, r.kdf, r.mode),
-            None => (fake_salt, *self.config.default_kdf(), RecordMode::SchnorrV1),
-        };
+        let (salt, kdf, mode) = start_params(&self.config, fake_salt, record.as_ref());
         let challenge = self.issue_challenge(username, ChallengePurpose::Login)?;
         Ok(LoginStartResponse {
             challenge_id: challenge.id,
@@ -459,14 +484,16 @@ where
             .users
             .find_by_username(session_user)?
             .ok_or(AuthFault::UnknownSessionUser)?;
+        let fake_salt = self.secret.fake_salt(session_user)?;
+        let (salt, kdf, mode) = start_params(&self.config, fake_salt, Some(&record));
         let challenge =
             self.issue_challenge(session_user.clone(), ChallengePurpose::ChangePassword)?;
         Ok(LoginStartResponse {
             challenge_id: challenge.id,
             nonce: challenge.nonce,
-            salt: record.salt,
-            kdf: record.kdf,
-            mode: record.mode,
+            salt,
+            kdf,
+            mode,
             expires_at: challenge.expires_at,
         })
     }
@@ -505,7 +532,8 @@ where
     }
 
     /// `POST /upgrade` (SPEC §9.5, OQ-10, OQ-17) for the session's user, with the proof form
-    /// (the `upgrade_token` form arrives with S17).
+    /// (the token form is [`Server::upgrade_with_token`]; a transport decodes
+    /// [`crate::UpgradeBody`] and calls the one that matches).
     ///
     /// The order of [`Server::password_change`]: the `new` payload first
     /// ([`check_upgrade_record`]: the KDF window, and costs at least the current default; `400`
@@ -533,6 +561,107 @@ where
             |config| decode_upgrade_proof(config, req),
         )?;
         Ok(Upgraded { user_id })
+    }
+
+    /// `POST /upgrade` with the token form `{upgrade_token, new}` (SPEC §9.5, §9.6 step 4,
+    /// D-024) for the session's user, whose `legacy-bcrypt` record has no key to prove.
+    ///
+    /// Order: the `new` payload first ([`check_upgrade_record`], `400` without touching the
+    /// token, SPEC §8.5); the token, strictly decoded and hashed ([`decode_upgrade_token`],
+    /// `401`); then **one atomic** [`UserStore::upgrade_legacy`] on the session user's record:
+    /// consume the token, swap to `schnorr-v1`, delete `legacy_hash` (`401` if the token is
+    /// unknown, used, expired, or not this user's). Not a proof verification, so the account
+    /// counter is untouched (a 256-bit token cannot be guessed). Sessions are kept.
+    ///
+    /// # Errors
+    /// `400` for an invalid `new`; the uniform `401` for a bad or dead token; `500` for a
+    /// backend failure.
+    pub fn upgrade_with_token(
+        &self,
+        session_user: &NormalizedUsername,
+        req: &UpgradeTokenRequest,
+    ) -> Result<Upgraded, ServerError> {
+        let new = check_upgrade_record(&self.config, &req.new)?;
+        let token_hash = decode_upgrade_token(req)?;
+        let now = self.clock.now()?;
+        let user_id = self
+            .users
+            .upgrade_legacy(session_user, &token_hash, &new, now)?
+            .ok_or(AuthFault::UnknownUpgradeToken)?;
+        Ok(Upgraded { user_id })
+    }
+
+    /// `POST /legacy/login` (SPEC §9.6 lazy path, D-024, D-054).
+    ///
+    /// Order: take a token from `client`'s `legacy/login` bucket (`429`); normalize the username
+    /// (`400`); count the attempt exactly as `login/finish` does (`429` during backoff, SPEC
+    /// §10.4); read the record and check the password with one bcrypt and equal work
+    /// ([`verify_legacy_login`]: unknown and non-legacy users against a dummy hash; `401`); lock
+    /// at the threshold or clear the counter; draw a 32-byte upgrade token and store its SHA-256
+    /// on the record ([`UserStore::set_upgrade_token`], 5 min; `409` if the record changed
+    /// meanwhile). The transport then creates the session and answers
+    /// [`LegacyLoginSuccess::response`].
+    ///
+    /// # Errors
+    /// `429` when `client`'s bucket is empty or during backoff; `400` for a bad username; the
+    /// uniform `401` for every authentication failure; `409` if the record changed after the
+    /// check; `500` for a backend failure.
+    pub fn legacy_login(
+        &self,
+        client: IpAddr,
+        req: &LegacyLoginRequest,
+    ) -> Result<LegacyLoginSuccess, ServerError> {
+        self.admit_ip(IpEndpoint::LegacyLogin, client)?;
+        let username = normalize_username(&req.username).map_err(RequestFault::Username)?;
+        let now = self.clock.now()?;
+        let lock_if_rejected = match self.limiter.begin_attempt(&username, now)? {
+            Attempt::Verify { lock_if_rejected } => lock_if_rejected,
+            Attempt::Limited { retry_after_secs } => {
+                return Err(ServerError::RateLimited { retry_after_secs });
+            }
+        };
+        let result = self
+            .users
+            .find_by_username(&username)
+            .map_err(ServerError::from)
+            .and_then(|record| {
+                verify_legacy_login(&self.config, &self.secret, &username, req, record.as_ref())
+            });
+        match &result {
+            Ok(_) => self.limiter.record_success(&username)?,
+            Err(ServerError::InvalidCredentials(_)) if lock_if_rejected => {
+                self.users.lock(&username, now)?;
+            }
+            Err(_) => {}
+        }
+        let user_id = result?;
+        let token = {
+            let mut bytes = random_bytes::<{ VerificationToken::LEN }>()?;
+            let token = VerificationToken::from_bytes(bytes);
+            bytes.zeroize();
+            token
+        };
+        let expires_at = now
+            .unix_seconds()
+            .checked_add(UPGRADE_TOKEN_TTL_SECS)
+            .and_then(|t| Timestamp::from_unix_seconds(t).ok())
+            .ok_or(ServerError::Internal(InternalFault::Invariant))?;
+        let pending = PendingUpgrade {
+            token_hash: token.hash(),
+            expires_at,
+        };
+        if !self.users.set_upgrade_token(&username, pending, now)? {
+            return Err(ServerError::Conflict);
+        }
+        Ok(LegacyLoginSuccess {
+            user_id,
+            upgrade: LegacyUpgradeOffer {
+                kdf: *self.config.default_kdf(),
+                upgrade_token: token,
+                expires_at,
+                mode: RecordMode::SchnorrV1,
+            },
+        })
     }
 
     /// The shared body of `password/change` and `upgrade` after `new` was validated: decode
@@ -771,6 +900,39 @@ pub fn decode_reset_token(
     Ok(token.hash())
 }
 
+/// The stored lookup key of an `upgrade` token request: its token, strictly decoded (32 bytes of
+/// base64url), hashed with SHA-256 (SPEC §9.6 step 4). The token bytes are wiped before this
+/// returns. Run after [`check_upgrade_record`] (SPEC §8.5). Shared by
+/// [`Server::upgrade_with_token`] and the WASM helpers (D-042).
+///
+/// # Errors
+/// The uniform `401` with [`AuthFault::MalformedUpgradeToken`].
+pub fn decode_upgrade_token(
+    req: &UpgradeTokenRequest,
+) -> Result<VerificationTokenHash, ServerError> {
+    let token = VerificationToken::from_base64(&req.upgrade_token)
+        .map_err(|_| AuthFault::MalformedUpgradeToken)?;
+    Ok(token.hash())
+}
+
+/// The `salt`, `kdf` and mode that `login/start` and `password/change/start` answer (SPEC
+/// §8.4, §10.2): a Schnorr record's own; for an unknown username the fake template (fake salt,
+/// default `kdf`, `schnorr-v1`); for a `legacy-bcrypt` record, which has neither salt nor `kdf`,
+/// the template's salt and `kdf` with its own mode (SPEC §9.6 step 1).
+pub fn start_params(
+    config: &ServerConfig,
+    fake_salt: unsaid_core::Salt,
+    record: Option<&UserRecord>,
+) -> (unsaid_core::Salt, unsaid_core::KdfParams, RecordMode) {
+    match record {
+        Some(r) => match r.schnorr() {
+            Some((salt, kdf, _)) => (salt, kdf, r.mode),
+            None => (fake_salt, *config.default_kdf(), r.mode),
+        },
+        None => (fake_salt, *config.default_kdf(), RecordMode::SchnorrV1),
+    }
+}
+
 /// The proof fields of a `login/finish`, `password/change` or `upgrade` request after the
 /// client-binding check (SPEC §13.3) and strict decoding of `R` and `s`. Only
 /// [`decode_login_proof`], [`decode_change_proof`] and [`decode_upgrade_proof`] build one, so verification never sees a binding outside the accepted
@@ -883,7 +1045,9 @@ pub fn check_new_record(
 pub fn upgrade_due(config: &ServerConfig, record: &UserRecord) -> bool {
     record.record_version < UserRecord::VERSION
         || record.mode != RecordMode::SchnorrV1
-        || !record.kdf.all_at_least(config.default_kdf())
+        || !record
+            .kdf
+            .is_some_and(|kdf| kdf.all_at_least(config.default_kdf()))
 }
 
 /// Validates an `upgrade`'s `new` payload (SPEC §8.5, §9.5): [`check_new_record`], and every
@@ -1040,9 +1204,11 @@ pub fn verify_login_proof(
 /// proof-carrying endpoint (login, change-password, upgrade).
 ///
 /// Both paths compute `X_dummy`, compress it, and decode one 32-byte key: the stored `X`
-/// when a record exists, otherwise `X_dummy`'s own encoding. The key used is chosen with
-/// `ConditionallySelectable`, and the result is `equation_ok & is_real_and_active`, combined
-/// with `subtle` and with no early return (D-023), so an unknown user never succeeds.
+/// when a record with a key exists, otherwise `X_dummy`'s own encoding. The key used is chosen
+/// with `ConditionallySelectable`, and the result is `equation_ok & is_real_and_active`,
+/// combined with `subtle` and with no early return (D-023), so an unknown user never succeeds.
+/// A record without a key (`legacy-bcrypt`) takes the unknown user's path: the dummy key in the
+/// `schnorr-v1` transcript, never accepted.
 #[allow(clippy::too_many_arguments)]
 fn verify_proof(
     config: &ServerConfig,
@@ -1056,18 +1222,18 @@ fn verify_proof(
 ) -> Result<Choice, ServerError> {
     let dummy = secret.dummy_key(username)?;
     let dummy_bytes = dummy.compress().to_bytes();
-    let (stored_bytes, exists, active, mode) = match record {
-        Some(r) => (
-            *r.public_key.as_bytes(),
-            Choice::from(1),
-            r.status.is_active(),
-            r.mode,
-        ),
+    let keyed = record.and_then(|r| {
+        let mode = r.mode.proof_mode()?;
+        let pk = r.public_key?;
+        Some((*pk.as_bytes(), r.status.is_active(), mode))
+    });
+    let (stored_bytes, exists, active, mode) = match keyed {
+        Some((bytes, active, mode)) => (bytes, Choice::from(1), active, mode),
         None => (
             dummy_bytes,
             Choice::from(0),
             Choice::from(0),
-            RecordMode::SchnorrV1,
+            unsaid_core::Mode::SchnorrV1,
         ),
     };
     // A stored key that no longer decodes (a corrupted record) can only fail.
@@ -1084,7 +1250,7 @@ fn verify_proof(
         purpose,
         config.realm(),
         username,
-        mode.proof_mode(),
+        mode,
         binding,
         challenge.id,
         challenge.nonce,

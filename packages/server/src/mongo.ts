@@ -3,9 +3,12 @@
 //
 // Every state change that must be atomic is one single-document operation: `findOneAndDelete`
 // for challenges, an aggregation-pipeline `findOneAndUpdate` for the account counter, the IP
-// buckets and an address's reset entry (`issueReset`), a filtered `updateOne` for `lock` and for
+// buckets and an address's reset entry (`issueReset`), a filtered `updateOne` for `lock`, for
 // the password-change and reset compare-and-swaps (`swapCredentials`, `resetCredentials`,
-// filtered on `record_rev`), a filtered `findOneAndUpdate` for `activate` and `consumeReset`.
+// filtered on `record_rev`), for storing an upgrade token (`setUpgradeToken`) and for the legacy
+// upgrade, which consumes the token, swaps the record and deletes the bcrypt hash in the same
+// update (`upgradeLegacy`, SPEC §9.6), a filtered `findOneAndUpdate` for `activate` and
+// `consumeReset`.
 // `registerPending` spans up to two records (the name's and the address's), so it reads both,
 // decides, and writes with filters that re-check what it read; the unique `username` and `email`
 // indexes turn any race into a retry. Expired challenges, sessions, idle buckets, pending
@@ -49,6 +52,7 @@ import type {
   SessionStore,
   StoredChallengeDoc,
   UnsaidStores,
+  UpgradeToken,
   UserRecordDoc,
   UserStore,
 } from "./stores.js";
@@ -71,16 +75,28 @@ export interface MongoStores extends UnsaidStores {
  * - `last_register_attempt`, which `register` sets on every path so a taken name writes (and
  *   waits for replication) like a free one (R2 I1);
  * - while `pending_verification`: `verify_token_hash` (SHA-256 of the emailed token) and
- *   `pending_expires_at`, the TTL index field (D-050).
+ *   `pending_expires_at`, the TTL index field (D-050);
+ * - on a `legacy-bcrypt` record after a legacy login: `upgrade_token_hash` (SHA-256 of the
+ *   upgrade token) and `upgrade_token_expires_at` (SPEC §9.6 step 3). Kept on the record so the
+ *   upgrade consumes the token and swaps the record in one single-document update.
  */
 interface UserRow extends UserRecordDoc {
   last_register_attempt?: string;
   verify_token_hash?: string;
   pending_expires_at?: Date;
+  upgrade_token_hash?: string;
+  upgrade_token_expires_at?: Date;
 }
 
 /** Fields of `UserRow` that are not part of the record. */
-const HIDDEN_USER_FIELDS = { _id: 0, last_register_attempt: 0, verify_token_hash: 0, pending_expires_at: 0 } as const;
+const HIDDEN_USER_FIELDS = {
+  _id: 0,
+  last_register_attempt: 0,
+  verify_token_hash: 0,
+  pending_expires_at: 0,
+  upgrade_token_hash: 0,
+  upgrade_token_expires_at: 0,
+} as const;
 
 const PENDING = "pending_verification";
 
@@ -460,8 +476,56 @@ class MongoUserStore implements UserStore {
         },
         $inc: { record_rev: 1 },
         // A pending record is now verified (SPEC §9.1 step 7): without its TTL field it no
-        // longer expires. Legacy and OPAQUE data go with the old mode (SPEC §9.4).
-        $unset: { verify_token_hash: "", pending_expires_at: "", bcrypt: "", legacy_hash: "", opaque_record: "" },
+        // longer expires. Legacy and OPAQUE data, and an upgrade token, go with the old mode
+        // (SPEC §9.4).
+        $unset: {
+          verify_token_hash: "",
+          pending_expires_at: "",
+          bcrypt: "",
+          legacy_hash: "",
+          opaque_record: "",
+          upgrade_token_hash: "",
+          upgrade_token_expires_at: "",
+        },
+      },
+    );
+    return r.matchedCount === 1;
+  }
+
+  async setUpgradeToken(userId: string, token: UpgradeToken, _now: string): Promise<boolean> {
+    await this.ready;
+    // One filtered update: only a record that is still legacy and active gets the token.
+    const r = await this.col.updateOne(
+      { user_id: userId, mode: "legacy-bcrypt", status: "active" },
+      { $set: { upgrade_token_hash: token.tokenHash, upgrade_token_expires_at: new Date(token.expiresAt) } },
+    );
+    return r.matchedCount === 1;
+  }
+
+  async upgradeLegacy(userId: string, tokenHash: string, next: NewCredentials, now: string): Promise<boolean> {
+    await this.ready;
+    // One filtered single-document update (SPEC §9.6 step 4): the live token matches, and in
+    // the same write the record becomes schnorr-v1, the bcrypt hash is deleted and the token is
+    // spent. Of two concurrent uses, exactly one matches.
+    const r = await this.col.updateOne(
+      {
+        user_id: userId,
+        mode: "legacy-bcrypt",
+        status: "active",
+        upgrade_token_hash: tokenHash,
+        upgrade_token_expires_at: { $gt: new Date(now) },
+      },
+      {
+        $set: {
+          salt: next.salt,
+          kdf: next.kdf,
+          public_key: next.public_key,
+          mode: "schnorr-v1",
+          record_version: 1,
+          updated_at: now,
+        },
+        $inc: { record_rev: 1 },
+        $unset: { legacy_hash: "", upgrade_token_hash: "", upgrade_token_expires_at: "" },
       },
     );
     return r.matchedCount === 1;

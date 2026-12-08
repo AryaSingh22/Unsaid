@@ -1,8 +1,12 @@
 //! The stored user record (SPEC §7).
 //!
-//! S07 models `schnorr-v1` records only. The other SPEC §7 modes (`schnorr-bcrypt-wrap-v1`,
-//! `legacy-bcrypt`, `opaque-v1`) and their fields arrive with S17–S19; until then a stored record
-//! of another mode fails to decode instead of being misread.
+//! Modes so far: `schnorr-v1` (S07) and `legacy-bcrypt` (S17, SPEC §9.6, D-024, D-054). The other
+//! SPEC §7 modes (`schnorr-bcrypt-wrap-v1`, `opaque-v1`) and their fields arrive with S18–S19;
+//! until then a stored record of another mode fails to decode instead of being misread.
+//!
+//! The fields a record carries depend on its mode, and decoding enforces it: a `schnorr-v1`
+//! record has `salt`, `kdf` and `public_key` and no `legacy_hash`; a `legacy-bcrypt` record has
+//! `legacy_hash` and none of the three (SPEC §7: "schnorr modes only").
 
 use core::fmt;
 
@@ -12,7 +16,8 @@ use subtle::Choice;
 use unsaid_core::encoding::{decode_array, encode};
 use unsaid_core::{KdfParams, Mode, NormalizedUsername, PublicKey, Salt, Timestamp};
 
-use crate::serde_util::{map_only_serde, normalized_username, string_enum};
+use crate::legacy::LegacyHash;
+use crate::serde_util::{normalized_username, some_only, string_enum};
 
 /// A user's stable internal id: 16 random bytes, base64url in JSON (SPEC §7).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -151,18 +156,24 @@ impl<'de> Deserialize<'de> for NormalizedEmail {
 }
 
 string_enum! {
-    /// A record's `mode` (SPEC §3, §7). S07 knows `schnorr-v1` only (module docs).
+    /// A record's `mode` (SPEC §3, §7). The modes known so far (module docs).
     pub enum RecordMode {
         /// `"schnorr-v1"` (modes 1 and 2).
         SchnorrV1 = "schnorr-v1",
+        /// `"legacy-bcrypt"`: an imported account not yet migrated; it still holds its bcrypt
+        /// hash and logs in once through `legacy/login` (SPEC §9.6, D-024).
+        LegacyBcrypt = "legacy-bcrypt",
     }
 }
 
 impl RecordMode {
-    /// The transcript `mode` for proofs against this record (SPEC §8.1).
-    pub const fn proof_mode(&self) -> Mode {
+    /// The transcript `mode` for proofs against this record (SPEC §8.1), or `None` for a mode
+    /// with no Schnorr key (`legacy-bcrypt`: proofs against it are checked against the dummy
+    /// key in the `schnorr-v1` transcript and always fail, like an unknown user's).
+    pub const fn proof_mode(&self) -> Option<Mode> {
         match self {
-            Self::SchnorrV1 => Mode::SchnorrV1,
+            Self::SchnorrV1 => Some(Mode::SchnorrV1),
+            Self::LegacyBcrypt => None,
         }
     }
 }
@@ -187,11 +198,12 @@ impl Status {
     }
 }
 
-/// A stored `schnorr-v1` user record (SPEC §7).
+/// A stored user record (SPEC §7) of a mode listed in the module docs.
 ///
 /// JSON is strict: only an object; unknown, missing or duplicate fields, a `record_version`
-/// other than 1, a username or email not in normalized form, and every core-decoder failure are
-/// errors. Anything accepted re-encodes to the same JSON value.
+/// other than 1, a username or email not in normalized form, `null` for an optional field, fields
+/// that do not match the mode (module docs), and every core-decoder failure are errors. Anything
+/// accepted re-encodes to the same JSON value.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(remote = "Self", deny_unknown_fields)]
 pub struct UserRecord {
@@ -205,12 +217,34 @@ pub struct UserRecord {
     pub username: NormalizedUsername,
     /// Stable internal id.
     pub user_id: UserId,
-    /// Per-record salt.
-    pub salt: Salt,
-    /// The record's KDF parameters.
-    pub kdf: KdfParams,
-    /// `X`.
-    pub public_key: PublicKey,
+    /// Per-record salt (Schnorr modes only).
+    #[serde(
+        default,
+        deserialize_with = "some_only",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub salt: Option<Salt>,
+    /// The record's KDF parameters (Schnorr modes only).
+    #[serde(
+        default,
+        deserialize_with = "some_only",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub kdf: Option<KdfParams>,
+    /// `X` (Schnorr modes only).
+    #[serde(
+        default,
+        deserialize_with = "some_only",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub public_key: Option<PublicKey>,
+    /// The imported bcrypt hash (`legacy-bcrypt` only); deleted by the upgrade (SPEC §9.6).
+    #[serde(
+        default,
+        deserialize_with = "some_only",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub legacy_hash: Option<LegacyHash>,
     /// Normalized email (verification, reset, unlock; D-025).
     pub email: NormalizedEmail,
     /// Account status.
@@ -223,11 +257,59 @@ pub struct UserRecord {
     pub updated_at: Timestamp,
 }
 
-map_only_serde!(UserRecord, "a user record object");
+impl Serialize for UserRecord {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        // The inherent function generated by `remote = "Self"`.
+        UserRecord::serialize(self, s)
+    }
+}
+
+impl<'de> Deserialize<'de> for UserRecord {
+    /// Only a JSON object (as `map_only_serde!`), whose fields then match its mode.
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct MapOnly;
+
+        impl<'de> Visitor<'de> for MapOnly {
+            type Value = UserRecord;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a user record object")
+            }
+
+            fn visit_map<A: de::MapAccess<'de>>(self, map: A) -> Result<UserRecord, A::Error> {
+                let record = UserRecord::deserialize(de::value::MapAccessDeserializer::new(map))?;
+                if !record.fields_match_mode() {
+                    return Err(de::Error::custom("record fields do not match its mode"));
+                }
+                Ok(record)
+            }
+        }
+
+        d.deserialize_map(MapOnly)
+    }
+}
 
 impl UserRecord {
     /// The only `record_version` in v1.
     pub const VERSION: u32 = 1;
+
+    /// The Schnorr parameters `(salt, kdf, X)`, for a record of a Schnorr mode.
+    pub const fn schnorr(&self) -> Option<(Salt, KdfParams, PublicKey)> {
+        match (self.salt, self.kdf, self.public_key) {
+            (Some(salt), Some(kdf), Some(pk)) => Some((salt, kdf, pk)),
+            _ => None,
+        }
+    }
+
+    /// Whether the optional fields are exactly those of the mode (module docs).
+    fn fields_match_mode(&self) -> bool {
+        let schnorr = self.salt.is_some() && self.kdf.is_some() && self.public_key.is_some();
+        let none = self.salt.is_none() && self.kdf.is_none() && self.public_key.is_none();
+        match self.mode {
+            RecordMode::SchnorrV1 => schnorr && self.legacy_hash.is_none(),
+            RecordMode::LegacyBcrypt => none && self.legacy_hash.is_some(),
+        }
+    }
 }
 
 fn record_version<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
@@ -250,9 +332,10 @@ mod tests {
             mode: RecordMode::SchnorrV1,
             username: normalize_username("alice").unwrap(),
             user_id: UserId::from_bytes([9; 16]),
-            salt: Salt::from_bytes([1; 16]),
-            kdf: kdf_v1(),
-            public_key: sk.public_key(),
+            salt: Some(Salt::from_bytes([1; 16])),
+            kdf: Some(kdf_v1()),
+            public_key: Some(sk.public_key()),
+            legacy_hash: None,
             email: NormalizedEmail::parse("alice@example.com").unwrap(),
             status: Status::Active,
             record_rev: 0,
@@ -309,6 +392,20 @@ mod tests {
                 m.insert("record_rev".into(), (-1).into());
             }),
             edit(&|m| {
+                m.insert("salt".into(), serde_json::Value::Null);
+            }),
+            // A schnorr-v1 record with a legacy hash, or a legacy record with a key.
+            edit(&|m| {
+                m.insert("legacy_hash".into(), LEGACY.into());
+            }),
+            edit(&|m| {
+                m.insert("mode".into(), "legacy-bcrypt".into());
+            }),
+            edit(&|m| {
+                m.insert("mode".into(), "legacy-bcrypt".into());
+                m.insert("legacy_hash".into(), LEGACY.into());
+            }),
+            edit(&|m| {
                 m.insert("user_id".into(), "AAAA".into());
             }),
         ];
@@ -323,6 +420,62 @@ mod tests {
         let json = serde_json::to_string(&record()).unwrap();
         let dup = json.replacen("\"record_rev\":0", "\"record_rev\":0,\"record_rev\":1", 1);
         assert!(serde_json::from_str::<UserRecord>(&dup).is_err());
+    }
+
+    const LEGACY: &str = "$2b$04$EGdrhbKUv8Oc9vGiXX0HQOxSg445d458Muh7DAHskb6QbtCvdxcie";
+
+    fn legacy_record() -> UserRecord {
+        UserRecord {
+            mode: RecordMode::LegacyBcrypt,
+            salt: None,
+            kdf: None,
+            public_key: None,
+            legacy_hash: LegacyHash::parse(LEGACY),
+            ..record()
+        }
+    }
+
+    #[test]
+    fn legacy_record_shape() {
+        let r = legacy_record();
+        let json = serde_json::to_string(&r).unwrap();
+        assert_eq!(serde_json::from_str::<UserRecord>(&json).unwrap(), r);
+        assert!(json.contains(r#""mode":"legacy-bcrypt""#));
+        assert!(json.contains(&format!(r#""legacy_hash":"{LEGACY}""#)));
+        assert!(!json.contains("salt") && !json.contains("public_key") && !json.contains("kdf"));
+        assert_eq!(r.schnorr(), None);
+        assert!(record().schnorr().is_some());
+        assert!(!format!("{r:?}").contains("EGdr"), "Debug redacts the hash");
+
+        let good: serde_json::Value = serde_json::to_value(&r).unwrap();
+        let edit = |f: &dyn Fn(&mut serde_json::Map<String, serde_json::Value>)| {
+            let mut v = good.clone();
+            f(v.as_object_mut().unwrap());
+            serde_json::to_string(&v).unwrap()
+        };
+        let bad = [
+            edit(&|m| {
+                m.remove("legacy_hash");
+            }),
+            edit(&|m| {
+                m.insert("legacy_hash".into(), serde_json::Value::Null);
+            }),
+            edit(&|m| {
+                m.insert("legacy_hash".into(), LEGACY.replace("$04$", "$03$").into());
+            }),
+            edit(&|m| {
+                m.insert("legacy_hash".into(), LEGACY.replace("2b", "2x").into());
+            }),
+            edit(&|m| {
+                m.insert("salt".into(), Salt::from_bytes([1; 16]).to_base64().into());
+            }),
+            edit(&|m| {
+                m.insert("mode".into(), "schnorr-v1".into());
+            }),
+        ];
+        for b in &bad {
+            assert!(serde_json::from_str::<UserRecord>(b).is_err(), "{b}");
+        }
     }
 
     #[test]

@@ -56,7 +56,6 @@ pub const fn backoff_secs(failures: u32) -> u64 {
 }
 
 /// An endpoint with a per-IP token bucket (SPEC §10.4). Each has its own bucket (D-041).
-/// `legacy/login` (S17) joins later.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum IpEndpoint {
@@ -66,6 +65,8 @@ pub enum IpEndpoint {
     Register,
     /// `password/reset/request` (SPEC §9.4, S15).
     ResetRequest,
+    /// `legacy/login` (SPEC §9.6, S17): every request costs one bcrypt.
+    LegacyLogin,
 }
 
 /// The per-IP rate-limit key: the full address for IPv4 (including IPv4-mapped IPv6), and the

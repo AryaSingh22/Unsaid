@@ -7,8 +7,14 @@
 import { UnsaidClientError } from "./errors";
 import type { LoginChallenge } from "./engine";
 
-/** The record mode this client version can log in to (D-042 (2): only `schnorr-v1` until S18). */
+/** The record mode this client version proves against (D-042 (2): only `schnorr-v1` until S18). */
 export const SUPPORTED_MODE = "schnorr-v1";
+
+/**
+ * An imported account not yet migrated (SPEC §9.6): it logs in once through `legacy/login` with
+ * the password as typed, then upgrades to {@link SUPPORTED_MODE}.
+ */
+export const LEGACY_MODE = "legacy-bcrypt";
 
 const B64URL = /^[A-Za-z0-9_-]+$/;
 const RFC3339_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
@@ -65,7 +71,7 @@ export function decodeLoginStart(body: unknown): LoginStart {
   const expiresAt = body["expires_at"];
   if (typeof expiresAt !== "string" || !RFC3339_UTC.test(expiresAt)) throw invalid();
   // Wrap records (`bcrypt`, SPEC §9.6) need a bcrypt pre-hash this version does not have.
-  if (mode !== SUPPORTED_MODE || Object.hasOwn(body, "bcrypt")) {
+  if ((mode !== SUPPORTED_MODE && mode !== LEGACY_MODE) || Object.hasOwn(body, "bcrypt")) {
     throw new UnsaidClientError("unsupported_mode");
   }
   return { challengeId, nonce, salt, kdf: JSON.stringify(kdf), mode };
@@ -125,6 +131,40 @@ export function decodeUpgradeOffer(v: unknown): UpgradeOffer {
   if (typeof expiresAt !== "string" || !RFC3339_UTC.test(expiresAt)) throw invalid();
   if (v["mode"] !== SUPPORTED_MODE) throw new UnsaidClientError("unsupported_mode");
   return { kdf: JSON.stringify(kdf), challengeId, nonce };
+}
+
+/**
+ * Decodes `200 {"status":"ok", upgrade}` or `200 {"status":"second_factor_required"}` of
+ * `legacy/login` (SPEC §9.6 step 3). The `upgrade` value is returned as is, for
+ * {@link decodeLegacyUpgradeOffer}: a bad or missing offer must not fail a login that succeeded.
+ */
+export function decodeLegacyLogin(body: unknown): LoginFinish {
+  return decodeLoginFinish(body);
+}
+
+/** A token-authorized `upgrade` offer (SPEC §9.6 step 3). */
+export interface LegacyUpgradeOffer {
+  /** The new record's KDF parameters as JSON; checked against the window before deriving. */
+  readonly kdf: string;
+  /** The single-use upgrade token, base64url, 32 bytes. A secret: sent only to `upgrade`. */
+  readonly upgradeToken: string;
+}
+
+/**
+ * Decodes the `upgrade` object of a `legacy/login` answer: exactly
+ * `{kdf, upgrade_token, expires_at, mode}`, with `mode` `schnorr-v1`. Throws `invalid_response`
+ * otherwise (`unsupported_mode` for another mode).
+ */
+export function decodeLegacyUpgradeOffer(v: unknown): LegacyUpgradeOffer {
+  if (!isObject(v)) throw invalid();
+  exactKeys(v, ["kdf", "upgrade_token", "expires_at", "mode"]);
+  const kdf = v["kdf"];
+  if (!isObject(kdf)) throw invalid();
+  const upgradeToken = b64url(v["upgrade_token"], 32);
+  const expiresAt = v["expires_at"];
+  if (typeof expiresAt !== "string" || !RFC3339_UTC.test(expiresAt)) throw invalid();
+  if (v["mode"] !== SUPPORTED_MODE) throw new UnsaidClientError("unsupported_mode");
+  return { kdf: JSON.stringify(kdf), upgradeToken };
 }
 
 /** Decodes `200 {"status":"ok"}` of `upgrade`. */
