@@ -50,13 +50,15 @@ Password; derived private key `x`; stored records; session tokens; server secret
 | Replay of a captured login | ✅ single-use challenge | ✅ |
 | DB breach only (no server secrets) | ⚠️ offline guessing possible (like a strong hash) | ✅ offline guessing impossible without `ServerSetup` |
 | DB **and** server secrets breached | ⚠️ offline guessing | ⚠️ offline guessing (no precomputation) |
-| Malicious server *at login time*, honest client code | ✅ learns nothing about password | ✅ |
+| Malicious server *at login time*, honest client code | ✅ learns nothing about password¹ | ✅ |
 | Malicious server that can **change the client code** (plain web) | ❌ can ship code that steals the password | ❌ |
 | Same, with WEBCAT / extension / native client | ✅ (code tampering detectable/blocked) | ✅ |
 | Phishing page where the user types the password (plain web) | ❌ | ❌ |
 | Same, with extension mode (origin bound by the browser) | ✅ proof unusable at the real site; password still exposed to the phishing page | same |
 | Online guessing | ✅ rate limiting §10.4 | ✅ |
 | Quantum attacker with a stored DB | ❌ recovers `x` directly from `X` | ❌ (see §18) |
+
+¹ Unless the client was created with `legacyLogin: true` (§9.6, §15.1, D-057): such a client sends the password as typed to `/legacy/login` whenever `login/start` answers `mode = legacy-bcrypt`, so it trusts the server's mode answer. The default client (`legacyLogin` off) refuses that answer with `unsupported_mode` before sending anything.
 
 ### 2.3 Explicit statements that must appear in `docs/security.md` (verbatim)
 - "In a plain web deployment, the server delivers the code that does the hashing. Unsaid then protects against passive leaks and honest-but-breached servers, not against a server that actively serves malicious code."
@@ -69,7 +71,7 @@ Plain-language list; S33 reproduces it for users and operators.
 - **The client must enforce KDF limits.** Protection against a malicious server serving weak parameters rests on the client's `kdf_floor`/`kdf_ceiling` checks and the realm/username-bound salt (§6). A modified client loses this.
 - **Some account existence still leaks** (§10.2, §10.3): non-default `kdf` or `mode` (wrap, legacy, OPAQUE in mixed deployments) at `login/start`; salts that change after a password change; usernames through the registrant's own mailbox unless usernames are emails; and everything, if `server_secret` leaks.
 - **Wrap mode makes old bcrypt hashes login-equivalent** (§9.6). Any surviving copy of a wrapped account's old hash logs in directly. Use the lazy path unless old copies can be ruled out.
-- **The lazy bcrypt migration sends the password once** (§9.6), over TLS, on each account's first login after import.
+- **The lazy bcrypt migration sends the password once** (§9.6), over TLS, on each account's first login after import. A client with `legacyLogin` on trusts the server's mode answer: whoever answers `login/start` (a compromised server, an active TLS-terminating proxy) can make it send the password. Keep the option off (the default) outside a migration window; the extension (§13.3) never turns it on (D-057).
 - **Policy proofs do not prove that the policy-compliant password is the one behind `X`** (§12.4). A modified client can lie.
 - **Lockout can be abused**: anyone who knows a username can, over about nine hours of backoff, lock the account; the owner unlocks it by password reset (§10.4).
 - **Sessions are bearer tokens**: whoever steals the session cookie is logged in until it expires or is revoked. Unsaid protects the password, not the session.
@@ -357,7 +359,7 @@ A `legacy-bcrypt` record has no Schnorr key to prove, so its upgrade is authoriz
 4. The client posts `POST /upgrade {upgrade_token, new}` (§9.5). The server consumes the token atomically, swaps the record to `schnorr-v1`, and deletes `legacy_hash` in the same update.
 Rate limits and failure counters (§10.4) apply to `/legacy/login` exactly as to `login/finish`.
 - Details (D-054): `legacy_hash` is a 60-character `$2a$`/`$2b$`/`$2y$` string with cost `4…16` (`$2x$`, `$2$` and other costs do not decode); the password is checked as the raw UTF-8 bytes of the JSON string, NUL-terminated and cut at 72 bytes, compared in constant time. The dummy hash's cost is the router option `legacy.dummyCost` (default 12; set it to the imported hashes' cost) and its salt is the username's fake salt. A `legacy-bcrypt` record has no `salt`/`kdf`/`public_key`: `login/start` and `password/change/start` answer its mode with the fake template's salt and the default `kdf`, and a proof against it always fails (dummy key). `onPrimaryAuthSuccess` is asked as for `login/finish`: `second_factor_required` means no cookie and no token. The token's SHA-256 and deadline are stored on the record (replacing an earlier one) only if it is still `legacy-bcrypt` and active, else `409`. The token form of `/upgrade` needs the session of the token's user, applies `new`'s rules of §9.5 first (`400`), is not a proof verification (not counted), and keeps every session; an unknown, used, expired or foreign token is the uniform 401. A reset (§9.4) also deletes any upgrade token.
-- The client holds the password as typed only until `login/start` answers, and sends it to `/legacy/login` only for `mode = legacy-bcrypt`; the upgrade derives the new key from the OpaqueString-normalized password (M11), and a failed upgrade never fails the login (D-054).
+- The client holds the password as typed only until `login/start` answers, and sends it to `/legacy/login` only for `mode = legacy-bcrypt` **and only when created with `legacyLogin: true`** (default `false`; otherwise `unsupported_mode` before any other request, D-057); the upgrade derives the new key from the OpaqueString-normalized password (M11), and a failed upgrade never fails the login (D-054).
 
 **Instant wrapping (`tools/migrate-bcrypt`):** for every legacy record with bcrypt hash `h`:
 ```
@@ -551,6 +553,7 @@ unsaid/
 ### 15.1 Client API (TypeScript)
 ```ts
 const unsaid = createUnsaidClient({ baseUrl: "/unsaid", realm: "example.com" });
+// legacyLogin: true only during a lazy bcrypt migration (§9.6, D-057); default false
 await unsaid.register({ username, email, password, policyProof: true });
 await unsaid.login({ username, password });            // handles upgrade automatically
 await unsaid.changePassword({ oldPassword, newPassword });

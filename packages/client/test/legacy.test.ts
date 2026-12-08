@@ -8,11 +8,22 @@ const CAROL_HASH = "$2b$04$EGdrhbKUv8Oc9vGiXX0HQOxSg445d458Muh7DAHskb6QbtCvdxcie
 
 let open: UnsaidClient[] = [];
 
-function setup(): { server: MockServer; worker: FakeWorker; client: UnsaidClient } {
+/** `opts` is passed to the client as is; the default turns the legacy login on. */
+function setup(opts: { legacyLogin?: boolean } = { legacyLogin: true }): {
+  server: MockServer;
+  worker: FakeWorker;
+  client: UnsaidClient;
+} {
+  const legacyLogin = opts.legacyLogin;
   const server = new MockServer();
   server.importLegacy("carol", CAROL_HASH);
   const worker = new FakeWorker();
-  const client = createUnsaidClient({ realm: REALM, fetch: server.fetch, worker: () => worker });
+  const client = createUnsaidClient({
+    realm: REALM,
+    fetch: server.fetch,
+    worker: () => worker,
+    ...(legacyLogin === undefined ? {} : { legacyLogin }),
+  });
   open.push(client);
   return { server, worker, client };
 }
@@ -24,6 +35,32 @@ function record(server: MockServer): Record<string, unknown> {
 afterEach(() => {
   for (const c of open) c.close();
   open = [];
+});
+
+describe("the legacyLogin option (R3 I2, D-057)", () => {
+  for (const [name, opt] of [
+    ["by default", {}],
+    ["with legacyLogin: false", { legacyLogin: false }],
+  ] as const) {
+    it(`${name}, a legacy-bcrypt answer is unsupported_mode and the password is never sent`, async () => {
+      const { server, worker, client } = setup(opt);
+      await expect(client.login({ username: "carol", password: CAROL_PASSWORD })).rejects.toMatchObject({
+        code: "unsupported_mode",
+      });
+      // Only login/start was sent; it carries the username alone.
+      expect(server.calls.map((c) => c.path)).toEqual(["/login/start"]);
+      for (const call of server.calls) expect(call.body).not.toContain(CAROL_PASSWORD);
+      expect(worker.engine.held).toBe(0);
+      expect(record(server)["mode"]).toBe("legacy-bcrypt");
+    });
+  }
+
+  it("a non-boolean legacyLogin is invalid_config", () => {
+    const server = new MockServer();
+    expect(() =>
+      createUnsaidClient({ realm: REALM, fetch: server.fetch, legacyLogin: "yes" as unknown as boolean }),
+    ).toThrow(expect.objectContaining({ code: "invalid_config" }));
+  });
 });
 
 describe("login migrates a legacy-bcrypt account (SPEC §9.6, real bcrypt and proofs)", () => {

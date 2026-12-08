@@ -6,7 +6,8 @@
  * The password goes to the Web Worker in the very first step (`prepare`), before any network
  * request, and the main thread keeps no reference to it afterwards — with one exception: `login`
  * holds the caller's string until `login/start` answers, because an imported `legacy-bcrypt`
- * account needs it sent once, as typed, to `legacy/login` (SPEC §9.6, §2.4, D-054), and a
+ * account needs it sent once, as typed, to `legacy/login` (SPEC §9.6, §2.4, D-054; only with the
+ * `legacyLogin` option on, D-057), and a
  * wrapped one (`schnorr-bcrypt-wrap-v1`) needs it as typed in the worker, for bcrypt (D-055; it
  * never leaves the device). For every other account the reference is dropped unused. JavaScript strings cannot be wiped
  * (D-034 (b)): the caller's copy and the structured-clone copy live until garbage collection.
@@ -72,6 +73,18 @@ export interface UnsaidClientOptions {
    * `worker.ts` as a module worker. Override it only to load the worker from another URL.
    */
   readonly worker?: () => WorkerLike;
+  /**
+   * Allow the lazy bcrypt migration's one-time legacy login (SPEC §9.6, D-057). Default `false`.
+   *
+   * A `legacy-bcrypt` answer from `login/start` makes the client send the password **as typed**
+   * to `legacy/login`. Whoever answers `login/start` (a compromised server, or an active
+   * TLS-terminating proxy rewriting one response) could otherwise make every honest client send
+   * its plaintext password. With this option off, such an answer fails with `unsupported_mode`
+   * before anything else is sent. Turn it on only while the deployment still has imported
+   * `legacy-bcrypt` accounts; a client with it on trusts the server's mode answer (SPEC §2.4).
+   * Wrapped accounts (`schnorr-bcrypt-wrap-v1`) never send the password and do not need it.
+   */
+  readonly legacyLogin?: boolean;
 }
 
 /** Input of {@link UnsaidClient.register}. */
@@ -145,7 +158,8 @@ export interface UnsaidClient {
    *
    * An imported account not yet migrated (`login/start` answers `legacy-bcrypt`, SPEC §9.6)
    * logs in once with `legacy/login`, which sends the password as typed over TLS (the one
-   * exception to "never sent", §2.4). On success the client derives the account's first Unsaid
+   * exception to "never sent", §2.4), **only if the client was created with `legacyLogin: true`**;
+   * otherwise the login fails with `unsupported_mode` and nothing more is sent (D-057). On success the client derives the account's first Unsaid
    * key from the same (normalized) password with a fresh salt and the offered parameters and
    * posts it with the one-time upgrade token; from then on the account logs in with proofs
    * only. As above, a failed upgrade does not fail the login.
@@ -198,6 +212,7 @@ function checkOptions(o: UnsaidClientOptions): void {
     typeof o.realm === "string" &&
     o.realm.length > 0 &&
     (o.baseUrl === undefined || typeof o.baseUrl === "string") &&
+    (o.legacyLogin === undefined || typeof o.legacyLogin === "boolean") &&
     (o.kdf === undefined ||
       (o.kdf.alg === "argon2id" && isPositiveInt(o.kdf.m_kib) && isPositiveInt(o.kdf.t) && isPositiveInt(o.kdf.p)));
   if (!ok) {
@@ -265,6 +280,8 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
   const credentials = options.credentials ?? "same-origin";
   const doFetch = options.fetch ?? ((input: string, init: RequestInit) => globalThis.fetch(input, init));
   const engine = new WorkerEngine(options.worker ?? defaultWorker);
+  /** Whether a `legacy-bcrypt` answer may make us send the typed password (D-057). */
+  const allowLegacyLogin = options.legacyLogin === true;
   /** The normalized username of the last successful `login` (public; for `changePassword`). */
   let signedIn: string | undefined;
 
@@ -420,6 +437,8 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
         const password = typed;
         typed = undefined;
         if (start.mode === LEGACY_MODE) {
+          // The server's mode answer alone must not decide that the password is sent (R3 I2).
+          if (!allowLegacyLogin) throw new UnsaidClientError("unsupported_mode");
           return await legacyLogin(ticket, prepared.username, password);
         }
         // `hold`: the worker keeps the password and the key until `login/finish` answers, in case
