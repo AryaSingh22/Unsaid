@@ -24,6 +24,9 @@
 //! token form ([`Upgrade::token_hash`], hashed here) one atomic consume-and-swap in the store.
 //! For `legacy/login` (SPEC §9.6): [`decode_legacy_login_request`] (the password stays in
 //! WASM), count the attempt, [`ServerContext::verify_legacy_login`], lock or clear.
+//! The three proof verifications take `now`: a wrapped record past its upgrade period
+//! ([`ServerContext::set_wrap_max_age_secs`], SPEC §9.6) fails them like an inactive one.
+//! `tools/migrate-bcrypt` uses [`wrap_legacy_record`] (no context, no secret).
 //! For `password/reset/complete` (SPEC §9.4): [`ServerContext::decode_reset_complete_request`]
 //! (the `new` payload first, then the token, hashed here), consume the token, read the record,
 //! then the compare-and-swap.
@@ -41,18 +44,20 @@
 use serde::Serialize;
 use unsaid_core::NewRecord;
 use unsaid_core::{
-    ChallengeId, KdfParams, NormalizedUsername, PublicKey, Salt, Timestamp, normalize_username,
+    ChallengeId, KdfParams, KdfWindow, NormalizedUsername, PublicKey, Salt, Timestamp, kdf_v1,
+    normalize_username,
 };
+use unsaid_server::wrap_legacy_record as wrap_record;
 use unsaid_server::{
-    AuthFault, Challenge, ChallengePurpose, InternalFault, LOCK_AFTER_FAILURES, LegacyLoginRequest,
-    LoginFinishRequest, LoginStartRequest, NewRecordPayload, NormalizedEmail,
+    AuthFault, BcryptStart, Challenge, ChallengePurpose, InternalFault, LOCK_AFTER_FAILURES,
+    LegacyLoginRequest, LoginFinishRequest, LoginStartRequest, NewRecordPayload, NormalizedEmail,
     PasswordChangeRequest, PasswordChangeStartRequest, PasswordResetCompleteRequest,
     PasswordResetRequest, RecordMode, RegisterRequest, RequestFault, ServerConfig, ServerError,
     ServerSecret, Status, UpgradeBody, UpgradeRequest, UserId, UserRecord, VerificationTokenHash,
-    VerifyRequest, check_challenge, check_new_record, check_upgrade_record, decode_change_proof,
-    decode_login_proof, decode_request, decode_reset_token, decode_upgrade_proof,
-    decode_upgrade_token, decode_verify_token, start_params, upgrade_due, verify_change_proof,
-    verify_legacy_login, verify_login_proof, verify_upgrade_proof,
+    VerifyRequest, WrapError, check_challenge, check_new_record, check_upgrade_record,
+    decode_change_proof, decode_login_proof, decode_request, decode_reset_token,
+    decode_upgrade_proof, decode_upgrade_token, decode_verify_token, start_params, upgrade_due,
+    verify_change_proof, verify_legacy_login, verify_login_proof, verify_upgrade_proof,
 };
 use wasm_bindgen::prelude::wasm_bindgen;
 use zeroize::Zeroizing;
@@ -478,6 +483,42 @@ struct LoginStartParams {
     salt: Salt,
     kdf: KdfParams,
     mode: RecordMode,
+    /// A wrapped record's bcrypt cost and salt (SPEC §9.6); absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bcrypt: Option<BcryptStart>,
+}
+
+/// Wraps a `legacy-bcrypt` record (SPEC §9.6 instant wrapping, D-055): the step
+/// `tools/migrate-bcrypt` applies to every legacy record. `record` is the stored record JSON;
+/// returns the canonical JSON of the `schnorr-bcrypt-wrap-v1` record that replaces it: a fresh
+/// salt, `kdf` (JSON; default `kdf_v1`, checked against the default window), the key derived
+/// from the old hash's raw bcrypt digest, `bcrypt: {variant, cost, salt, wrapped_at: now}`, no
+/// `legacy_hash`, `record_rev + 1`, `updated_at = now` (unix seconds). The digest never
+/// reaches JS.
+///
+/// Throws `UnsaidError`: `internal_error` (status 500) if `record` does not decode,
+/// `invalid_argument` if it is not `legacy-bcrypt`, `kdf_params_out_of_window`, `kdf_failed`.
+#[wasm_bindgen(js_name = wrapLegacyRecord)]
+pub fn wrap_legacy_record(
+    record: &str,
+    realm: &str,
+    kdf: Option<String>,
+    now: f64,
+) -> Result<String, WasmError> {
+    let record = parse_record(record)?;
+    let kdf = match kdf {
+        Some(json) => parse_kdf(&json)?,
+        None => kdf_v1(),
+    };
+    let now = timestamp(now)?;
+    let wrapped = wrap_record(realm.as_bytes(), &record, &kdf, &KdfWindow::DEFAULT, now).map_err(
+        |e| match e {
+            WrapError::Kdf(e) => WasmError::from(e),
+            WrapError::NotLegacy => WasmError::invalid_argument("record is not legacy-bcrypt"),
+            _ => invariant(),
+        },
+    )?;
+    serde_json::to_string(&wrapped).map_err(|_| invariant())
 }
 
 /// The email of the template record. Never stored, never sent: it only gives the template the
@@ -536,6 +577,21 @@ impl ServerContext {
         Ok(Self { config, secret })
     }
 
+    /// Sets how long a wrapped (`schnorr-bcrypt-wrap-v1`) record may wait for its upgrade, in
+    /// seconds from when it was wrapped (SPEC §9.6: default 180 days). Past it every proof
+    /// against the record fails and its owner must reset. Throws `invalid_config` for zero,
+    /// `invalid_argument` for a value that is not a positive whole number.
+    #[wasm_bindgen(js_name = setWrapMaxAgeSecs)]
+    pub fn set_wrap_max_age_secs(&mut self, secs: f64) -> Result<(), WasmError> {
+        if !secs.is_finite() || secs < 0.0 || secs.fract() != 0.0 || secs > 2f64.powi(53) {
+            return Err(WasmError::invalid_argument(
+                "wrap max age is not a whole number of seconds",
+            ));
+        }
+        self.config = self.config.clone().with_wrap_max_age_secs(secs as u64)?;
+        Ok(())
+    }
+
     /// Sets the bcrypt cost of the `legacy/login` dummy hash (SPEC §9.6 step 2: the cost of the
     /// imported hashes; default 12). Throws `invalid_config` outside `4..=16` (D-054).
     #[wasm_bindgen(js_name = setLegacyDummyCost)]
@@ -587,6 +643,7 @@ impl ServerContext {
                 PublicKey::from_point(self.secret.dummy_key(username)?).map_err(|_| invariant())?,
             ),
             legacy_hash: None,
+            bcrypt: None,
             email: NormalizedEmail::parse(TEMPLATE_EMAIL).ok_or_else(invariant)?,
             status: Status::PendingVerification,
             record_rev: 0,
@@ -617,7 +674,8 @@ impl ServerContext {
     /// The `salt`, `kdf` and `mode` that `login/start` answers for `username` (SPEC §8.4,
     /// §10.2), as JSON: the stored `record`'s (its JSON, as read from the database), or the fake
     /// template's when `record` is `undefined`. A `legacy-bcrypt` record answers its mode with
-    /// the template's salt and `kdf` (SPEC §9.6 step 1). Equal work on both paths (module docs).
+    /// the template's salt and `kdf` (SPEC §9.6 step 1); a wrapped record adds
+    /// `bcrypt: {cost, salt}` (SPEC §8.4, §9.6). Equal work on both paths (module docs).
     ///
     /// Throws `400` if the username fails normalization, `500` if `record` does not decode or
     /// belongs to another username.
@@ -631,8 +689,13 @@ impl ServerContext {
             .map_err(|e| ServerError::InvalidRequest(RequestFault::Username(e)))?;
         let (record, _) = self.load_record(&username, record.as_deref())?;
         let fake_salt = self.secret.fake_salt(&username)?;
-        let (salt, kdf, mode) = start_params(&self.config, fake_salt, Some(&record));
-        let out = LoginStartParams { salt, kdf, mode };
+        let p = start_params(&self.config, fake_salt, Some(&record));
+        let out = LoginStartParams {
+            salt: p.salt,
+            kdf: p.kdf,
+            mode: p.mode,
+            bcrypt: p.bcrypt,
+        };
         serde_json::to_string(&out).map_err(|_| invariant())
     }
 
@@ -780,8 +843,8 @@ impl ServerContext {
     /// The verification step of `password/change` (SPEC §9.3): checks the client binding,
     /// decodes `R` and `s` strictly, and verifies with `purpose = change-password` and the new
     /// record as `ACTION` against `record` (the session user's stored record JSON as read now, or
-    /// `undefined`), with the equal work of login. Returns the user id (base64url). The
-    /// transport then swaps with the `record_rev` of the same `record`.
+    /// `undefined`), with the equal work of login, at `now` (unix seconds). Returns the user id
+    /// (base64url). The transport then swaps with the `record_rev` of the same `record`.
     ///
     /// The challenge's id, username and purpose are checked again (not expiry: the attempt is
     /// already counted). Throws the uniform `401` for every authentication failure, and `500` if
@@ -793,7 +856,9 @@ impl ServerContext {
         challenge: &StoredChallenge,
         username: &str,
         record: Option<String>,
+        now: f64,
     ) -> Result<String, WasmError> {
+        let now = timestamp(now)?;
         let username = stored_username(username)?;
         let challenge = &challenge.0;
         recheck_challenge(
@@ -812,6 +877,7 @@ impl ServerContext {
             &change.new,
             &proof,
             exists.then_some(&record),
+            now,
         )?;
         Ok(verified.user_id.to_base64())
     }
@@ -892,8 +958,8 @@ impl ServerContext {
 
     /// The verification step of `upgrade` (SPEC §9.5): as
     /// [`ServerContext::verify_change_proof`], with `purpose = upgrade` and the upgraded record
-    /// as `ACTION`, proving the *old* key. Returns the user id (base64url); the transport then
-    /// swaps with the `record_rev` of the same `record`.
+    /// as `ACTION`, proving the *old* key, at `now` (unix seconds). Returns the user id
+    /// (base64url); the transport then swaps with the `record_rev` of the same `record`.
     #[wasm_bindgen(js_name = verifyUpgradeProof)]
     pub fn verify_upgrade_proof(
         &self,
@@ -901,7 +967,9 @@ impl ServerContext {
         challenge: &StoredChallenge,
         username: &str,
         record: Option<String>,
+        now: f64,
     ) -> Result<String, WasmError> {
+        let now = timestamp(now)?;
         let username = stored_username(username)?;
         let challenge = &challenge.0;
         let (req, challenge_id) = upgrade.proof_request()?;
@@ -921,13 +989,15 @@ impl ServerContext {
             &upgrade.new,
             &proof,
             exists.then_some(&record),
+            now,
         )?;
         Ok(verified.user_id.to_base64())
     }
 
     /// Step 5 of `login/finish` (module docs): checks the client binding, decodes `R` and `s`
     /// strictly, and verifies the proof against `record` (the stored record JSON, or
-    /// `undefined` for an unknown username) with equal work (SPEC §8.3, §10.2, D-040 (7)).
+    /// `undefined` for an unknown username) with equal work (SPEC §8.3, §10.2, D-040 (7)), at
+    /// `now` (unix seconds: a wrapped record past its upgrade period fails, SPEC §9.6).
     /// Returns the user id (base64url) on success.
     ///
     /// The challenge must have passed [`ServerContext::check_login_challenge`]; its id, username
@@ -943,7 +1013,9 @@ impl ServerContext {
         finish: &LoginFinish,
         challenge: &StoredChallenge,
         record: Option<String>,
+        now: f64,
     ) -> Result<String, WasmError> {
+        let now = timestamp(now)?;
         let challenge = &challenge.0;
         recheck_challenge(
             challenge,
@@ -960,6 +1032,7 @@ impl ServerContext {
             challenge,
             &proof,
             exists.then_some(&record),
+            now,
         )?;
         Ok(user_id.to_base64())
     }

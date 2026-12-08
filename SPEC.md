@@ -176,7 +176,7 @@ Bytes are encoded as **base64url without padding** everywhere in JSON and in Mon
   "salt": "<16 bytes>",                   // schnorr modes only
   "kdf": { "alg": "argon2id", "m_kib": 19456, "t": 2, "p": 1 },   // schnorr modes only
   "public_key": "<32 bytes compressed Ristretto>",               // schnorr modes only
-  "bcrypt": { "variant": "2b", "cost": 12, "salt": "<16 bytes>" }, // wrap mode only; salt = raw bcrypt salt bytes (base64url), OQ-24
+  "bcrypt": { "variant": "2b", "cost": 12, "salt": "<16 bytes>", "wrapped_at": "..." }, // wrap mode only; salt = raw bcrypt salt bytes (base64url), OQ-24; wrapped_at starts the upgrade period (D-055)
   "legacy_hash": "<bcrypt modular-crypt string>",                // legacy-bcrypt only; deleted on upgrade
   "opaque_record": "<bytes>",             // opaque mode only (opaque-ke ServerRegistration)
   "email": "<required: verification, reset, unlock (D-025)>",   // normalized: trimmed, lowercased (rule: D-040, final in D-050); unique across records
@@ -368,6 +368,8 @@ DELETE h  (h is now login-equivalent — must not survive)
 ```
 `h_bytes` is the **raw 23-byte bcrypt digest** (the last 31 characters of the modular-crypt string, decoded from bcrypt's base64 alphabet), not the 60-character string, so `$2a$`/`$2b$`/`$2y$` prefixes cannot cause mismatches. The tool records the prefix as `bcrypt.variant` and the 16 raw salt bytes as `bcrypt.salt` (OQ-24).
 At login the client computes `h = bcrypt(raw_password_bytes, cost, bcrypt_salt)` in WASM, then continues as §8.2 with `h` as the KDF input. Notes: no OpaqueString normalization (legacy bytes); bcrypt's 72-byte truncation is inherited; records move to `schnorr-v1` via the upgrade flow on the next login.
+
+- Details (D-055): bcrypt (`bcrypt_digest`: NUL-terminated, cut at 72 bytes) and `derive_wrapped_keypair` live in `unsaid-core`, shared by the tool, the client and `legacy/login`. The tool runs over the `users` collection with the nodejs WASM build: it skips records that do not decode (`$2x$`, cost outside `4…16`: reset them) and wraps each other one with **one** update filtered on `user_id`, `mode`, `record_rev` and `legacy_hash`, which sets the wrap fields (`record_rev + 1`) and unsets `legacy_hash` and any upgrade token. `--dry-run` writes nothing; both modes need `--i-have-no-old-hash-copies` and the deployment's `--realm`. `login/start` and `password/change/start` answer a wrap record's own salt, `kdf` and mode plus `bcrypt: {cost, salt}`; unknown users never get `bcrypt` (so, as with `legacy-bcrypt`, `login/start` reveals that the account was wrapped, §2.4). A wrap record is always offered the upgrade (§9.5), whose swap also deletes `bcrypt`, as a reset does. The client sends the password as typed to its worker only for a wrap `login/start`, never to the server; `password/change` on a wrap account is `unsupported_mode` (it upgrades at login). The upgrade period is counted from `bcrypt.wrapped_at` (router option `wrap.maxAgeDays`, `ServerConfig::with_wrap_max_age_secs`): from `wrapped_at + period` on, every proof against the record fails as if it were inactive (the uniform 401).
 
 **Upgrading out of wrap / legacy (M11):** the upgrade derives the new key from the OpaqueString-normalized password and **never enforces the password policy** (the user did not choose under it; `policy_proof` is not required). If the raw legacy password fails normalization (disallowed code points, > 256 bytes), the client skips the upgrade, the record stays as it is, and it is flagged "reset required" for the operator.
 

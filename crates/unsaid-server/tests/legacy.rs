@@ -50,6 +50,7 @@ fn legacy_record(c: &Client, hash: &str, id: u8) -> UserRecord {
         kdf: None,
         public_key: None,
         legacy_hash: Some(LegacyHash::parse(hash).unwrap()),
+        bcrypt: None,
         email: NormalizedEmail::parse(c.email).unwrap(),
         status: Status::Active,
         record_rev: 0,

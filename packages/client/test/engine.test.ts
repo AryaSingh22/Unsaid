@@ -38,6 +38,10 @@ function tracked(): { api: WasmClientApi; events: Event[]; live: () => number } 
       events.push("derive");
       return track("key", wasm.deriveKeypair(...args));
     },
+    deriveWrappedKeypair: (...args) => {
+      events.push("derive-wrapped");
+      return track("key", wasm.deriveWrappedKeypair(...args));
+    },
     prove: (...args) => {
       events.push("prove");
       return track("proof", wasm.prove(...args));
@@ -174,7 +178,7 @@ describe("engine handle lifecycle", () => {
       kdf: JSON.parse(KDF), public_key: old.publicKey, email: "a@b", status: "active", record_rev: 0,
       created_at: "2027-01-15T08:00:00Z", updated_at: "2027-01-15T08:00:00Z",
     });
-    expect(ctx.verifyUpgradeProof(decoded, stored, "alice", rec)).toBe("AAECAwQFBgcICQoLDA0ODw");
+    expect(ctx.verifyUpgradeProof(decoded, stored, "alice", rec, Math.floor(Date.now() / 1000))).toBe("AAECAwQFBgcICQoLDA0ODw");
     old.free();
   });
 

@@ -1,0 +1,1 @@
+{"challenge_id":"CQkJCQkJCQkJCQkJCQkJCQ","nonce":"2LmlPKmG5p52t8nSeQK1dDIHOHwZLlzDWdvcO4eLtCY","salt":"AQIDBAUGBwgJCgsMDQ4PEA","kdf":{"alg":"argon2id","m_kib":19456,"t":2,"p":1},"mode":"schnorr-bcrypt-wrap-v1","expires_at":"2026-12-07T12:01:00Z","bcrypt":{"cost":12,"salt":"GIftjdMWx-Qe_xIkZZ2JSQ"}}

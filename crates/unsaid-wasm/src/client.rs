@@ -1,4 +1,5 @@
-//! Client exports: normalize (SPEC §5, §7.1), derive (SPEC §6), prove (SPEC §8.1, §8.2).
+//! Client exports: normalize (SPEC §5, §7.1), derive (SPEC §6; wrap mode SPEC §9.6), prove
+//! (SPEC §8.1, §8.2).
 //!
 //! Secrets never cross back into JS. [`NormalizedPassword`] and [`KeyPair`] are opaque handles:
 //! JS can pass them to the next step but has no getter for the bytes or for `x`. Call `free()` on
@@ -32,11 +33,11 @@ pub(crate) fn kdf_window(ceiling: Option<String>) -> Result<KdfWindow, WasmError
     }
 }
 
-/// A transcript `mode` from its wire name (SPEC §8.1). Only `schnorr-v1` exists until the
-/// bcrypt-wrap mode arrives (S18).
+/// A transcript `mode` from its wire name (SPEC §8.1).
 fn parse_mode(mode: &str) -> Result<Mode, WasmError> {
     match mode {
         "schnorr-v1" => Ok(Mode::SchnorrV1),
+        "schnorr-bcrypt-wrap-v1" => Ok(Mode::SchnorrBcryptWrapV1),
         _ => Err(WasmError::invalid_argument("unknown mode")),
     }
 }
@@ -182,6 +183,50 @@ pub fn derive_keypair(
     Ok(KeyPair { sk, pk })
 }
 
+/// Derives the key pair of a `schnorr-bcrypt-wrap-v1` record (SPEC §9.6 instant wrapping):
+/// `h = bcrypt(password, bcrypt_cost, bcrypt_salt)` over the password **as typed** (no
+/// normalization, SPEC §5 exception), then exactly [`derive_keypair`] with `h` as the Argon2id
+/// input. `h` never leaves WASM and is wiped before this returns, as is the copy of the password.
+///
+/// - `password`: as typed; at most [`unsaid_core::MAX_INPUT_LEN`] bytes (bcrypt reads 72).
+/// - `bcrypt_cost`, `bcrypt_salt`: `login/start`'s `bcrypt` (cost `4..=16`, SPEC §6; salt
+///   base64url, 16 bytes).
+/// - `realm`, `username`, `salt`, `kdf`, `kdf_ceiling`: as for [`derive_keypair`].
+///
+/// Throws `UnsaidError`: `bcrypt_cost_out_of_range`, `empty_string` / `too_long` (password),
+/// and the codes of [`derive_keypair`].
+#[allow(clippy::too_many_arguments)] // The wrap inputs plus derive_keypair's.
+#[wasm_bindgen(js_name = deriveWrappedKeypair)]
+pub fn derive_wrapped_keypair(
+    password: String,
+    bcrypt_cost: u32,
+    bcrypt_salt: &str,
+    realm: &str,
+    username: &str,
+    salt: &str,
+    kdf: &str,
+    kdf_ceiling: Option<String>,
+) -> Result<KeyPair, WasmError> {
+    let password = Zeroizing::new(password);
+    if password.is_empty() {
+        return Err(unsaid_core::Error::EmptyString.into());
+    }
+    if password.len() > unsaid_core::MAX_INPUT_LEN {
+        return Err(unsaid_core::Error::TooLong.into());
+    }
+    let username = unsaid_core::normalize_username(username)?;
+    let bcrypt_salt = Salt::from_base64(bcrypt_salt)?;
+    let salt = Salt::from_base64(salt)?;
+    let kdf = parse_kdf(kdf)?;
+    let window = kdf_window(kdf_ceiling)?;
+    // The window first: nothing (not even bcrypt) runs for out-of-window parameters.
+    window.check(&kdf)?;
+    let h = unsaid_core::bcrypt_digest(password.as_bytes(), bcrypt_cost, bcrypt_salt.as_bytes())?;
+    let (sk, pk) =
+        unsaid_core::derive_wrapped_keypair(&h, realm.as_bytes(), &username, &salt, &kdf, &window)?;
+    Ok(KeyPair { sk, pk })
+}
+
 /// A Schnorr proof `(R, s)` (SPEC §8.2). Both values are public on the wire (SPEC §8.4).
 #[wasm_bindgen]
 pub struct Proof(unsaid_core::Proof);
@@ -207,7 +252,8 @@ impl Proof {
 ///   the JSON `{"salt","kdf","public_key"}` of the record the proof authorizes (its KDF window
 ///   is the server's to check); `"login"` must not have one.
 /// - `realm`, `username`: as for [`derive_keypair`].
-/// - `mode`: the record's `mode` from `login/start` (`"schnorr-v1"`).
+/// - `mode`: the record's `mode` from `login/start` (`"schnorr-v1"` or
+///   `"schnorr-bcrypt-wrap-v1"`).
 /// - `client_binding`: the binding text (e.g. `"origin:https://example.com"`); absent means
 ///   `web-unbound` (SPEC §8.3, §13.3). Empty is refused.
 /// - `challenge_id`, `nonce`: base64url, from `login/start`.

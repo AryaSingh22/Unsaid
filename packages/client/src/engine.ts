@@ -14,6 +14,11 @@
  * answers; then `upgrade` derives the new key (freeing the password) and proves the old one
  * (freeing it), or `discard` drops both. `discard` drops any unused ticket. No secret ever leaves
  * the engine: results are public keys, or the public proof `(R, s)`.
+ *
+ * A wrapped legacy record (`schnorr-bcrypt-wrap-v1`, SPEC §9.6) is the one case where `login`
+ * also receives the password *as typed*: its key is derived from `bcrypt(password as typed)`
+ * (`deriveWrappedKeypair`, which keeps the digest inside WASM), while the ticket's normalized
+ * password is held for the upgrade to `schnorr-v1`.
  */
 
 import type * as Wasm from "unsaid-wasm";
@@ -21,7 +26,7 @@ import type * as Wasm from "unsaid-wasm";
 /** The `unsaid-wasm` exports the engine uses. The web and nodejs builds both provide them. */
 export type WasmClientApi = Pick<
   typeof Wasm,
-  "normalizeUsername" | "normalizeEmail" | "normalizePassword" | "deriveKeypair" | "prove"
+  "normalizeUsername" | "normalizeEmail" | "normalizePassword" | "deriveKeypair" | "deriveWrappedKeypair" | "prove"
 >;
 
 /** A failure inside the engine: a data-free code, plus the input it refers to, if any. */
@@ -70,7 +75,12 @@ export interface LoginChallenge {
   readonly challengeId: string;
   /** base64url, 32 bytes. */
   readonly nonce: string;
+  /** The old hash's bcrypt cost and salt (base64url, 16 bytes): wrap records only (SPEC §9.6). */
+  readonly bcrypt?: { readonly cost: number; readonly salt: string };
 }
+
+/** The mode of a wrapped legacy record (SPEC §9.6). */
+const WRAP_MODE = "schnorr-bcrypt-wrap-v1";
 
 /** The `new` record a change proof authorizes (SPEC §8.1 `ACTION`, §9.3). All values public. */
 export interface NewRecordWire {
@@ -130,8 +140,12 @@ export interface Engine {
    * Derives the key with the record's salt and KDF and proves (`login`). Consumes `ticket`,
    * unless `hold` is set: then, on success, the ticket keeps the password and the derived key
    * for `upgrade` (or `discard`); on failure it is freed.
+   *
+   * For a wrap record (`challenge.mode` is `schnorr-bcrypt-wrap-v1`), `typed` must be the
+   * password as typed and `challenge.bcrypt` present: the key is derived from its bcrypt digest
+   * (SPEC §9.6). `typed` is refused for any other mode (`internal_error`).
    */
-  login(ticket: number, challenge: LoginChallenge, hold?: boolean): ProofResult;
+  login(ticket: number, challenge: LoginChallenge, hold?: boolean, typed?: string): ProofResult;
   /**
    * Consumes a ticket held by `login` (SPEC §9.5): derives the new key pair from its password
    * (freed here) with a fresh `salt` and the offered `kdf`, then proves `upgrade` with the held
@@ -266,18 +280,37 @@ export function createEngine(wasm: WasmClientApi): Engine {
       }
     },
 
-    login(ticket, c, hold = false) {
+    login(ticket, c, hold = false, typed) {
       const held = take(ticket);
+      const wrap = c.mode === WRAP_MODE;
+      const bcrypt = c.bcrypt;
+      // A wrap login needs the typed password and the bcrypt parameters; nothing else takes them.
+      if (wrap !== (typed !== undefined) || wrap !== (bcrypt !== undefined)) {
+        held.password.free();
+        throw new EngineError({ code: "internal_error" });
+      }
       const run = (k: Wasm.KeyPair): Wasm.Proof =>
         wasm.prove(k, "login", undefined, c.realm, held.username, c.mode, undefined, c.challengeId, c.nonce);
+      /** The key the record holds: from the normalized password, or (wrap) from bcrypt of the typed one. */
+      const deriveOld = (): Wasm.KeyPair =>
+        typed !== undefined && bcrypt !== undefined
+          ? guard(() =>
+              wasm.deriveWrappedKeypair(typed, bcrypt.cost, bcrypt.salt, c.realm, held.username, c.salt, c.kdf),
+            )
+          : guard(() => wasm.deriveKeypair(held.password, c.realm, held.username, c.salt, c.kdf));
       if (!hold) {
-        return proveWith(derive(held, c.realm, c.salt, c.kdf), run);
+        if (!wrap) return proveWith(derive(held, c.realm, c.salt, c.kdf), run);
+        try {
+          return proveWith(deriveOld(), run);
+        } finally {
+          held.password.free();
+        }
       }
       // Keep the password for the new key and the derived key for the upgrade proof.
       let key: Wasm.KeyPair | undefined;
       let proof: Wasm.Proof | undefined;
       try {
-        key = guard(() => wasm.deriveKeypair(held.password, c.realm, held.username, c.salt, c.kdf));
+        key = deriveOld();
         const k = key;
         proof = guard(() => run(k));
         const out = { commitment: proof.commitment, response: proof.response };

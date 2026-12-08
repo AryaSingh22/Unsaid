@@ -1,12 +1,14 @@
 //! The stored user record (SPEC §7).
 //!
-//! Modes so far: `schnorr-v1` (S07) and `legacy-bcrypt` (S17, SPEC §9.6, D-024, D-054). The other
-//! SPEC §7 modes (`schnorr-bcrypt-wrap-v1`, `opaque-v1`) and their fields arrive with S18–S19;
-//! until then a stored record of another mode fails to decode instead of being misread.
+//! Modes so far: `schnorr-v1` (S07), `legacy-bcrypt` (S17, SPEC §9.6, D-024, D-054) and
+//! `schnorr-bcrypt-wrap-v1` (S18, SPEC §9.6 instant wrapping, D-055). `opaque-v1` and its field
+//! arrive with S19; until then a stored record of that mode fails to decode instead of being
+//! misread.
 //!
 //! The fields a record carries depend on its mode, and decoding enforces it: a `schnorr-v1`
-//! record has `salt`, `kdf` and `public_key` and no `legacy_hash`; a `legacy-bcrypt` record has
-//! `legacy_hash` and none of the three (SPEC §7: "schnorr modes only").
+//! record has `salt`, `kdf` and `public_key` and neither `legacy_hash` nor `bcrypt`; a
+//! `schnorr-bcrypt-wrap-v1` record has the same three plus `bcrypt`; a `legacy-bcrypt` record
+//! has `legacy_hash` and none of the others (SPEC §7: "schnorr modes only", "wrap mode only").
 
 use core::fmt;
 
@@ -18,6 +20,7 @@ use unsaid_core::{KdfParams, Mode, NormalizedUsername, PublicKey, Salt, Timestam
 
 use crate::legacy::LegacyHash;
 use crate::serde_util::{normalized_username, some_only, string_enum};
+use crate::wrap::WrapParams;
 
 /// A user's stable internal id: 16 random bytes, base64url in JSON (SPEC §7).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -163,6 +166,9 @@ string_enum! {
         /// `"legacy-bcrypt"`: an imported account not yet migrated; it still holds its bcrypt
         /// hash and logs in once through `legacy/login` (SPEC §9.6, D-024).
         LegacyBcrypt = "legacy-bcrypt",
+        /// `"schnorr-bcrypt-wrap-v1"`: a legacy account wrapped by `tools/migrate-bcrypt`; its key
+        /// is derived from the old bcrypt digest (SPEC §9.6 instant wrapping, D-055).
+        SchnorrBcryptWrapV1 = "schnorr-bcrypt-wrap-v1",
     }
 }
 
@@ -173,6 +179,7 @@ impl RecordMode {
     pub const fn proof_mode(&self) -> Option<Mode> {
         match self {
             Self::SchnorrV1 => Some(Mode::SchnorrV1),
+            Self::SchnorrBcryptWrapV1 => Some(Mode::SchnorrBcryptWrapV1),
             Self::LegacyBcrypt => None,
         }
     }
@@ -245,6 +252,14 @@ pub struct UserRecord {
         skip_serializing_if = "Option::is_none"
     )]
     pub legacy_hash: Option<LegacyHash>,
+    /// The old hash's public bcrypt parameters and the wrap time (`schnorr-bcrypt-wrap-v1`
+    /// only, SPEC §7, OQ-24, D-055).
+    #[serde(
+        default,
+        deserialize_with = "some_only",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub bcrypt: Option<WrapParams>,
     /// Normalized email (verification, reset, unlock; D-025).
     pub email: NormalizedEmail,
     /// Account status.
@@ -305,9 +320,11 @@ impl UserRecord {
     fn fields_match_mode(&self) -> bool {
         let schnorr = self.salt.is_some() && self.kdf.is_some() && self.public_key.is_some();
         let none = self.salt.is_none() && self.kdf.is_none() && self.public_key.is_none();
+        let (hash, wrap) = (self.legacy_hash.is_some(), self.bcrypt.is_some());
         match self.mode {
-            RecordMode::SchnorrV1 => schnorr && self.legacy_hash.is_none(),
-            RecordMode::LegacyBcrypt => none && self.legacy_hash.is_some(),
+            RecordMode::SchnorrV1 => schnorr && !hash && !wrap,
+            RecordMode::SchnorrBcryptWrapV1 => schnorr && !hash && wrap,
+            RecordMode::LegacyBcrypt => none && hash && !wrap,
         }
     }
 }
@@ -336,6 +353,7 @@ mod tests {
             kdf: Some(kdf_v1()),
             public_key: Some(sk.public_key()),
             legacy_hash: None,
+            bcrypt: None,
             email: NormalizedEmail::parse("alice@example.com").unwrap(),
             status: Status::Active,
             record_rev: 0,
@@ -471,6 +489,62 @@ mod tests {
             }),
             edit(&|m| {
                 m.insert("mode".into(), "schnorr-v1".into());
+            }),
+        ];
+        for b in &bad {
+            assert!(serde_json::from_str::<UserRecord>(b).is_err(), "{b}");
+        }
+    }
+
+    #[test]
+    fn wrap_record_shape() {
+        let wrap = WrapParams {
+            variant: crate::BcryptVariant::TwoY,
+            cost: 10,
+            salt: Salt::from_bytes([5; 16]),
+            wrapped_at: Timestamp::from_unix_seconds(1_800_000_000).unwrap(),
+        };
+        let r = UserRecord {
+            mode: RecordMode::SchnorrBcryptWrapV1,
+            bcrypt: Some(wrap),
+            ..record()
+        };
+        let json = serde_json::to_string(&r).unwrap();
+        assert_eq!(serde_json::from_str::<UserRecord>(&json).unwrap(), r);
+        assert!(json.contains(r#""mode":"schnorr-bcrypt-wrap-v1""#));
+        assert_eq!(r.mode.proof_mode(), Some(Mode::SchnorrBcryptWrapV1));
+        assert!(r.schnorr().is_some());
+
+        let good: serde_json::Value = serde_json::to_value(&r).unwrap();
+        let edit = |f: &dyn Fn(&mut serde_json::Map<String, serde_json::Value>)| {
+            let mut v = good.clone();
+            f(v.as_object_mut().unwrap());
+            serde_json::to_string(&v).unwrap()
+        };
+        let bad = [
+            // Wrap without its parameters, or with the old hash still there.
+            edit(&|m| {
+                m.remove("bcrypt");
+            }),
+            edit(&|m| {
+                m.insert("bcrypt".into(), serde_json::Value::Null);
+            }),
+            edit(&|m| {
+                m.insert("legacy_hash".into(), LEGACY.into());
+            }),
+            edit(&|m| {
+                m.remove("public_key");
+            }),
+            // Another mode with wrap parameters.
+            edit(&|m| {
+                m.insert("mode".into(), "schnorr-v1".into());
+            }),
+            edit(&|m| {
+                m.insert("mode".into(), "legacy-bcrypt".into());
+                m.remove("salt");
+                m.remove("kdf");
+                m.remove("public_key");
+                m.insert("legacy_hash".into(), LEGACY.into());
             }),
         ];
         for b in &bad {

@@ -278,6 +278,8 @@ class MongoUserStore implements UserStore {
           updated_at: now,
         },
         $inc: { record_rev: 1 },
+        // An upgrade out of wrap mode (SPEC §9.6): the wrap parameters go with the old mode.
+        $unset: { bcrypt: "" },
       },
     );
     return r.matchedCount === 1;

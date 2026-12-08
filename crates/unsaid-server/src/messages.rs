@@ -19,6 +19,7 @@ use crate::error::{RequestFault, ServerError};
 use crate::record::RecordMode;
 use crate::serde_util::{map_only_serde, some_only};
 use crate::verify::VerificationToken;
+use crate::wrap::BcryptStart;
 
 /// Decodes a request body (UTF-8 JSON). Any failure is `400 invalid_request`
 /// ([`RequestFault::Malformed`]); the serde message is dropped, never echoed.
@@ -62,10 +63,11 @@ pub struct LoginStartRequest {
 
 map_only_serde!(LoginStartRequest, "a login start request object");
 
-/// `200 {challenge_id, nonce, salt, kdf, mode, expires_at}` (SPEC §8.4). Real and fake responses
-/// have exactly this shape (SPEC §10.2). `bcrypt` (wrap records) arrives with S18. A
-/// `legacy-bcrypt` record answers its mode with the fake template's salt and the default `kdf`
-/// (it has neither), and the challenge goes unused (SPEC §9.6 step 1).
+/// `200 {challenge_id, nonce, salt, kdf, mode, expires_at, bcrypt?}` (SPEC §8.4). Real and fake
+/// responses have exactly this shape (SPEC §10.2); `bcrypt` is present only for a
+/// `schnorr-bcrypt-wrap-v1` record (OQ-15, SPEC §9.6). A `legacy-bcrypt` record answers its mode
+/// with the fake template's salt and the default `kdf` (it has neither), and the challenge goes
+/// unused (SPEC §9.6 step 1).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(remote = "Self", deny_unknown_fields)]
 pub struct LoginStartResponse {
@@ -81,6 +83,13 @@ pub struct LoginStartResponse {
     pub mode: RecordMode,
     /// Informational expiry (SPEC §8.5).
     pub expires_at: Timestamp,
+    /// The old hash's bcrypt cost and salt, for a wrapped record only (SPEC §9.6).
+    #[serde(
+        default,
+        deserialize_with = "some_only",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub bcrypt: Option<BcryptStart>,
 }
 
 map_only_serde!(LoginStartResponse, "a login start response object");

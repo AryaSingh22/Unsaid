@@ -7,8 +7,19 @@
 import { UnsaidClientError } from "./errors";
 import type { LoginChallenge } from "./engine";
 
-/** The record mode this client version proves against (D-042 (2): only `schnorr-v1` until S18). */
+/** The record mode new and upgraded records have, and the only one `changePassword` proves against. */
 export const SUPPORTED_MODE = "schnorr-v1";
+
+/**
+ * A legacy account wrapped by `tools/migrate-bcrypt` (SPEC §9.6 instant wrapping, D-055): `login`
+ * proves with a key derived from bcrypt of the password as typed, then upgrades to
+ * {@link SUPPORTED_MODE}.
+ */
+export const WRAP_MODE = "schnorr-bcrypt-wrap-v1";
+
+/** bcrypt costs a client accepts in a wrap answer (SPEC §6: `4 ≤ bcrypt.cost ≤ 16`). */
+const BCRYPT_COST_MIN = 4;
+const BCRYPT_COST_MAX = 16;
 
 /**
  * An imported account not yet migrated (SPEC §9.6): it logs in once through `legacy/login` with
@@ -56,7 +67,12 @@ export function toBase64Url(bytes: Uint8Array): string {
 /** The `login/start` answer, minus the realm (which comes from the client's configuration). */
 export type LoginStart = Omit<LoginChallenge, "realm">;
 
-/** Decodes `200 {challenge_id, nonce, salt, kdf, mode, expires_at, bcrypt?}` (SPEC §8.4). */
+/**
+ * Decodes `200 {challenge_id, nonce, salt, kdf, mode, expires_at, bcrypt?}` (SPEC §8.4).
+ * `bcrypt` must be present exactly for {@link WRAP_MODE}, as `{cost, salt}` with an integer cost
+ * in `4..16` (SPEC §6) and a 16-byte salt; anything else is `invalid_response`, before anything
+ * is derived. An unknown mode is `unsupported_mode`.
+ */
 export function decodeLoginStart(body: unknown): LoginStart {
   if (!isObject(body)) throw invalid();
   exactKeys(body, ["challenge_id", "nonce", "salt", "kdf", "mode", "expires_at"], ["bcrypt"]);
@@ -70,11 +86,21 @@ export function decodeLoginStart(body: unknown): LoginStart {
   // `expires_at` is informational (the server's clock decides, SPEC §8.5); only its form is checked.
   const expiresAt = body["expires_at"];
   if (typeof expiresAt !== "string" || !RFC3339_UTC.test(expiresAt)) throw invalid();
-  // Wrap records (`bcrypt`, SPEC §9.6) need a bcrypt pre-hash this version does not have.
-  if ((mode !== SUPPORTED_MODE && mode !== LEGACY_MODE) || Object.hasOwn(body, "bcrypt")) {
+  if (mode !== SUPPORTED_MODE && mode !== LEGACY_MODE && mode !== WRAP_MODE) {
     throw new UnsaidClientError("unsupported_mode");
   }
-  return { challengeId, nonce, salt, kdf: JSON.stringify(kdf), mode };
+  const hasBcrypt = Object.hasOwn(body, "bcrypt");
+  if (hasBcrypt !== (mode === WRAP_MODE)) throw invalid();
+  const out = { challengeId, nonce, salt, kdf: JSON.stringify(kdf), mode };
+  if (!hasBcrypt) return out;
+  const b = body["bcrypt"];
+  if (!isObject(b)) throw invalid();
+  exactKeys(b, ["cost", "salt"]);
+  const cost = b["cost"];
+  if (typeof cost !== "number" || !Number.isInteger(cost) || cost < BCRYPT_COST_MIN || cost > BCRYPT_COST_MAX) {
+    throw invalid();
+  }
+  return { ...out, bcrypt: { cost, salt: b64url(b["salt"], 16) } };
 }
 
 /** The outcome of a successful `login/finish` (SPEC §8.5). */

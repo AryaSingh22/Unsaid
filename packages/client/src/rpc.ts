@@ -3,7 +3,8 @@
  *
  * Requests carry an `id`; the worker answers each with `{ id, ok: true, value }` or
  * `{ id, ok: false, error: EngineFailure }`. Only `prepare` and `prepareChange` carry
- * passwords; every other message and every answer holds public values only.
+ * passwords, and `login` for a wrapped legacy record (`typed`, SPEC §9.6); every other message
+ * and every answer holds public values only.
  */
 
 import { UnsaidClientError } from "./errors";
@@ -24,7 +25,10 @@ export interface EngineOps {
   prepare: { args: { username: string; password: string }; result: Prepared };
   normalizeEmail: { args: { email: string }; result: string };
   register: { args: { ticket: number; realm: string; salt: string; kdf: string }; result: { publicKey: string } };
-  login: { args: { ticket: number; challenge: LoginChallenge; hold?: boolean }; result: ProofResult };
+  login: {
+    args: { ticket: number; challenge: LoginChallenge; hold?: boolean; typed?: string };
+    result: ProofResult;
+  };
   upgrade: {
     args: { ticket: number; salt: string; kdf: string; challenge: UpgradeChallenge };
     result: UpgradeResult;
@@ -78,7 +82,7 @@ function run(engine: Engine, req: Request): unknown {
     case "register":
       return engine.register(req.args.ticket, req.args.realm, req.args.salt, req.args.kdf);
     case "login":
-      return engine.login(req.args.ticket, req.args.challenge, req.args.hold === true);
+      return engine.login(req.args.ticket, req.args.challenge, req.args.hold === true, req.args.typed);
     case "upgrade":
       return engine.upgrade(req.args.ticket, req.args.salt, req.args.kdf, req.args.challenge);
     case "prepareChange":

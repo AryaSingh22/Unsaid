@@ -89,6 +89,15 @@ export class MockServer {
     this.records.set(username, wasm.decodeUserRecord(JSON.stringify(record)));
   }
 
+  /**
+   * Stores `username` as `tools/migrate-bcrypt` would leave it (SPEC §9.6 instant wrapping):
+   * imported with bcrypt hash `hash`, then wrapped (the hash is gone).
+   */
+  importWrapped(username: string, hash: string): void {
+    this.importLegacy(username, hash);
+    this.records.set(username, wasm.wrapLegacyRecord(this.records.get(username) ?? "", REALM, undefined, this.now));
+  }
+
   /** The SHA-256 (base64url) of a 32-byte token, through the server's own decoder. */
   #tokenHash(token: string): string {
     return wasm.decodeVerifyRequest(new TextEncoder().encode(JSON.stringify({ token })));
@@ -136,17 +145,20 @@ export class MockServer {
       }
       case "/login/start": {
         const username = wasm.decodeLoginStartRequest(body);
-        // The record's parameters, the fake template's, or (legacy) its mode with the template's.
-        const { salt, kdf, mode } = JSON.parse(this.ctx.loginStartParams(username, this.records.get(username))) as {
+        // The record's parameters, the fake template's, or (legacy) its mode with the template's;
+        // a wrapped record adds `bcrypt` (SPEC §9.6).
+        const { salt, kdf, mode, bcrypt } = JSON.parse(this.ctx.loginStartParams(username, this.records.get(username))) as {
           salt: string;
           kdf: unknown;
           mode: string;
+          bcrypt?: unknown;
         };
         const id = random(16);
         const nonce = random(32);
         const expiresAt = this.now + 60;
         this.challenges.set(id, { nonce, username, purpose: "login", expiresAt });
-        return json(200, { challenge_id: id, nonce, salt, kdf, mode, expires_at: rfc3339(expiresAt) });
+        const extra = bcrypt === undefined ? {} : { bcrypt };
+        return json(200, { challenge_id: id, nonce, salt, kdf, mode, expires_at: rfc3339(expiresAt), ...extra });
       }
       case "/legacy/login": {
         const login = wasm.decodeLegacyLoginRequest(body);
@@ -177,7 +189,7 @@ export class MockServer {
         const stored = new wasm.StoredChallenge(finish.challengeId, c.nonce, c.username, c.purpose, c.expiresAt);
         this.ctx.checkLoginChallenge(finish, stored, this.now);
         const record = this.records.get(finish.username);
-        this.ctx.verifyLoginProof(finish, stored, record);
+        this.ctx.verifyLoginProof(finish, stored, record, this.now);
         this.session = finish.username;
         const params = this.ctx.upgradeParams(record ?? "");
         if (params === undefined) return json(200, { status: "ok" });
@@ -196,16 +208,18 @@ export class MockServer {
         const username = this.session;
         const stored = username === undefined ? undefined : this.records.get(username);
         if (username === undefined || stored === undefined) return json(401, { error: "invalid_credentials" });
-        const { salt, kdf, mode } = JSON.parse(this.ctx.loginStartParams(username, stored)) as {
+        const { salt, kdf, mode, bcrypt } = JSON.parse(this.ctx.loginStartParams(username, stored)) as {
           salt: string;
           kdf: unknown;
           mode: string;
+          bcrypt?: unknown;
         };
         const id = random(16);
         const nonce = random(32);
         const expiresAt = this.now + 60;
         this.challenges.set(id, { nonce, username, purpose: "change-password", expiresAt });
-        return json(200, { challenge_id: id, nonce, salt, kdf, mode, expires_at: rfc3339(expiresAt) });
+        const extra = bcrypt === undefined ? {} : { bcrypt };
+        return json(200, { challenge_id: id, nonce, salt, kdf, mode, expires_at: rfc3339(expiresAt), ...extra });
       }
       case "/password/change": {
         const change = this.ctx.decodePasswordChangeRequest(body);
@@ -217,7 +231,7 @@ export class MockServer {
         const stored = new wasm.StoredChallenge(change.challengeId, c.nonce, c.username, c.purpose, c.expiresAt);
         this.ctx.checkChangeChallenge(change, stored, username, this.now);
         const current = this.records.get(username);
-        this.ctx.verifyChangeProof(change, stored, username, current);
+        this.ctx.verifyChangeProof(change, stored, username, current, this.now);
         const record = JSON.parse(current ?? "{}") as Record<string, unknown>;
         const next = JSON.parse(change.newRecord) as Record<string, unknown>;
         this.records.set(
@@ -254,13 +268,14 @@ export class MockServer {
         const stored = new wasm.StoredChallenge(up.challengeId, c.nonce, c.username, c.purpose, c.expiresAt);
         this.ctx.checkUpgradeChallenge(up, stored, username, this.now);
         const current = this.records.get(username);
-        this.ctx.verifyUpgradeProof(up, stored, username, current);
-        const record = JSON.parse(current ?? "{}") as Record<string, unknown>;
+        this.ctx.verifyUpgradeProof(up, stored, username, current, this.now);
+        // The swap: schnorr-v1, and a wrapped record's `bcrypt` goes (SPEC §9.5, §9.6).
+        const { bcrypt: _wrap, ...record } = JSON.parse(current ?? "{}") as Record<string, unknown>;
         const next = JSON.parse(up.newRecord) as Record<string, unknown>;
         this.records.set(
           username,
           wasm.decodeUserRecord(
-            JSON.stringify({ ...record, ...next, record_rev: (record["record_rev"] as number) + 1 }),
+            JSON.stringify({ ...record, ...next, mode: "schnorr-v1", record_rev: (record["record_rev"] as number) + 1 }),
           ),
         );
         return json(200, { status: "ok" });

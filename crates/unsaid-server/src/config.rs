@@ -3,6 +3,7 @@
 use unsaid_core::{KdfParams, KdfWindow, WEB_UNBOUND, kdf_v1};
 
 use crate::legacy::{DEFAULT_LEGACY_DUMMY_COST, LEGACY_BCRYPT_MAX_COST, LEGACY_BCRYPT_MIN_COST};
+use crate::wrap::DEFAULT_WRAP_MAX_AGE_SECS;
 
 /// Challenge lifetime: 60 seconds (SPEC §8.4).
 pub const DEFAULT_CHALLENGE_TTL_SECS: u64 = 60;
@@ -34,6 +35,9 @@ pub enum ConfigError {
     /// The legacy dummy bcrypt cost is outside `4..=16` (SPEC §9.6, D-054).
     #[error("invalid legacy bcrypt cost")]
     InvalidLegacyCost,
+    /// The wrap upgrade period is zero (SPEC §9.6, D-055).
+    #[error("invalid wrap max age")]
+    InvalidWrapMaxAge,
 }
 
 /// Server configuration.
@@ -49,6 +53,7 @@ pub struct ServerConfig {
     default_kdf: KdfParams,
     challenge_ttl_secs: u64,
     legacy_dummy_cost: u32,
+    wrap_max_age_secs: u64,
 }
 
 impl ServerConfig {
@@ -57,7 +62,7 @@ impl ServerConfig {
     ///
     /// Defaults: `require_origin_binding = false`, [`KdfWindow::DEFAULT`], default `kdf` =
     /// [`kdf_v1`], challenge TTL [`DEFAULT_CHALLENGE_TTL_SECS`], legacy dummy cost
-    /// [`DEFAULT_LEGACY_DUMMY_COST`].
+    /// [`DEFAULT_LEGACY_DUMMY_COST`], wrap upgrade period [`DEFAULT_WRAP_MAX_AGE_SECS`].
     ///
     /// # Errors
     /// [`ConfigError::InvalidRealm`], [`ConfigError::InvalidOrigin`].
@@ -79,6 +84,7 @@ impl ServerConfig {
             default_kdf: kdf_v1(),
             challenge_ttl_secs: DEFAULT_CHALLENGE_TTL_SECS,
             legacy_dummy_cost: DEFAULT_LEGACY_DUMMY_COST,
+            wrap_max_age_secs: DEFAULT_WRAP_MAX_AGE_SECS,
         })
     }
 
@@ -144,6 +150,25 @@ impl ServerConfig {
     /// The bcrypt cost of the `legacy/login` dummy hash.
     pub const fn legacy_dummy_cost(&self) -> u32 {
         self.legacy_dummy_cost
+    }
+
+    /// Sets how long a `schnorr-bcrypt-wrap-v1` record may wait for its upgrade to `schnorr-v1`,
+    /// counted from when `tools/migrate-bcrypt` wrapped it (SPEC §9.6: "configurable period
+    /// (default 180 days)"). Past it the record fails every proof and its owner must reset.
+    ///
+    /// # Errors
+    /// [`ConfigError::InvalidWrapMaxAge`] if `secs` is zero.
+    pub fn with_wrap_max_age_secs(mut self, secs: u64) -> Result<Self, ConfigError> {
+        if secs == 0 {
+            return Err(ConfigError::InvalidWrapMaxAge);
+        }
+        self.wrap_max_age_secs = secs;
+        Ok(self)
+    }
+
+    /// The wrap upgrade period in seconds.
+    pub const fn wrap_max_age_secs(&self) -> u64 {
+        self.wrap_max_age_secs
     }
 
     /// The realm.
@@ -314,6 +339,18 @@ mod tests {
         assert_eq!(
             cfg().with_challenge_ttl_secs(0).unwrap_err(),
             ConfigError::InvalidChallengeTtl
+        );
+        assert_eq!(cfg().wrap_max_age_secs(), 180 * 86_400);
+        assert_eq!(
+            cfg().with_wrap_max_age_secs(0).unwrap_err(),
+            ConfigError::InvalidWrapMaxAge
+        );
+        assert_eq!(
+            cfg()
+                .with_wrap_max_age_secs(60)
+                .unwrap()
+                .wrap_max_age_secs(),
+            60
         );
     }
 }

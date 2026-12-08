@@ -56,7 +56,7 @@ function serverLogin(ctx, v, proof, record) {
   );
   try {
     ctx.checkLoginChallenge(finish, challenge, NOW);
-    return ctx.verifyLoginProof(finish, challenge, record);
+    return ctx.verifyLoginProof(finish, challenge, record, NOW);
   } finally {
     finish.free();
     challenge.free();

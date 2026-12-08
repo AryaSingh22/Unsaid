@@ -91,7 +91,7 @@ Next: <next card id>
 | S15 | Password reset | 3 | ✅ (D-052) |
 | S16 | Record versioning + upgrade flow | 3 | ✅ (D-053) |
 | S17 | bcrypt lazy migration | 3 | ✅ (D-054) |
-| S18 | bcrypt instant wrapping | 3 | ⬜ |
+| S18 | bcrypt instant wrapping | 3 | ✅ (D-055) |
 | R3 | Lifecycle security review | 3 | ⬜ |
 | S19 | unsaid-opaque crate | 4 | ⬜ |
 | S20 | OPAQUE through WASM + packages | 4 | ⬜ |

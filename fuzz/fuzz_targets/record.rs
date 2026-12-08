@@ -1,6 +1,7 @@
 //! Record decoding (SPEC §7, §16): the stored `UserRecord` of `unsaid-server` (`schnorr-v1`
-//! since S07, D-037 (a); `legacy-bcrypt` with its `legacy_hash` since S17), plus the `KdfParams`
-//! and `Timestamp` field decoders on their own.
+//! since S07, D-037 (a); `legacy-bcrypt` with its `legacy_hash` since S17;
+//! `schnorr-bcrypt-wrap-v1` with its `bcrypt` object since S18), plus the `KdfParams` and
+//! `Timestamp` field decoders on their own.
 //!
 //! Decoding must never panic; anything accepted must re-encode to JSON that decodes to the same
 //! value, and the KDF window and the `NEW_RECORD` encoder must accept any decoded value without

@@ -957,6 +957,7 @@ version = "0.0.0"
 dependencies = [
  "argon2",
  "base64 0.22.1",
+ "bcrypt",
  "criterion",
  "curve25519-dalek",
  "getrandom 0.2.17",
