@@ -159,7 +159,7 @@ interface ChallengeRow {
   username: string;
   purpose: ChallengePurpose;
   expires_at: Date;
-  /** `opaque-login` only (D-063): the secret OPAQUE login state, base64url. */
+  /** `opaque-login`/`opaque-change` only (D-063): the sealed OPAQUE login state, base64url (R4 I1, D-067). */
   opaque_state?: string;
   /** `opaque-login` only: the `record_rev` read at `opaque/login/start`, or `null`. */
   opaque_record_rev?: number | null;
@@ -490,6 +490,17 @@ class MongoUserStore implements UserStore {
     const row = await this.resets.findOneAndUpdate(
       { tokens: { $elemMatch: { hash: tokenHash, user_id: { $type: "string" }, expires_at: { $gt: new Date(now) } } } },
       { $set: { tokens: [] } },
+      { projection: { tokens: 1 } },
+    );
+    const userId = row?.tokens.find((t) => t.hash === tokenHash)?.user_id;
+    return typeof userId === "string" ? userId : null;
+  }
+
+  async findResetUser(tokenHash: string, now: string): Promise<string | null> {
+    await this.ready;
+    // The same match as `consumeReset`, read-only (R4 C1, D-066).
+    const row = await this.resets.findOne(
+      { tokens: { $elemMatch: { hash: tokenHash, user_id: { $type: "string" }, expires_at: { $gt: new Date(now) } } } },
       { projection: { tokens: 1 } },
     );
     const userId = row?.tokens.find((t) => t.hash === tokenHash)?.user_id;

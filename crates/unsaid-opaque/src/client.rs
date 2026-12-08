@@ -151,3 +151,34 @@ pub fn client_login_finish<R: RngCore + CryptoRng>(
         session_key: SessionKey::from_slice(&result.session_key),
     })
 }
+
+/// Decode-only entry points for the `opaque` fuzz target (R4 I2, D-068): the strict decoders of
+/// the two server messages the client reads, without the `kdf_v1` Argon2id (19 MiB) that
+/// [`client_register_finish`] and [`client_login_finish`] run on every input. Compiled only under
+/// `cfg(fuzzing)`, which cargo-fuzz sets, so they never reach a normal or release build.
+#[cfg(fuzzing)]
+pub mod fuzzing {
+    use super::*;
+
+    /// Strictly decodes a `RegistrationResponse` exactly as [`client_register_finish`] does and
+    /// returns its re-encoding.
+    pub fn decode_registration_response(bytes: &[u8]) -> Result<Vec<u8>, OpaqueError> {
+        decode_exact(
+            bytes,
+            RegistrationResponse::<UnsaidOpaqueV1>::deserialize,
+            |m| Zeroizing::new(m.serialize().to_vec()),
+        )
+        .map(|m| m.serialize().to_vec())
+    }
+
+    /// Strictly decodes a `CredentialResponse` exactly as [`client_login_finish`] does and
+    /// returns its re-encoding.
+    pub fn decode_credential_response(bytes: &[u8]) -> Result<Vec<u8>, OpaqueError> {
+        decode_exact(
+            bytes,
+            CredentialResponse::<UnsaidOpaqueV1>::deserialize,
+            |m| Zeroizing::new(m.serialize().to_vec()),
+        )
+        .map(|m| m.serialize().to_vec())
+    }
+}

@@ -1,4 +1,5 @@
-# cargo-fuzz targets for the unsaid-core and unsaid-server decoders (SPEC §16, card S06, D-037).
+# cargo-fuzz targets for the unsaid-core, unsaid-server and unsaid-opaque decoders (SPEC §16, card S06,
+# D-037; the opaque target R4 I2, D-068).
 # Own workspace (not a member of the root one), built only by `cargo +nightly fuzz`.
 #
 #   cargo +nightly fuzz run <target> -- -max_total_time=60
@@ -16,6 +17,10 @@ libfuzzer-sys = "0.4"
 unsaid-core = { path = "../crates/unsaid-core" }
 # S07: the stored record and the §8.4 messages (record, message targets).
 unsaid-server = { path = "../crates/unsaid-server" }
+# R4 I2 (D-068): the OPAQUE decoders (opaque target). `cfg(fuzzing)` adds its decode-only helpers.
+unsaid-opaque = { path = "../crates/unsaid-opaque" }
+# The rand_core 0.6 traits opaque-ke takes, and `OsRng` for the per-process fixture.
+rand_core = { version = "0.6", features = ["getrandom"] }
 # Oracle for the normalize target (R1 M5): the same exact pins as unsaid-core (D-034).
 precis-core = "=0.2.0"
 precis-profiles = "=0.2.0"
@@ -75,6 +80,13 @@ bench = false
 [[bin]]
 name = "message"
 path = "fuzz_targets/message.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "opaque"
+path = "fuzz_targets/opaque.rs"
 test = false
 doc = false
 bench = false

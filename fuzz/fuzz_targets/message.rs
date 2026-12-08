@@ -23,9 +23,9 @@ use unsaid_server::{
     LoginFinishRequest, LoginStartRequest, LoginStartResponse, ManualClock,
     OpaqueLoginFinishRequest, OpaqueLoginStartRequest, OpaquePasswordChangeRequest,
     OpaquePasswordChangeStartRequest, OpaqueRegisterFinishRequest, OpaqueRegisterStartRequest,
-    OpaqueResetCompleteRequest, PasswordChangeRequest, PasswordResetCompleteRequest,
-    PasswordResetRequest, RegisterRequest, Server, ServerConfig, ServerSecret, UpgradeBody,
-    UpgradeRequest, UpgradeTokenRequest, VerifyRequest, decode_request,
+    OpaqueResetCompleteRequest, OpaqueResetStartRequest, PasswordChangeRequest,
+    PasswordResetCompleteRequest, PasswordResetRequest, RegisterRequest, Server, ServerConfig,
+    ServerSecret, UpgradeBody, UpgradeRequest, UpgradeTokenRequest, VerifyRequest, decode_request,
 };
 
 type FuzzServer =
@@ -85,6 +85,7 @@ fuzz_target!(|data: &[u8]| {
     let _ = check::<OpaquePasswordChangeStartRequest>(data, as_value.as_ref());
     let _ = check::<OpaquePasswordChangeRequest>(data, as_value.as_ref());
     let _ = check::<OpaqueResetCompleteRequest>(data, as_value.as_ref());
+    let _ = check::<OpaqueResetStartRequest>(data, as_value.as_ref());
     if let Err(e) = decode_request::<UpgradeBody>(data) {
         assert_eq!(e.status(), 400, "decode failures are 400");
     }

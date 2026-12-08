@@ -19,6 +19,7 @@ import init, {
   decodeUserRecord,
   deriveKeypair,
   deriveWrappedKeypair,
+  decodeOpaqueRegisterStartRequest,
   generateOpaqueServerSetup,
   normalizePassword,
   opaqueLoginFinish,
@@ -96,9 +97,9 @@ function opaque(): OpaqueServer {
   const pw = normalizePassword(BENCH_INPUT);
   try {
     const reg = opaqueRegisterStart(pw);
-    const { response } = JSON.parse(ctx.opaqueRegisterStart(body({ username: USERNAME, request: reg.message }))) as {
-      response: string;
-    };
+    const regStart = decodeOpaqueRegisterStartRequest(body({ username: USERNAME, request: reg.message }));
+    const response = ctx.opaqueRegisterStart(regStart, undefined);
+    regStart.free();
     const upload = opaqueRegisterFinish(reg, pw, DEMO_REALM, USERNAME, response);
     const { opaque_record: opaqueRecord } = JSON.parse(
       ctx.decodeOpaqueRegisterFinishRequest(body({ username: USERNAME, email: "bench@bench.invalid", upload })),

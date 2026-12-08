@@ -12,7 +12,8 @@ use crate::codec::{decode_exact, zeroizing_copy};
 use crate::error::OpaqueError;
 use crate::setup::OpaqueServerSetup;
 use crate::suite::{
-    CONTEXT, SessionKey, UnsaidOpaqueV1, check_identity, credential_identifier, identifiers,
+    CONTEXT, SessionKey, UnsaidOpaqueV1, check_identity, credential_identifier,
+    fake_credential_identifier, identifiers,
 };
 use crate::{CryptoRng, RngCore};
 
@@ -83,6 +84,27 @@ pub struct ServerLoginStart {
     pub state: ServerLoginState,
 }
 
+/// Which OPRF key [`OpaqueServer::register_start`] evaluates under (R4 C1, D-066).
+#[derive(Clone, Copy)]
+pub enum RegistrationKey<'a> {
+    /// The account's own key (`credential_identifier(realm, username_norm)`), the one
+    /// [`OpaqueServer::login_start`] uses.
+    Account,
+    /// A per-name key no login uses, selected by the caller's secret 32-byte value
+    /// (`HMAC-SHA256(server_secret, "unsaid/opaque-fake-cred/" || username_norm)`), so the answer
+    /// for one name is stable and looks like a real one.
+    Fake(&'a [u8; 32]),
+}
+
+impl fmt::Debug for RegistrationKey<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Account => f.write_str("Account"),
+            Self::Fake(_) => f.write_str("Fake(<redacted>)"),
+        }
+    }
+}
+
 /// The server half of Unsaid OPAQUE, bound to one setup and one realm.
 #[derive(Debug)]
 pub struct OpaqueServer {
@@ -101,11 +123,19 @@ impl OpaqueServer {
         })
     }
 
-    /// `/opaque/register/start`: evaluates the client's blinded password under this user's OPRF
-    /// key and returns the `RegistrationResponse` bytes. Stateless.
+    /// `/opaque/register/start`, `/opaque/password/reset/start` and the new password of
+    /// `/opaque/password/change/start`: evaluates the client's blinded password under the OPRF
+    /// key `key` selects and returns the `RegistrationResponse` bytes. Stateless.
+    ///
+    /// Use [`RegistrationKey::Account`] only where the caller is entitled to the account's login
+    /// key (a free or pending name, a live reset token, a session). Anything else must use
+    /// [`RegistrationKey::Fake`]: the account's key answers exactly what `login_start` answers, so
+    /// an uncounted evaluation under it lets a guesser test passwords offline (R4 C1, D-066).
+    /// Both choices do the same work.
     pub fn register_start(
         &self,
         username_norm: &str,
+        key: RegistrationKey<'_>,
         request: &[u8],
     ) -> Result<Vec<u8>, OpaqueError> {
         check_identity(&self.realm, username_norm)?;
@@ -114,7 +144,10 @@ impl OpaqueServer {
             RegistrationRequest::<UnsaidOpaqueV1>::deserialize,
             |m| Zeroizing::new(m.serialize().to_vec()),
         )?;
-        let cred_id = credential_identifier(&self.realm, username_norm);
+        let cred_id = match key {
+            RegistrationKey::Account => credential_identifier(&self.realm, username_norm),
+            RegistrationKey::Fake(fake_id) => fake_credential_identifier(fake_id),
+        };
         let result = ServerRegistration::<UnsaidOpaqueV1>::start(&self.setup.0, request, &cred_id)?;
         Ok(result.message.serialize().to_vec())
     }

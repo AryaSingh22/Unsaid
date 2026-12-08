@@ -181,6 +181,44 @@ describe("OPAQUE register + login (SPEC §11)", () => {
     expect((await record(h, "alice"))["mode"]).toBe("schnorr-v1");
   });
 
+  it("register/start evaluates under the login key only for a free or pending name, uncounted (R4 C1, D-066)", async () => {
+    const h = await opaqueHarness();
+    // One blinded guess `α`, sent to register/start and inside a login/start CredentialRequest.
+    const guess = normalizePassword(WRONG);
+    const reg = opaqueRegisterStart(guess);
+    const alpha = reg.message;
+    const login = opaqueLoginStart(guess);
+    const credentialRequest = Buffer.concat([
+      Buffer.from(alpha, "base64url"),
+      Buffer.from(login.message, "base64url").subarray(32),
+    ]).toString("base64url");
+    reg.free();
+    login.free();
+    guess.free();
+    const evaluation = (r: { status: number; body: unknown }): string => {
+      expect(r.status).toBe(200);
+      return Buffer.from((r.body as { response: string }).response, "base64url").subarray(0, 32).toString("hex");
+    };
+    const viaRegister = async () => evaluation(await h.post("/opaque/register/start", { username: "alice", request: alpha }));
+
+    const free = await viaRegister();
+    expect((await opaqueRegister(h, "alice")).status).toBe(202);
+    expect(await viaRegister()).toBe(free); // pending: its owner re-registers through here
+    await h.activate("alice");
+    const viaLogin = evaluation(await h.post("/opaque/login/start", { username: "alice", request: credentialRequest }));
+    expect(viaLogin).toBe(free); // the account key is the login key
+    const taken = await viaRegister();
+    expect(taken).not.toBe(viaLogin); // active: a fake key
+    expect(await viaRegister()).toBe(taken); // stable per name
+    await h.db.collection("unsaid_users").updateOne({ username: "alice" }, { $set: { status: "locked" } });
+    expect(await viaRegister()).toBe(taken); // locked: the same fake key
+    // Only the login start was counted.
+    expect(await failures(h, "alice")).toBe(1);
+    // The guess is still a guess: the right password logs in after the queries.
+    await h.db.collection("unsaid_users").updateOne({ username: "alice" }, { $set: { status: "active" } });
+    expect((await opaqueLogin(h, "alice")).status).toBe(200);
+  });
+
   it("a wrong password fails on the client; an unknown user gets a response of the same shape", async () => {
     const h = await opaqueHarness();
     expect((await opaqueRegister(h, "alice")).status).toBe(202);
@@ -316,6 +354,56 @@ describe("OPAQUE /opaque/login/finish failures are the uniform 401", () => {
     expect((await h.post("/opaque/login/finish", { challenge_id: "AAAA" })).status).toBe(400);
   });
 
+  it("the stored login state is sealed: a DB reader learns no MAC, and a swapped, edited or re-bound state is the uniform 401 (R4 I1, D-067)", async () => {
+    const h = await opaqueHarness();
+    expect((await opaqueRegister(h, "alice")).status).toBe(202);
+    await h.activate("alice");
+    const challenges = h.db.collection<{ _id: string; opaque_state?: string; opaque_record_rev?: number | null }>(
+      "unsaid_challenges",
+    );
+    const started = async () => {
+      const s = await opaqueStart(h, "alice", PASSWORD);
+      const { finalization } = clientFinish(s, "alice");
+      const row = await challenges.findOne({ _id: s.challengeId });
+      return { id: s.challengeId, finalization: finalization ?? "", state: row?.opaque_state ?? "" };
+    };
+    const finish = (id: string, finalization: string) =>
+      h.post("/opaque/login/finish", { challenge_id: id, username: "alice", finalization });
+
+    // A read-only DB attacker sees only ciphertext: the expected client MAC (= the honest
+    // finalization) is not in the stored state, so the S20a attack (post it as the finalization)
+    // has nothing to post.
+    const a = await started();
+    const mac = Buffer.from(a.finalization, "base64url");
+    expect(mac.length).toBe(64);
+    expect(Buffer.from(a.state, "base64url").includes(mac)).toBe(false);
+
+    // Two live logins with their states swapped: neither opens.
+    const b = await started();
+    await challenges.updateOne({ _id: a.id }, { $set: { opaque_state: b.state } });
+    await challenges.updateOne({ _id: b.id }, { $set: { opaque_state: a.state } });
+    for (const s of [a, b]) {
+      const r = await finish(s.id, s.finalization);
+      expect([r.status, r.text]).toEqual([401, UNIFORM_401]);
+    }
+    // An edited state, and a state whose record revision was rewritten: neither opens.
+    const c = await started();
+    const edited = Buffer.from(c.state, "base64url");
+    edited[30] = (edited[30] ?? 0) ^ 1;
+    await challenges.updateOne({ _id: c.id }, { $set: { opaque_state: edited.toString("base64url") } });
+    expect((await finish(c.id, c.finalization)).status).toBe(401);
+    const d = await started();
+    await challenges.updateOne({ _id: d.id }, { $set: { opaque_record_rev: 7 } });
+    expect((await finish(d.id, d.finalization)).status).toBe(401);
+    // The logs say why, without the state.
+    const reasons = h.logs.filter((e) => e.event === "opaque_login_finish").map((e) => e.reason);
+    expect(reasons.filter((r) => r === "invalid credentials: OPAQUE login state rejected").length).toBe(4);
+    expect(JSON.stringify(h.logs)).not.toContain(a.state);
+    // The honest path still works.
+    const e = await started();
+    expect((await finish(e.id, e.finalization)).status).toBe(200);
+  });
+
   it("a record that changed between start and finish ends the login", async () => {
     const h = await alice();
     const a = await aliceStarted(h);
@@ -353,6 +441,24 @@ describe("OPAQUE requests, logs and options", () => {
     expect(r.status).toBe(429);
     expect((await h.post("/opaque/login/start", { username: "alice", request: "!!" })).status).toBe(400);
     expect((await h.post("/opaque/register/finish", { username: "alice", email: "a@example.com", upload: "AAAA" })).status).toBe(400);
+  });
+
+  it("an OPAQUE login takes one token from its own bucket, not a second login_start token (R4 M2, D-069)", async () => {
+    const h = await opaqueHarness({ rateLimit: { ip: { capacity: 2, periodSecs: 60 } } });
+    expect((await opaqueRegister(h, "alice")).status).toBe(202);
+    await h.activate("alice");
+    // The client's full path: `login/start` (learns the mode), then the OPAQUE login.
+    for (let i = 0; i < 2; i++) {
+      expect((await h.post("/login/start", { username: "alice" })).status).toBe(200);
+      expect((await opaqueLogin(h, "alice")).status).toBe(200);
+    }
+    // Each bucket held two tokens and both are now spent.
+    expect((await h.post("/login/start", { username: "alice" })).status).toBe(429);
+    const pw = normalizePassword(PASSWORD);
+    const login = opaqueLoginStart(pw);
+    expect((await h.post("/opaque/login/start", { username: "alice", request: login.message })).status).toBe(429);
+    login.free();
+    pw.free();
   });
 
   it("logs no OPAQUE message or state, a user_ref before and a user_id after authentication", async () => {

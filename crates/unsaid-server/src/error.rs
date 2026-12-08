@@ -65,6 +65,10 @@ pub enum AuthFault {
     /// well-formed one that does not verify is [`AuthFault::ProofRejected`].
     #[error("malformed OPAQUE finalization")]
     MalformedFinalization,
+    /// The stored OPAQUE login state does not open under this challenge's id, purpose, username
+    /// and record revision: tampered, swapped, or taken from another challenge (R4 I1, D-067).
+    #[error("OPAQUE login state rejected")]
+    OpaqueStateRejected,
     /// `commitment` is not a canonical, non-identity Ristretto255 point.
     #[error("malformed commitment")]
     MalformedCommitment,

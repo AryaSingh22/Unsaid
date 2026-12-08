@@ -210,11 +210,10 @@ fn fresh_proofs_differ_and_all_verify() {
 fn opaque_register_and_login_under_node() {
     use unsaid_wasm::{
         decode_opaque_login_finish_request, decode_opaque_login_start_request,
-        generate_opaque_server_setup, opaque_login_finish, opaque_login_start,
-        opaque_register_finish, opaque_register_start,
+        decode_opaque_register_start_request, generate_opaque_server_setup, opaque_login_finish,
+        opaque_login_start, opaque_register_finish, opaque_register_start,
     };
     const REALM: &str = "example.com";
-    const CID: &str = "ICEiIyQlJicoKSorLC0uLw";
     let mut ctx = ServerContext::new(REALM, ORIGIN, false, vec![0x42; 32], None, None).unwrap();
     ctx.set_opaque_server_setup(generate_opaque_server_setup())
         .unwrap();
@@ -222,9 +221,9 @@ fn opaque_register_and_login_under_node() {
 
     let reg = opaque_register_start(&pw).unwrap();
     let body = serde_json::json!({"username": "Alice", "request": reg.message()}).to_string();
-    let start: Value =
-        serde_json::from_str(&ctx.opaque_register_start(body.as_bytes()).unwrap()).unwrap();
-    let upload = opaque_register_finish(reg, &pw, REALM, "Alice", s(&start, "response")).unwrap();
+    let start = decode_opaque_register_start_request(body.as_bytes()).unwrap();
+    let response = ctx.opaque_register_start(&start, None).unwrap();
+    let upload = opaque_register_finish(reg, &pw, REALM, "Alice", &response).unwrap();
     let body =
         serde_json::json!({"username": "Alice", "email": "alice@example.com", "upload": upload})
             .to_string();
@@ -246,17 +245,20 @@ fn opaque_register_and_login_under_node() {
         let req = decode_opaque_login_start_request(body.as_bytes()).unwrap();
         let started = ctx.opaque_login_start(&req, Some(record.clone())).unwrap();
         let fin = opaque_login_finish(client, &p, REALM, "alice", &started.response())?;
+        // The state is sealed to the challenge id WASM made (R4 I1, D-067).
+        let cid = started.challenge_id();
         let body =
-            serde_json::json!({"challenge_id": CID, "username": "alice", "finalization": fin})
+            serde_json::json!({"challenge_id": cid, "username": "alice", "finalization": fin})
                 .to_string();
         let finish = decode_opaque_login_finish_request(body.as_bytes()).unwrap();
         ctx.verify_opaque_login(
             &finish,
-            CID,
+            &cid,
             "alice",
             "opaque-login",
             NOW + 60.0,
             &started.state(),
+            Some(0.0),
             Some(record.clone()),
             NOW,
         )

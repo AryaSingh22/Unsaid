@@ -7,8 +7,9 @@ use opaque_ke::{
 };
 use rand_core::{OsRng, RngCore};
 use unsaid_opaque::{
-    OpaqueError, OpaqueRecord, OpaqueServer, OpaqueServerSetup, ServerLoginState, UnsaidOpaqueV1,
-    client_login_finish, client_login_start, client_register_finish, client_register_start,
+    OpaqueError, OpaqueRecord, OpaqueServer, OpaqueServerSetup, RegistrationKey, ServerLoginState,
+    UnsaidOpaqueV1, client_login_finish, client_login_start, client_register_finish,
+    client_register_start,
 };
 
 const REALM: &str = "unsaid.test";
@@ -30,7 +31,9 @@ fn server() -> OpaqueServer {
 /// Full registration; returns the record bytes as the DB would hold them.
 fn register(server: &OpaqueServer, user: &str, pw: &[u8]) -> Vec<u8> {
     let start = client_register_start(&mut OsRng, pw).unwrap();
-    let response = server.register_start(user, &start.message).unwrap();
+    let response = server
+        .register_start(user, RegistrationKey::Account, &start.message)
+        .unwrap();
     let upload =
         client_register_finish(&mut OsRng, start.state, pw, REALM, user, &response).unwrap();
     server.register_finish(&upload).unwrap().to_bytes()
@@ -162,6 +165,49 @@ fn unknown_user_is_indistinguishable_in_message_shape() {
     }
 }
 
+/// R4 C1 (D-066): `register_start` under the account key evaluates exactly what `login_start`
+/// evaluates (that is the oracle), and under a fake key never does, for the same blinded element.
+#[test]
+fn fake_registration_key_is_not_the_login_key() {
+    let server = server();
+    let rec = register(&server, USER, PW);
+    let fake_id = [0x5A; 32];
+    for guess in [PW, b"wrong guess".as_slice()] {
+        // One blinded element `α`, sent both as a RegistrationRequest and inside a CredentialRequest.
+        let alpha = client_register_start(&mut OsRng, guess).unwrap().message;
+        let ke1 = client_login_start(&mut OsRng, guess).unwrap().message;
+        let mut credential_request = alpha.clone();
+        credential_request.extend_from_slice(&ke1[32..]);
+
+        let login = server
+            .login_start(&mut OsRng, USER, Some(&record(&rec)), &credential_request)
+            .unwrap();
+        let account = server
+            .register_start(USER, RegistrationKey::Account, &alpha)
+            .unwrap();
+        let fake = server
+            .register_start(USER, RegistrationKey::Fake(&fake_id), &alpha)
+            .unwrap();
+        let fake_again = server
+            .register_start(USER, RegistrationKey::Fake(&fake_id), &alpha)
+            .unwrap();
+
+        assert_eq!(
+            account[..32],
+            login.message[..32],
+            "account key = login key"
+        );
+        assert_ne!(fake[..32], login.message[..32], "fake key ≠ login key");
+        assert_eq!(fake, fake_again, "the fake key is stable per name");
+        assert_eq!(fake.len(), account.len(), "same shape");
+        // Another name's fake value selects another key.
+        let other = server
+            .register_start(USER, RegistrationKey::Fake(&[0x5B; 32]), &alpha)
+            .unwrap();
+        assert_ne!(other[..32], fake[..32]);
+    }
+}
+
 #[test]
 fn serialized_messages_round_trip() {
     let server = server();
@@ -169,7 +215,9 @@ fn serialized_messages_round_trip() {
     // Registration.
     let start = client_register_start(&mut OsRng, PW).unwrap();
     let m1 = start.message.clone();
-    let m2 = server.register_start(USER, &m1).unwrap();
+    let m2 = server
+        .register_start(USER, RegistrationKey::Account, &m1)
+        .unwrap();
     let m3 = client_register_finish(&mut OsRng, start.state, PW, REALM, USER, &m2).unwrap();
     let rec = server.register_finish(&m3).unwrap().to_bytes();
 
@@ -388,7 +436,9 @@ fn strict_decoding_rejects_trailing_truncated_and_garbage_input() {
 
     for bad in variants(&reg_req) {
         assert_eq!(
-            server.register_start(USER, &bad).unwrap_err(),
+            server
+                .register_start(USER, RegistrationKey::Account, &bad)
+                .unwrap_err(),
             OpaqueError::Malformed
         );
     }
@@ -439,7 +489,7 @@ fn strict_decoding_rejects_trailing_truncated_and_garbage_input() {
     for len in 0..=LOGIN_RESPONSE_LEN + 1 {
         let mut junk = vec![0u8; len];
         OsRng.fill_bytes(&mut junk);
-        let _ = server.register_start(USER, &junk);
+        let _ = server.register_start(USER, RegistrationKey::Account, &junk);
         let _ = server.register_finish(&junk);
         let _ = server.login_start(&mut OsRng, USER, None, &junk);
         let _ = OpaqueRecord::from_bytes(&junk);
@@ -465,7 +515,9 @@ fn input_windows_and_redacted_debug() {
     let server = server();
     let req = client_register_start(&mut OsRng, PW).unwrap().message;
     assert_eq!(
-        server.register_start("", &req).unwrap_err(),
+        server
+            .register_start("", RegistrationKey::Account, &req)
+            .unwrap_err(),
         OpaqueError::InvalidInput
     );
 

@@ -29,13 +29,15 @@ mod server;
 mod setup;
 mod suite;
 
+#[cfg(fuzzing)]
+pub use client::fuzzing;
 pub use client::{
     ClientLoginFinish, ClientLoginStart, ClientLoginState, ClientRegistrationStart,
     ClientRegistrationState, client_login_finish, client_login_start, client_register_finish,
     client_register_start,
 };
 pub use error::OpaqueError;
-pub use server::{OpaqueRecord, OpaqueServer, ServerLoginStart, ServerLoginState};
+pub use server::{OpaqueRecord, OpaqueServer, RegistrationKey, ServerLoginStart, ServerLoginState};
 pub use setup::OpaqueServerSetup;
 pub use suite::{
     CONTEXT, KDF_V1_M_KIB, KDF_V1_P, KDF_V1_T, KdfV1Ksf, MAX_PASSWORD_BYTES, SessionKey,

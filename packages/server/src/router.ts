@@ -73,24 +73,29 @@
 //   exists only once the second factor is done) → otherwise replace any session → 200 `ok` with
 //   `upgrade: {kdf, upgrade_token, expires_at, mode}`.
 // - `opaque/register/start` (SPEC §11, D-063; mounted only with `opaqueServerSetup`, as are the
-//   other three OPAQUE routes, otherwise 404): per-IP bucket `opaque_register_start` (429) →
-//   strict decode, normalization, the `RegistrationRequest` (400) → the OPRF evaluation under the
-//   username's key, stateless, the same work for every username → 200 `{response}`.
+//   other OPAQUE routes, otherwise 404): per-IP bucket `opaque_register_start` (429) → strict
+//   decode, normalization, the `RegistrationRequest`'s base64url (400) → read the username's
+//   record (one read on every path) → one record parse in WASM; the OPRF evaluation runs under the
+//   account's own key only for a free name or a `pending_verification` record, and under a stable
+//   per-name fake key for any other record, so this uncounted route is no oracle for a login key
+//   (R4 C1, D-066); the same work on every path (a bad `RegistrationRequest` is 400) → 200
+//   `{response}`. Nothing is stored.
 // - `opaque/register/finish`: per-IP bucket `register` (429) → strict decode, normalization, the
 //   `RegistrationUpload` (400) → then exactly `register`'s path from the fresh verification token
 //   on, with an `opaque-v1` record (`opaque_record`) → 202 `check_email`.
-// - `opaque/login/start`: per-IP bucket `login_start` (429) → strict decode, normalization, the
+// - `opaque/login/start`: per-IP bucket `opaque_login_start` (429; its own, R4 M2, D-069) → strict decode, normalization, the
 //   `CredentialRequest`'s encoding (400) → **count the attempt here** (429 during backoff; the
 //   start that reaches the lock threshold locks the record first), because an OPAQUE client
 //   checks the password itself and a guesser never needs `finish` (D-063) → load the record →
 //   one record parse in WASM on both paths; only an active `opaque-v1` record is used, every
 //   other case gets opaque-ke's dummy record (same shape) → store an `opaque-login` challenge
-//   holding the secret login state and the `record_rev` read → 200
-//   `{challenge_id, response, expires_at}`.
+//   under the id WASM made, holding the login state **sealed** in WASM to that id, the purpose,
+//   the username and the `record_rev` read (XChaCha20-Poly1305, key from `server_secret`; R4 I1,
+//   D-067), and that `record_rev` → 200 `{challenge_id, response, expires_at}`.
 // - `opaque/login/finish`: strict decode (400; a malformed challenge id is 401) → consume the
 //   challenge atomically (401; one that is not `opaque-login` is 401) → expiry, username,
-//   purpose, the client's MAC against the stored state, an active `opaque-v1` record (401; not
-//   counted again) → the record's `record_rev` still the one read at start (401) → clear the
+//   purpose, the sealed state opened under this challenge (401 if it does not open), the
+//   client's MAC against it, an active `opaque-v1` record (401; not counted again) → the record's `record_rev` still the one read at start (401) → clear the
 //   counter, ask `onPrimaryAuthSuccess` (as `login/finish`; never an upgrade offer) → replace any
 //   session → 200 `ok`.
 // - `opaque/password/change/start` (SPEC §9.3, §11, D-064): strict decode, both messages'
@@ -99,8 +104,8 @@
 //   → re-read the record by user id → one record parse in WASM; only an active `opaque-v1`
 //   record is used, every other case gets the dummy (same shape) → the OPRF evaluation of the
 //   new password's `registration_request` (a message that does not decode is 400) → store an
-//   `opaque-change` challenge for the session user with the login state and the `record_rev`
-//   read → 200 `{challenge_id, response, registration_response, expires_at}`.
+//   `opaque-change` challenge for the session user under the id WASM made, with the sealed login
+//   state and the `record_rev` read (as `opaque/login/start`) → 200 `{challenge_id, response, registration_response, expires_at}`.
 // - `opaque/password/change`: strict decode with the new `upload` checked by opaque-ke first
 //   (400, nothing consumed; a malformed challenge id is 401) → live session (401) → the session
 //   user's record (401 if none) → consume the challenge atomically (401; one without OPAQUE state
@@ -109,10 +114,17 @@
 //   read at start (401) → clear the counter → compare-and-swap to the new `opaque_record` on that
 //   revision (409 if lost) → revoke every session of the user, then a new session for this
 //   browser → 200 + new cookie (as `password/change`).
+// - `opaque/password/reset/start` (SPEC §9.4, §11, R4 C1, D-066): per-IP bucket
+//   `opaque_reset_start` (429) → strict decode, the `RegistrationRequest`'s base64url (400) → the
+//   token, strictly decoded and hashed in WASM (401) → `findResetUser`: the token live and bound to
+//   an account, **not consumed** (401 otherwise) → that account's record by user id (401 if gone)
+//   → the OPRF evaluation under **its** username's key (never a username from the body; a bad
+//   `RegistrationRequest` is 400) → 200 `{response}`. Nothing is stored, nothing counted: the
+//   token is the authorization, as at `reset/complete`.
 // - `opaque/password/reset/complete` (SPEC §9.4, D-064): strict decode with the `upload` checked
 //   first (400, token not consumed) → the token, strictly decoded and hashed in WASM (401) → then
 //   exactly `password/reset/complete`'s path, writing an `opaque-v1` record → 200 `ok`, no
-//   session. The client makes the `upload` with `opaque/register/start` for the link's username.
+//   session. The client makes the `upload` with `opaque/password/reset/start` (R4 C1).
 //   Schnorr endpoints that consume an `opaque-login` or `opaque-change` challenge answer the
 //   uniform 401; `opaque/login/finish` and `opaque/password/change` refuse each other's (purpose).
 // - `password/reset/request`: per-IP bucket (429) → strict decode, email normalization (400) → a
@@ -157,6 +169,8 @@ import {
   decodeOpaqueLoginFinishRequest,
   decodeOpaqueLoginStartRequest,
   decodeOpaquePasswordChangeStartRequest,
+  decodeOpaqueRegisterStartRequest,
+  decodeOpaqueResetStartRequest,
   decodePasswordChangeStartRequest,
   decodeResetRequest,
   decodeUserRecord,
@@ -290,7 +304,8 @@ export interface UnsaidRouterOptions {
    * from the secret store; never from the user DB. With it the router mounts the OPAQUE routes
    * (`/opaque/register/start|finish`, `/opaque/login/start|finish`,
    * `/opaque/password/change/start`, `/opaque/password/change`,
-   * `/opaque/password/reset/complete`); without them they are a plain `404`. Copied into WASM; the router wipes its own copy. Wipe a `Uint8Array` you pass once this
+   * `/opaque/password/reset/start`, `/opaque/password/reset/complete`); without them they are a
+   * plain `404`. Copied into WASM; the router wipes its own copy. Wipe a `Uint8Array` you pass once this
    * returns. Generate one with `generateOpaqueServerSetup()` of `unsaid-wasm`.
    */
   opaqueServerSetup?: string | Uint8Array;
@@ -691,7 +706,8 @@ interface Ctx {
  * `password/reset/complete`, `upgrade`, `legacy/login`) and, with `opaqueServerSetup`, the
  * OPAQUE ones of SPEC §11 (`opaque/register/start`, `opaque/register/finish`,
  * `opaque/login/start`, `opaque/login/finish`, `opaque/password/change/start`,
- * `opaque/password/change`, `opaque/password/reset/complete`), as an Express sub-app:
+ * `opaque/password/change`, `opaque/password/reset/start`, `opaque/password/reset/complete`),
+ * as an Express sub-app:
  * `app.use("/unsaid", unsaidRouter({...}))`.
  * Mounting it also lets `requireSession()` (no argument) find its session store.
  *
@@ -1326,13 +1342,40 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
 
   // The OPAQUE routes (SPEC §11, D-063), only with `opaqueServerSetup`.
   if (opaqueEnabled) {
-    // POST /opaque/register/start: the OPRF evaluation; stateless.
+    // POST /opaque/register/start: the OPRF evaluation; stateless. The account's key only for a
+    // free or pending name, a per-name fake key for a taken one (R4 C1, D-066).
     post("/opaque/register/start", "opaque_register_start", async (body, c, _req, res) => {
       await takeIpToken("opaque_register_start", c);
-      const out = JSON.parse(ctx.opaqueRegisterStart(body)) as { username: string; response: string };
-      c.userRef = ctx.logUserRef(out.username);
-      emit(c, "ok");
-      res.status(200).json({ response: out.response });
+      const start = decodeOpaqueRegisterStartRequest(body);
+      try {
+        c.userRef = ctx.logUserRef(start.username);
+        // One read and one stringify on every path; WASM parses the record or the template.
+        const stored = await users.findByUsername(start.username);
+        const response = ctx.opaqueRegisterStart(start, stored === null ? undefined : JSON.stringify(stored));
+        emit(c, "ok");
+        res.status(200).json({ response });
+      } finally {
+        start.free();
+      }
+    });
+
+    // POST /opaque/password/reset/start (SPEC §9.4, §11, R4 C1, D-066): the OPRF evaluation for a
+    // reset, under the key of the live token's account; the token is not consumed.
+    post("/opaque/password/reset/start", "opaque_reset_start", async (body, c, _req, res) => {
+      await takeIpToken("opaque_reset_start", c);
+      const start = decodeOpaqueResetStartRequest(body);
+      try {
+        const userId = await users.findResetUser(start.tokenHash, rfc3339(nowSecs()));
+        if (userId === null) throw new Fault(401, "invalid_credentials", "unknown, used or expired reset token");
+        const record = await users.findByUserId(userId);
+        if (record === null) throw new Fault(401, "invalid_credentials", "reset token's account no longer exists");
+        const response = ctx.opaqueResetStart(start, record.username);
+        // No `user_ref` or `user_id`, as `reset_complete` (SPEC §10.6).
+        emit(c, "ok");
+        res.status(200).json({ response });
+      } finally {
+        start.free();
+      }
     });
 
     // POST /opaque/register/finish: `register` with an `opaque-v1` record (SPEC §9.1).
@@ -1346,7 +1389,8 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
 
     // POST /opaque/login/start: counted here (D-063); the record's or the dummy's response.
     post("/opaque/login/start", "opaque_login_start", async (body, c, _req, res) => {
-      await takeIpToken("login_start", c);
+      // Its own bucket: the client already spent a `login_start` token on `/login/start` (R4 M2).
+      await takeIpToken("opaque_login_start", c);
       const start = decodeOpaqueLoginStartRequest(body);
       try {
         const username = start.username;
@@ -1364,7 +1408,8 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
         try {
           const expiresAt = nowSecs() + CHALLENGE_TTL_SECS;
           const challenge: StoredChallengeDoc = {
-            id: randomB64(16),
+            // The sealed state opens only under this id (R4 I1, D-067).
+            id: started.challengeId,
             nonce: randomB64(32),
             username,
             purpose: "opaque-login",
@@ -1403,6 +1448,7 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
           stored.purpose,
           stored.expiresAt,
           stored.opaque.state,
+          stored.opaque.recordRev,
           record === null ? undefined : json,
           nowSecs(),
         );
@@ -1454,7 +1500,7 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
         try {
           const expiresAt = nowSecs() + CHALLENGE_TTL_SECS;
           const challenge: StoredChallengeDoc = {
-            id: randomB64(16),
+            id: started.challengeId,
             nonce: randomB64(32),
             username,
             purpose: "opaque-change",
@@ -1501,6 +1547,7 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
           stored.purpose,
           stored.expiresAt,
           stored.opaque.state,
+          stored.opaque.recordRev,
           record === null ? undefined : JSON.stringify(record),
           nowSecs(),
         );
@@ -1528,7 +1575,7 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
     });
 
     // POST /opaque/password/reset/complete (SPEC §9.4, §11, D-064): `password/reset/complete` with
-    // an OPAQUE `upload` (made through `/opaque/register/start` for the link's username).
+    // an OPAQUE `upload` (made through `/opaque/password/reset/start`, R4 C1).
     post("/opaque/password/reset/complete", "opaque_reset_complete", async (body, c, req, res) => {
       // `upload` first: an invalid one is a 400 that does not consume the token (SPEC §8.5).
       const reset: OpaqueResetComplete = ctx.decodeOpaqueResetCompleteRequest(body);

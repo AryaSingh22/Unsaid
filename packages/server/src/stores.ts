@@ -165,6 +165,13 @@ export interface UserStore {
    */
   consumeReset(tokenHash: string, now: string): Promise<string | null>;
   /**
+   * `opaque/password/reset/start` (SPEC §9.4, §11, R4 C1, D-066): the `user_id` a token with
+   * `tokenHash` was issued for, if it is live at `now` (RFC 3339) and bound to an account, as
+   * `consumeReset` would match it; otherwise `null`. **Changes nothing**: the token stays usable
+   * for `reset/complete`. One indexed read.
+   */
+  findResetUser(tokenHash: string, now: string): Promise<string | null>;
+  /**
    * The reset replacement (SPEC §9.4), one atomic compare-and-swap: if the record of `userId`
    * is not a pending record past its deadline at `now` and its `record_rev` is still
    * `expectedRev`, set `salt`, `kdf`, `public_key` from `next`, `mode = "schnorr-v1"`,
@@ -213,11 +220,13 @@ export interface StoredChallengeDoc {
   /** Unix seconds; valid while `now < expiresAt`. */
   expiresAt: number;
   /**
-   * `opaque-login` and `opaque-change` only (D-063, D-064): the server's OPAQUE login state
-   * (base64url) and the `record_rev` read at `opaque/login/start` or
-   * `opaque/password/change/start` (`null` for an unknown username). **The state is secret**: it
-   * holds the expected client MAC, so whoever reads it can finish that login (or, with the
-   * session, that change) until the challenge expires (60 s) or is consumed. Never log it.
+   * `opaque-login` and `opaque-change` only (D-063, D-064): the server's OPAQUE login state and
+   * the `record_rev` read at `opaque/login/start` or `opaque/password/change/start` (`null` for an
+   * unknown username). The state is **sealed** in WASM (base64url of `nonce || ciphertext || tag`,
+   * XChaCha20-Poly1305 under a key derived from `server_secret`, bound to this challenge's `id`,
+   * `purpose`, `username` and `recordRev`; R4 I1, D-067): reading the store does not reveal the
+   * expected client MAC inside, and a state moved to another challenge or edited does not open.
+   * Store all four fields exactly as given. Still never log it.
    */
   opaque?: { state: string; recordRev: number | null };
 }
@@ -255,11 +264,19 @@ export interface SessionStore {
 }
 
 /**
- * Endpoints with a per-IP token bucket (D-041, SPEC §10.4). `opaque/login/start` shares
- * `login_start` and `opaque/register/finish` shares `register`; `opaque/register/start` (an OPRF
- * evaluation) has its own (D-063).
+ * Endpoints with a per-IP token bucket (D-041, SPEC §10.4). `opaque/register/finish` shares
+ * `register`; `opaque/register/start` (an OPRF evaluation) has its own (D-063), and so have
+ * `opaque/password/reset/start` (R4 C1, D-066) and `opaque/login/start` (R4 M2, D-069: an OPAQUE
+ * login also passes `login/start`, so a shared bucket halved OPAQUE logins per address).
  */
-export type IpEndpoint = "register" | "login_start" | "reset_request" | "legacy_login" | "opaque_register_start";
+export type IpEndpoint =
+  | "register"
+  | "login_start"
+  | "reset_request"
+  | "legacy_login"
+  | "opaque_register_start"
+  | "opaque_reset_start"
+  | "opaque_login_start";
 
 /** Per-IP bucket size: `capacity` requests per `periodSecs` (SPEC §10.4). */
 export interface IpRate {

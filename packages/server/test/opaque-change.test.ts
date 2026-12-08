@@ -1,6 +1,6 @@
 // OPAQUE password change and reset on the deployed path (SPEC §9.3, §9.4, §11, S20b, D-064):
 // `/opaque/password/change/start` → `/opaque/password/change` under a session, and
-// `/opaque/register/start` + `/opaque/password/reset/complete`, with the real WASM client
+// `/opaque/password/reset/start` + `/opaque/password/reset/complete` (R4 C1, D-066), with the real WASM client
 // functions and MongoDB stores, next to Schnorr users on the same router.
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -34,6 +34,24 @@ async function upload(h: Harness, username: string, password: string): Promise<s
     const reg = opaqueRegisterStart(pw);
     const r = await h.post("/opaque/register/start", { username, request: reg.message });
     expect(r.status).toBe(200);
+    return opaqueRegisterFinish(reg, pw, REALM, username, (r.body as { response: string }).response);
+  } finally {
+    pw.free();
+  }
+}
+
+/**
+ * The client's `RegistrationUpload` of `password` for `username`, through
+ * `/opaque/password/reset/start` with the reset `token` (R4 C1, D-066): evaluated under the token
+ * account's key, so the upload opens after the reset.
+ */
+async function resetUpload(h: Harness, token: string, username: string, password: string): Promise<string> {
+  const pw = normalizePassword(password);
+  try {
+    const reg = opaqueRegisterStart(pw);
+    const r = await h.post("/opaque/password/reset/start", { token, request: reg.message });
+    expect(r.status).toBe(200);
+    expect(Object.keys(r.body as object)).toEqual(["response"]);
     return opaqueRegisterFinish(reg, pw, REALM, username, (r.body as { response: string }).response);
   } finally {
     pw.free();
@@ -344,7 +362,7 @@ describe("OPAQUE password reset (SPEC §9.4, §11, D-064)", () => {
     await h.db.collection("unsaid_users").updateOne({ username: "alice" }, { $set: { status: "locked" }, $inc: { record_rev: 1 } });
     const link = await resetLink(h, "alice@example.com");
     expect(link.username).toBe("alice");
-    const up = await upload(h, link.username, NEW_PASSWORD);
+    const up = await resetUpload(h, link.token, link.username, NEW_PASSWORD);
     const r = await h.post("/opaque/password/reset/complete", { token: link.token, upload: up }, { cookie });
     expect(r.status).toBe(200);
     expect(r.body).toEqual({ status: "ok" });
@@ -365,7 +383,10 @@ describe("OPAQUE password reset (SPEC §9.4, §11, D-064)", () => {
     expect((await h.register("bob")).status).toBe(202);
     await h.activate("bob");
     const link = await resetLink(h, "bob@example.com");
-    const r = await h.post("/opaque/password/reset/complete", { token: link.token, upload: await upload(h, "bob", NEW_PASSWORD) });
+    const r = await h.post("/opaque/password/reset/complete", {
+      token: link.token,
+      upload: await resetUpload(h, link.token, "bob", NEW_PASSWORD),
+    });
     expect(r.status).toBe(200);
     const rec = await record(h, "bob");
     expect(rec["mode"]).toBe("opaque-v1");
@@ -380,7 +401,7 @@ describe("OPAQUE password reset (SPEC §9.4, §11, D-064)", () => {
     const bad = await h.post("/opaque/password/reset/complete", { token: link.token, upload: Buffer.alloc(192).toString("base64url") });
     expect(bad.status).toBe(400);
     expect((await h.post("/opaque/password/reset/complete", { token: link.token })).status).toBe(400);
-    const up = await upload(h, "alice", NEW_PASSWORD);
+    const up = await resetUpload(h, link.token, "alice", NEW_PASSWORD);
     for (const token of ["short", Buffer.alloc(32, 9).toString("base64url")]) {
       const r = await h.post("/opaque/password/reset/complete", { token, upload: up });
       expect([r.status, r.text]).toEqual([401, UNIFORM_401]);
@@ -394,8 +415,86 @@ describe("OPAQUE password reset (SPEC §9.4, §11, D-064)", () => {
 
   it("the new routes exist only with opaqueServerSetup", async () => {
     const h = await harness();
-    for (const path of ["/opaque/password/change/start", "/opaque/password/change", "/opaque/password/reset/complete"]) {
+    for (const path of [
+      "/opaque/password/change/start",
+      "/opaque/password/change",
+      "/opaque/password/reset/start",
+      "/opaque/password/reset/complete",
+    ]) {
       expect((await h.post(path, {})).status).toBe(404);
     }
+  });
+});
+
+describe("OPAQUE /opaque/password/reset/start (R4 C1, D-066)", () => {
+  it("an upload made through /opaque/register/start for a taken name does not open: only reset/start's does", async () => {
+    const { h } = await signedIn();
+    const link = await resetLink(h, "alice@example.com");
+    // The register route answers a taken name from its fake key: that envelope opens nothing.
+    const viaRegister = await upload(h, "alice", NEW_PASSWORD);
+    expect((await h.post("/opaque/password/reset/complete", { token: link.token, upload: viaRegister })).status).toBe(200);
+    expect(await opens(h, "alice", NEW_PASSWORD)).toBe(false);
+    const link2 = await resetLink(h, "alice@example.com");
+    const up = await resetUpload(h, link2.token, "alice", NEW_PASSWORD);
+    expect((await h.post("/opaque/password/reset/complete", { token: link2.token, upload: up })).status).toBe(200);
+    expect(await opens(h, "alice", NEW_PASSWORD)).toBe(true);
+  });
+
+  it("does not consume the token, and needs a live one: malformed, unknown, used and expired are the uniform 401", async () => {
+    const { h } = await signedIn();
+    const request = opaqueRegisterStart(normalizePassword(NEW_PASSWORD)).message;
+    const link = await resetLink(h, "alice@example.com");
+    // Twice: not consumed.
+    for (let i = 0; i < 2; i++) {
+      expect((await h.post("/opaque/password/reset/start", { token: link.token, request })).status).toBe(200);
+    }
+    for (const token of ["short", Buffer.alloc(32, 9).toString("base64url")]) {
+      const r = await h.post("/opaque/password/reset/start", { token, request });
+      expect([r.status, r.text]).toEqual([401, UNIFORM_401]);
+    }
+    // Body and request first (400), and no username in the body.
+    expect((await h.post("/opaque/password/reset/start", { token: link.token })).status).toBe(400);
+    expect((await h.post("/opaque/password/reset/start", { token: link.token, request: "!!" })).status).toBe(400);
+    expect((await h.post("/opaque/password/reset/start", { token: link.token, request, username: "bob" })).status).toBe(400);
+    expect((await h.post("/opaque/password/reset/start", { token: link.token, request: "AAAA" })).status).toBe(400);
+    // Used: the completed reset kills it.
+    const up = await resetUpload(h, link.token, "alice", NEW_PASSWORD);
+    expect((await h.post("/opaque/password/reset/complete", { token: link.token, upload: up })).status).toBe(200);
+    const used = await h.post("/opaque/password/reset/start", { token: link.token, request });
+    expect([used.status, used.text]).toEqual([401, UNIFORM_401]);
+    // Expired: 15 minutes after the request.
+    const late = await resetLink(h, "alice@example.com");
+    h.clock.t += 15 * 60 * 1000;
+    const expired = await h.post("/opaque/password/reset/start", { token: late.token, request });
+    expect([expired.status, expired.text]).toEqual([401, UNIFORM_401]);
+  });
+
+  it("evaluates under the token's account, not a name of the caller's choosing", async () => {
+    const { h } = await signedIn();
+    // bob is another OPAQUE account; alice's token must not give bob's key.
+    const bobUp = await upload(h, "bob", PASSWORD);
+    expect((await h.post("/opaque/register/finish", { username: "bob", email: "bob@example.com", upload: bobUp })).status).toBe(202);
+    await h.activate("bob");
+    const link = await resetLink(h, "alice@example.com");
+    const up = await resetUpload(h, link.token, "alice", NEW_PASSWORD);
+    expect((await h.post("/opaque/password/reset/complete", { token: link.token, upload: up })).status).toBe(200);
+    expect(await opens(h, "alice", NEW_PASSWORD)).toBe(true);
+    expect(await opens(h, "bob", PASSWORD)).toBe(true);
+  });
+
+  it("has its own per-IP bucket and logs neither a user_ref nor a user_id", async () => {
+    const { h } = await signedIn({ rateLimit: { ip: { capacity: 2, periodSecs: 60 } } });
+    const request = opaqueRegisterStart(normalizePassword(NEW_PASSWORD)).message;
+    const token = Buffer.alloc(32, 9).toString("base64url");
+    const codes: number[] = [];
+    for (let i = 0; i < 3; i++) codes.push((await h.post("/opaque/password/reset/start", { token, request })).status);
+    expect(codes).toEqual([401, 401, 429]);
+    const ev = h.logs.filter((e) => e.event === "opaque_reset_start");
+    expect(ev.map((e) => e.result)).toEqual(["invalid_credentials", "invalid_credentials", "rate_limited"]);
+    for (const e of ev) {
+      expect(e.user_ref).toBeUndefined();
+      expect(e.user_id).toBeUndefined();
+    }
+    expect(JSON.stringify(h.logs)).not.toContain(request);
   });
 });
