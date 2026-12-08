@@ -92,6 +92,17 @@ pub struct PendingReset {
     pub expires_at: Timestamp,
 }
 
+/// An upgrade token as stored (SPEC §9.6 step 3): its hash and deadline, on the `legacy-bcrypt`
+/// record it was issued for (so the token is bound to that `user_id`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PendingUpgrade {
+    /// SHA-256 of the token; the token itself is never stored.
+    pub token_hash: VerificationTokenHash,
+    /// The token is dead from this instant on ([`crate::UPGRADE_TOKEN_TTL_SECS`] after the
+    /// legacy login).
+    pub expires_at: Timestamp,
+}
+
 /// Result of [`UserStore::issue_reset`] (D-052). It decides whether a mail is queued; it must
 /// never change the response.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -238,9 +249,9 @@ pub trait UserStore {
     /// `user_id` exists, is not a pending record past its deadline, and its `record_rev` is still
     /// `expected_rev`, sets `salt`, `kdf` and `public_key` from `new`, `mode = schnorr-v1`,
     /// `record_version` = [`UserRecord::VERSION`], **`status = active`** (from any status),
-    /// increments `record_rev`, sets `updated_at` to `now`, drops any pending verification state
-    /// and legacy (bcrypt) data, and returns `true`. Otherwise changes nothing and returns
-    /// `false` (the caller answers `409 conflict`).
+    /// increments `record_rev`, sets `updated_at` to `now`, drops any pending verification state,
+    /// legacy (bcrypt) data and upgrade token, and returns `true`. Otherwise changes nothing and
+    /// returns `false` (the caller answers `409 conflict`).
     ///
     /// # Errors
     /// [`BackendError`].
@@ -251,6 +262,37 @@ pub trait UserStore {
         new: &NewRecord,
         now: Timestamp,
     ) -> Result<bool, BackendError>;
+
+    /// After a successful `legacy/login` (SPEC §9.6 step 3), one atomic step: if the record of
+    /// `username` is `legacy-bcrypt` and `active`, stores `pending` on it (replacing any earlier
+    /// upgrade token, so at most one is live) and returns `true`. Otherwise changes nothing and
+    /// returns `false` (the record changed since the password was checked: `409`).
+    ///
+    /// # Errors
+    /// [`BackendError`].
+    fn set_upgrade_token(
+        &self,
+        username: &NormalizedUsername,
+        pending: PendingUpgrade,
+        now: Timestamp,
+    ) -> Result<bool, BackendError>;
+
+    /// The token-authorized upgrade (SPEC §9.6 step 4, D-024), **one atomic update**: if the
+    /// record of `username` is `legacy-bcrypt` and `active` and holds an upgrade token with
+    /// `token_hash` that is live at `now`, sets `salt`, `kdf` and `public_key` from `new`,
+    /// `mode = schnorr-v1`, `record_version` = [`UserRecord::VERSION`], increments `record_rev`,
+    /// sets `updated_at` to `now`, **deletes `legacy_hash`** and the token (single use), and
+    /// returns the user's id. Otherwise changes nothing and returns `None` (the uniform `401`).
+    ///
+    /// # Errors
+    /// [`BackendError`].
+    fn upgrade_legacy(
+        &self,
+        username: &NormalizedUsername,
+        token_hash: &VerificationTokenHash,
+        new: &NewRecord,
+        now: Timestamp,
+    ) -> Result<Option<UserId>, BackendError>;
 }
 
 /// Challenges (SPEC §10.7).

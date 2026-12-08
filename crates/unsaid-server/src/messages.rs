@@ -3,19 +3,22 @@
 //! Requests are strict: only a JSON object; unknown, missing or duplicate fields, wrong types and
 //! `null` for an optional field are `400 invalid_request`. Proof fields of `login/finish`,
 //! `password/change` and `upgrade` (`challenge_id`, `commitment`, `response`,
-//! `client_binding`) stay strings here and are decoded by the server, because a bad proof field
-//! in a well-formed body is the uniform 401, not a 400 (SPEC §8.5 exception).
+//! `client_binding`) and the tokens of `verify`, `password/reset/complete` and `upgrade` stay
+//! strings here and are decoded by the server, because a bad proof field or token in a
+//! well-formed body is the uniform 401, not a 400 (SPEC §8.5 exception).
 
 use core::fmt;
 
-use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::de::{self, DeserializeOwned, Deserializer};
+use serde::ser::SerializeStruct;
+use serde::{Deserialize, Serialize, Serializer};
 use unsaid_core::{ChallengeId, KdfParams, Nonce, PublicKey, Salt, Timestamp};
 use zeroize::Zeroize;
 
 use crate::error::{RequestFault, ServerError};
 use crate::record::RecordMode;
 use crate::serde_util::{map_only_serde, some_only};
+use crate::verify::VerificationToken;
 
 /// Decodes a request body (UTF-8 JSON). Any failure is `400 invalid_request`
 /// ([`RequestFault::Malformed`]); the serde message is dropped, never echoed.
@@ -60,7 +63,9 @@ pub struct LoginStartRequest {
 map_only_serde!(LoginStartRequest, "a login start request object");
 
 /// `200 {challenge_id, nonce, salt, kdf, mode, expires_at}` (SPEC §8.4). Real and fake responses
-/// have exactly this shape (SPEC §10.2). `bcrypt` (wrap records) arrives with S18.
+/// have exactly this shape (SPEC §10.2). `bcrypt` (wrap records) arrives with S18. A
+/// `legacy-bcrypt` record answers its mode with the fake template's salt and the default `kdf`
+/// (it has neither), and the challenge goes unused (SPEC §9.6 step 1).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(remote = "Self", deny_unknown_fields)]
 pub struct LoginStartResponse {
@@ -276,11 +281,10 @@ impl Drop for PasswordResetCompleteRequest {
     }
 }
 
-/// `POST /upgrade` `{challenge_id, commitment, response, client_binding?, new}` (SPEC §9.5).
-///
-/// The proof form only: the `upgrade_token` form for `legacy-bcrypt` records arrives with S17
-/// (SPEC §9.6, D-024); until then a body that carries `upgrade_token` is `400`. Decoding,
-/// redaction and wiping are those of [`PasswordChangeRequest`].
+/// The proof form of `POST /upgrade`: `{challenge_id, commitment, response, client_binding?, new}`
+/// (SPEC §9.5). Decoding, redaction and wiping are those of [`PasswordChangeRequest`]. Decoded on
+/// its own it refuses `upgrade_token`; a transport decodes [`UpgradeBody`], which accepts either
+/// form.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(remote = "Self", deny_unknown_fields)]
 pub struct UpgradeRequest {
@@ -320,6 +324,185 @@ impl Drop for UpgradeRequest {
     fn drop(&mut self) {
         self.response.zeroize();
     }
+}
+
+/// The token form of `POST /upgrade`: `{upgrade_token, new}` (SPEC §9.5, §9.6 step 4, D-024),
+/// for a `legacy-bcrypt` record, which has no key to prove. The token stays a string here (a
+/// malformed one in a well-formed body is the uniform 401). `Debug` redacts it and it is wiped
+/// on drop (CLAUDE.md rules 3–4).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
+pub struct UpgradeTokenRequest {
+    /// base64url upgrade token from the `legacy/login` answer.
+    pub upgrade_token: String,
+    /// The upgraded record.
+    pub new: NewRecordPayload,
+}
+
+map_only_serde!(UpgradeTokenRequest, "an upgrade token request object");
+
+impl fmt::Debug for UpgradeTokenRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UpgradeTokenRequest")
+            .field("upgrade_token", &"<redacted>")
+            .field("new", &self.new)
+            .finish()
+    }
+}
+
+impl Drop for UpgradeTokenRequest {
+    fn drop(&mut self) {
+        self.upgrade_token.zeroize();
+    }
+}
+
+/// A `POST /upgrade` body: **either** the proof form **or** the token form, never both, never
+/// neither (SPEC §9.5). One object with the union of both forms' fields is decoded strictly
+/// (unknown, duplicate or `null` fields are refused), then sorted: exactly
+/// `challenge_id`, `commitment`, `response` (and optionally `client_binding`) is the proof form;
+/// exactly `upgrade_token` is the token form; anything else is `400`.
+#[derive(Debug, PartialEq, Eq)]
+pub enum UpgradeBody {
+    /// `{challenge_id, commitment, response, client_binding?, new}`.
+    Proof(UpgradeRequest),
+    /// `{upgrade_token, new}`.
+    Token(UpgradeTokenRequest),
+}
+
+impl UpgradeBody {
+    /// The `new` payload of either form.
+    pub const fn new_payload(&self) -> &NewRecordPayload {
+        match self {
+            Self::Proof(r) => &r.new,
+            Self::Token(r) => &r.new,
+        }
+    }
+}
+
+/// Every field either form may carry (see [`UpgradeBody`]). Private: only [`UpgradeBody`]'s
+/// decoder sees it, and it moves the strings into the form it builds.
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
+struct UpgradeWire {
+    #[serde(default, deserialize_with = "some_only")]
+    challenge_id: Option<String>,
+    #[serde(default, deserialize_with = "some_only")]
+    commitment: Option<String>,
+    #[serde(default, deserialize_with = "some_only")]
+    response: Option<String>,
+    #[serde(default, deserialize_with = "some_only")]
+    client_binding: Option<String>,
+    #[serde(default, deserialize_with = "some_only")]
+    upgrade_token: Option<String>,
+    new: NewRecordPayload,
+}
+
+map_only_serde!(UpgradeWire, "an upgrade request object");
+
+impl<'de> Deserialize<'de> for UpgradeBody {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let w = <UpgradeWire as Deserialize>::deserialize(d)?;
+        let new = w.new;
+        match (
+            w.challenge_id,
+            w.commitment,
+            w.response,
+            w.client_binding,
+            w.upgrade_token,
+        ) {
+            (Some(challenge_id), Some(commitment), Some(response), client_binding, None) => {
+                Ok(Self::Proof(UpgradeRequest {
+                    challenge_id,
+                    commitment,
+                    response,
+                    client_binding,
+                    new,
+                }))
+            }
+            (None, None, None, None, Some(upgrade_token)) => {
+                Ok(Self::Token(UpgradeTokenRequest { upgrade_token, new }))
+            }
+            (_, _, mut response, _, mut upgrade_token) => {
+                // Mixed or incomplete: wipe the secret-bearing strings before refusing.
+                if let Some(r) = response.as_mut() {
+                    r.zeroize();
+                }
+                if let Some(t) = upgrade_token.as_mut() {
+                    t.zeroize();
+                }
+                Err(de::Error::custom(
+                    "upgrade body is neither the proof form nor the token form",
+                ))
+            }
+        }
+    }
+}
+
+/// `POST /legacy/login` `{username, password}` (SPEC §9.6 step 2): the one request in which a
+/// password travels, once, for an imported account. The password is the raw string as typed
+/// (no normalization: the legacy hash was computed over the raw bytes, SPEC §5). `Debug` redacts
+/// it and it is wiped on drop (CLAUDE.md rules 3–4). No `Clone`.
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
+pub struct LegacyLoginRequest {
+    /// Username as typed.
+    pub username: String,
+    /// The password as typed.
+    pub password: String,
+}
+
+map_only_serde!(LegacyLoginRequest, "a legacy login request object");
+
+impl fmt::Debug for LegacyLoginRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LegacyLoginRequest")
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .finish()
+    }
+}
+
+impl Drop for LegacyLoginRequest {
+    fn drop(&mut self) {
+        self.password.zeroize();
+    }
+}
+
+/// The `upgrade` offer of a `legacy/login` success (SPEC §9.6 step 3):
+/// `{kdf, upgrade_token, expires_at, mode}`. `kdf` (the server's current default) and `mode`
+/// (`schnorr-v1`) are what the upgraded record must have. The token is a secret: `Debug` is
+/// redacted, it is serialized only into the response body, and it is wiped on drop.
+#[derive(Debug)]
+pub struct LegacyUpgradeOffer {
+    /// The server's current default KDF parameters.
+    pub kdf: KdfParams,
+    /// The single-use upgrade token (its SHA-256 is stored, bound to the user).
+    pub upgrade_token: VerificationToken,
+    /// Informational expiry (SPEC §8.5).
+    pub expires_at: Timestamp,
+    /// Always `schnorr-v1`.
+    pub mode: RecordMode,
+}
+
+impl Serialize for LegacyUpgradeOffer {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let token = self.upgrade_token.to_base64();
+        let mut st = s.serialize_struct("LegacyUpgradeOffer", 4)?;
+        st.serialize_field("kdf", &self.kdf)?;
+        st.serialize_field("upgrade_token", token.as_str())?;
+        st.serialize_field("expires_at", &self.expires_at)?;
+        st.serialize_field("mode", &self.mode)?;
+        st.end()
+    }
+}
+
+/// `200 {"status":"ok", upgrade}`, the `legacy/login` success body (SPEC §8.4, §9.6 step 3).
+#[derive(Debug, Serialize)]
+pub struct LegacyLoginResponse<'a> {
+    /// Always `"ok"`.
+    pub status: &'static str,
+    /// The token-authorized upgrade offer.
+    pub upgrade: &'a LegacyUpgradeOffer,
 }
 
 /// The `upgrade` offer of a `login/finish` success (SPEC §9.5, OQ-17):

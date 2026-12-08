@@ -13,9 +13,9 @@ use unsaid_core::{NewRecord, NormalizedUsername, Timestamp};
 use unsaid_server::{
     AuthFault, BackendError, InMemoryChallengeStore, InMemoryRateLimiter, InMemoryUserStore,
     ManualClock, NormalizedEmail, PasswordResetCompleteRequest, PasswordResetRequest, PendingReset,
-    PendingVerification, RESET_MAIL_WINDOW_SECS, RESET_MAILS_PER_WINDOW, RESET_TTL_SECS,
-    RegisterOutcome, RequestFault, ResetIssue, ResetMail, Server, ServerError, ServerSecret,
-    Status, UserId, UserRecord, UserStore, VerificationTokenHash,
+    PendingUpgrade, PendingVerification, RESET_MAIL_WINDOW_SECS, RESET_MAILS_PER_WINDOW,
+    RESET_TTL_SECS, RegisterOutcome, RequestFault, ResetIssue, ResetMail, Server, ServerError,
+    ServerSecret, Status, UserId, UserRecord, UserStore, VerificationTokenHash,
 };
 
 /// Alice after a reset: same username, new password, new salt.
@@ -101,7 +101,11 @@ fn reset_replaces_the_record_and_only_the_new_password_logs_in() {
     let after = record(&s, &ALICE.username);
     assert_eq!(
         (after.salt, after.kdf, after.public_key),
-        (ALICE_NEW.salt, ALICE_NEW.kdf, ALICE_NEW.pk)
+        (
+            Some(ALICE_NEW.salt),
+            Some(ALICE_NEW.kdf),
+            Some(ALICE_NEW.pk)
+        )
     );
     assert_eq!(after.status, Status::Active);
     assert_eq!(after.record_rev, before.record_rev + 1);
@@ -219,7 +223,7 @@ fn reset_activates_a_pending_account_and_kills_its_verification_link() {
     s.reset_complete(&complete(&mail, &ALICE_NEW)).unwrap();
     let after = record(&s, &ALICE.username);
     assert_eq!(after.status, Status::Active);
-    assert_eq!(after.public_key, ALICE_NEW.pk);
+    assert_eq!(after.public_key, Some(ALICE_NEW.pk));
     // SPEC §9.1 step 7: the mailbox is proven; the old verification link is dead.
     let e = s.verify(&common::verify_request(&reg.mail)).unwrap_err();
     assert_eq!(auth_fault(e), AuthFault::UnknownToken);
@@ -400,6 +404,25 @@ impl UserStore for LockBeforeSwap {
         }
         self.0.reset_credentials(user_id, expected_rev, new, now)
     }
+
+    fn set_upgrade_token(
+        &self,
+        username: &NormalizedUsername,
+        pending: PendingUpgrade,
+        now: Timestamp,
+    ) -> Result<bool, BackendError> {
+        self.0.set_upgrade_token(username, pending, now)
+    }
+
+    fn upgrade_legacy(
+        &self,
+        username: &NormalizedUsername,
+        token_hash: &VerificationTokenHash,
+        new: &NewRecord,
+        now: Timestamp,
+    ) -> Result<Option<UserId>, BackendError> {
+        self.0.upgrade_legacy(username, token_hash, new, now)
+    }
 }
 
 #[test]
@@ -419,7 +442,7 @@ fn a_lost_swap_is_409_and_the_token_stays_consumed() {
     assert_eq!(e, ServerError::Conflict);
     let after = record(&s, &ALICE.username);
     assert_eq!(after.status, Status::Locked);
-    assert_ne!(after.public_key, ALICE_NEW.pk);
+    assert_ne!(after.public_key, Some(ALICE_NEW.pk));
     let e = s.reset_complete(&complete(&mail, &ALICE_NEW)).unwrap_err();
     assert_eq!(auth_fault(e), AuthFault::UnknownResetToken);
 }

@@ -18,9 +18,12 @@
 //! attempt, [`ServerContext::verify_change_proof`], lock or clear, then the compare-and-swap.
 //! A `login/finish` success then asks [`ServerContext::upgrade_params`] whether to offer an
 //! upgrade (SPEC §9.5). For `upgrade`: [`ServerContext::decode_upgrade_request`] (the `new`
-//! payload first), the session, consume the challenge, [`ServerContext::check_upgrade_challenge`],
-//! count the attempt, [`ServerContext::verify_upgrade_proof`], lock or clear, then the
-//! compare-and-swap.
+//! payload first, then the form: proof or token), the session; for the proof form consume the
+//! challenge, [`ServerContext::check_upgrade_challenge`], count the attempt,
+//! [`ServerContext::verify_upgrade_proof`], lock or clear, then the compare-and-swap; for the
+//! token form ([`Upgrade::token_hash`], hashed here) one atomic consume-and-swap in the store.
+//! For `legacy/login` (SPEC §9.6): [`decode_legacy_login_request`] (the password stays in
+//! WASM), count the attempt, [`ServerContext::verify_legacy_login`], lock or clear.
 //! For `password/reset/complete` (SPEC §9.4): [`ServerContext::decode_reset_complete_request`]
 //! (the `new` payload first, then the token, hashed here), consume the token, read the record,
 //! then the compare-and-swap.
@@ -41,14 +44,15 @@ use unsaid_core::{
     ChallengeId, KdfParams, NormalizedUsername, PublicKey, Salt, Timestamp, normalize_username,
 };
 use unsaid_server::{
-    AuthFault, Challenge, ChallengePurpose, InternalFault, LOCK_AFTER_FAILURES, LoginFinishRequest,
-    LoginStartRequest, NewRecordPayload, NormalizedEmail, PasswordChangeRequest,
-    PasswordChangeStartRequest, PasswordResetCompleteRequest, PasswordResetRequest, RecordMode,
-    RegisterRequest, RequestFault, ServerConfig, ServerError, ServerSecret, Status, UpgradeRequest,
-    UserId, UserRecord, VerificationTokenHash, VerifyRequest, check_challenge, check_new_record,
-    check_upgrade_record, decode_change_proof, decode_login_proof, decode_request,
-    decode_reset_token, decode_upgrade_proof, decode_verify_token, upgrade_due,
-    verify_change_proof, verify_login_proof, verify_upgrade_proof,
+    AuthFault, Challenge, ChallengePurpose, InternalFault, LOCK_AFTER_FAILURES, LegacyLoginRequest,
+    LoginFinishRequest, LoginStartRequest, NewRecordPayload, NormalizedEmail,
+    PasswordChangeRequest, PasswordChangeStartRequest, PasswordResetCompleteRequest,
+    PasswordResetRequest, RecordMode, RegisterRequest, RequestFault, ServerConfig, ServerError,
+    ServerSecret, Status, UpgradeBody, UpgradeRequest, UserId, UserRecord, VerificationTokenHash,
+    VerifyRequest, check_challenge, check_new_record, check_upgrade_record, decode_change_proof,
+    decode_login_proof, decode_request, decode_reset_token, decode_upgrade_proof,
+    decode_upgrade_token, decode_verify_token, start_params, upgrade_due, verify_change_proof,
+    verify_legacy_login, verify_login_proof, verify_upgrade_proof,
 };
 use wasm_bindgen::prelude::wasm_bindgen;
 use zeroize::Zeroizing;
@@ -193,29 +197,111 @@ impl PasswordChange {
     }
 }
 
+/// The form of a decoded `upgrade` body and what it carries (SPEC §9.5).
+enum UpgradeForm {
+    /// The proof form; the proof fields stay inside the request.
+    Proof {
+        req: Box<UpgradeRequest>,
+        challenge_id: ChallengeId,
+    },
+    /// The token form, reduced to the token's hash (the token itself was wiped).
+    Token { token_hash: VerificationTokenHash },
+}
+
 /// A strictly decoded `upgrade` body (SPEC §9.5) whose `new` payload passed the KDF window and
-/// reaches the current default, with its decoded challenge id. The proof fields stay inside;
-/// [`ServerContext::verify_upgrade_proof`] decodes them.
+/// reaches the current default: the proof form with its decoded challenge id (the proof fields
+/// stay inside; [`ServerContext::verify_upgrade_proof`] decodes them), or the token form (SPEC
+/// §9.6 step 4) reduced to the token's hash.
 #[wasm_bindgen]
 pub struct Upgrade {
-    req: UpgradeRequest,
+    form: UpgradeForm,
+    new_payload: NewRecordPayload,
     new: NewRecord,
-    challenge_id: ChallengeId,
 }
 
 #[wasm_bindgen]
 impl Upgrade {
-    /// The canonical base64url challenge id to consume.
+    /// `"proof"` or `"token"`.
+    #[wasm_bindgen(getter)]
+    pub fn form(&self) -> String {
+        match self.form {
+            UpgradeForm::Proof { .. } => "proof".to_owned(),
+            UpgradeForm::Token { .. } => "token".to_owned(),
+        }
+    }
+
+    /// The canonical base64url challenge id to consume (proof form). Throws `500` (no status)
+    /// for the token form: a transport bug.
     #[wasm_bindgen(getter, js_name = challengeId)]
-    pub fn challenge_id(&self) -> String {
-        self.challenge_id.to_base64()
+    pub fn challenge_id(&self) -> Result<String, WasmError> {
+        match &self.form {
+            UpgradeForm::Proof { challenge_id, .. } => Ok(challenge_id.to_base64()),
+            UpgradeForm::Token { .. } => Err(invariant()),
+        }
+    }
+
+    /// base64url SHA-256 of the upgrade token: the stored lookup key to consume (token form).
+    /// Throws `500` for the proof form.
+    #[wasm_bindgen(getter, js_name = tokenHash)]
+    pub fn token_hash(&self) -> Result<String, WasmError> {
+        match &self.form {
+            UpgradeForm::Token { token_hash } => Ok(token_hash.to_base64()),
+            UpgradeForm::Proof { .. } => Err(invariant()),
+        }
     }
 
     /// The validated new record as canonical JSON `{"salt","kdf","public_key"}`, for the swap.
     #[wasm_bindgen(getter, js_name = newRecord)]
     pub fn new_record(&self) -> Result<String, WasmError> {
-        serde_json::to_string(&self.req.new).map_err(|_| invariant())
+        serde_json::to_string(&self.new_payload).map_err(|_| invariant())
     }
+}
+
+impl Upgrade {
+    /// The proof-form request, or `500` for the token form.
+    fn proof_request(&self) -> Result<(&UpgradeRequest, &ChallengeId), WasmError> {
+        match &self.form {
+            UpgradeForm::Proof { req, challenge_id } => Ok((req.as_ref(), challenge_id)),
+            UpgradeForm::Token { .. } => Err(invariant()),
+        }
+    }
+}
+
+/// A strictly decoded `legacy/login` body (SPEC §9.6 step 2) with its normalized username. The
+/// password stays inside (wiped when the handle is freed); only
+/// [`ServerContext::verify_legacy_login`] reads it.
+#[wasm_bindgen]
+pub struct LegacyLogin {
+    req: LegacyLoginRequest,
+    username: NormalizedUsername,
+}
+
+#[wasm_bindgen]
+impl LegacyLogin {
+    /// The normalized username (the rate-limit and record key).
+    #[wasm_bindgen(getter)]
+    pub fn username(&self) -> String {
+        self.username.as_str().to_owned()
+    }
+}
+
+/// Decodes a `legacy/login` body (UTF-8 JSON bytes, SPEC §9.6) in the order of
+/// `Server::legacy_login`: strict body, then username normalization (both `400`). Takes the
+/// bytes by value and wipes them here; the caller should wipe its own copies of the body.
+#[wasm_bindgen(js_name = decodeLegacyLoginRequest)]
+pub fn decode_legacy_login_request(body: Vec<u8>) -> Result<LegacyLogin, WasmError> {
+    let body = Zeroizing::new(body);
+    let req: LegacyLoginRequest = decode_request(&body)?;
+    let username = normalize_username(&req.username)
+        .map_err(|e| ServerError::InvalidRequest(RequestFault::Username(e)))?;
+    Ok(LegacyLogin { req, username })
+}
+
+/// How long an upgrade token lives, in seconds (5 min, SPEC §9.6 step 3). The transport stores
+/// `now + upgradeTokenTtlSecs()` as the token's deadline.
+#[wasm_bindgen(js_name = upgradeTokenTtlSecs)]
+pub fn upgrade_token_ttl_secs() -> f64 {
+    unsaid_server::UPGRADE_TOKEN_TTL_SECS as f64
 }
 
 /// The upgrade offer's parameters besides the challenge (SPEC §9.5, OQ-17).
@@ -450,6 +536,40 @@ impl ServerContext {
         Ok(Self { config, secret })
     }
 
+    /// Sets the bcrypt cost of the `legacy/login` dummy hash (SPEC §9.6 step 2: the cost of the
+    /// imported hashes; default 12). Throws `invalid_config` outside `4..=16` (D-054).
+    #[wasm_bindgen(js_name = setLegacyDummyCost)]
+    pub fn set_legacy_dummy_cost(&mut self, cost: u32) -> Result<(), WasmError> {
+        self.config = self.config.clone().with_legacy_dummy_cost(cost)?;
+        Ok(())
+    }
+
+    /// The `legacy/login` check (SPEC §9.6 step 2, run after the attempt was counted): one
+    /// bcrypt of the request's password against `record` (the stored record JSON, or
+    /// `undefined` for an unknown username), with equal work (`unsaid_server::verify_legacy_login`:
+    /// the dummy hash for unknown and non-legacy users; one record parse on both paths, as for
+    /// login). Returns the user id (base64url) on success.
+    ///
+    /// Throws the uniform `401` for every failure (wrong password, unknown user, a record that
+    /// is not `legacy-bcrypt` or not active), and `500` if `record` does not decode or belongs to
+    /// another username.
+    #[wasm_bindgen(js_name = verifyLegacyLogin)]
+    pub fn verify_legacy_login(
+        &self,
+        login: &LegacyLogin,
+        record: Option<String>,
+    ) -> Result<String, WasmError> {
+        let (record, exists) = self.load_record(&login.username, record.as_deref())?;
+        let user_id = verify_legacy_login(
+            &self.config,
+            &self.secret,
+            &login.username,
+            &login.req,
+            exists.then_some(&record),
+        )?;
+        Ok(user_id.to_base64())
+    }
+
     /// The record an unknown `username` is answered and verified against: fake salt, default
     /// KDF, `X_dummy` (SPEC §10.2), a fixed placeholder for everything else. Never stored.
     pub(crate) fn template_record(
@@ -461,10 +581,12 @@ impl ServerContext {
             mode: RecordMode::SchnorrV1,
             username: username.clone(),
             user_id: UserId::from_bytes([0; UserId::LEN]),
-            salt: self.secret.fake_salt(username)?,
-            kdf: *self.config.default_kdf(),
-            public_key: PublicKey::from_point(self.secret.dummy_key(username)?)
-                .map_err(|_| invariant())?,
+            salt: Some(self.secret.fake_salt(username)?),
+            kdf: Some(*self.config.default_kdf()),
+            public_key: Some(
+                PublicKey::from_point(self.secret.dummy_key(username)?).map_err(|_| invariant())?,
+            ),
+            legacy_hash: None,
             email: NormalizedEmail::parse(TEMPLATE_EMAIL).ok_or_else(invariant)?,
             status: Status::PendingVerification,
             record_rev: 0,
@@ -494,7 +616,8 @@ impl ServerContext {
 
     /// The `salt`, `kdf` and `mode` that `login/start` answers for `username` (SPEC §8.4,
     /// §10.2), as JSON: the stored `record`'s (its JSON, as read from the database), or the fake
-    /// template's when `record` is `undefined`. Equal work on both paths (module docs).
+    /// template's when `record` is `undefined`. A `legacy-bcrypt` record answers its mode with
+    /// the template's salt and `kdf` (SPEC §9.6 step 1). Equal work on both paths (module docs).
     ///
     /// Throws `400` if the username fails normalization, `500` if `record` does not decode or
     /// belongs to another username.
@@ -507,11 +630,9 @@ impl ServerContext {
         let username = normalize_username(username)
             .map_err(|e| ServerError::InvalidRequest(RequestFault::Username(e)))?;
         let (record, _) = self.load_record(&username, record.as_deref())?;
-        let out = LoginStartParams {
-            salt: record.salt,
-            kdf: record.kdf,
-            mode: record.mode,
-        };
+        let fake_salt = self.secret.fake_salt(&username)?;
+        let (salt, kdf, mode) = start_params(&self.config, fake_salt, Some(&record));
+        let out = LoginStartParams { salt, kdf, mode };
         serde_json::to_string(&out).map_err(|_| invariant())
     }
 
@@ -718,20 +839,34 @@ impl ServerContext {
             .map_err(|_| invariant())
     }
 
-    /// Decodes an `upgrade` body (UTF-8 JSON bytes, SPEC §9.5) in the order of `Server::upgrade`:
-    /// strict body including `new` (`400`; an `upgrade_token` is `400` until S17), the KDF
-    /// window of `new` and its costs against the current default (`400`, SPEC §8.5: before the
-    /// challenge is touched, D-053), then the challenge id (`401`).
+    /// Decodes an `upgrade` body (UTF-8 JSON bytes, SPEC §9.5) in the order of `Server::upgrade`
+    /// and `Server::upgrade_with_token`: strict body including `new`, exactly one of the proof
+    /// form and the token form (`400`), the KDF window of `new` and its costs against the current
+    /// default (`400`, SPEC §8.5: before the challenge or token is touched, D-053), then the
+    /// challenge id or the token, strictly decoded (`401`). The token is hashed here and wiped;
+    /// it never reaches JS.
     #[wasm_bindgen(js_name = decodeUpgradeRequest)]
     pub fn decode_upgrade_request(&self, body: &[u8]) -> Result<Upgrade, WasmError> {
-        let req: UpgradeRequest = decode_request(body)?;
-        let new = check_upgrade_record(&self.config, &req.new)?;
-        let challenge_id = ChallengeId::from_base64(&req.challenge_id)
-            .map_err(|_| ServerError::from(AuthFault::MalformedChallengeId))?;
+        let body: UpgradeBody = decode_request(body)?;
+        let new = check_upgrade_record(&self.config, body.new_payload())?;
+        let new_payload = *body.new_payload();
+        let form = match body {
+            UpgradeBody::Proof(req) => {
+                let challenge_id = ChallengeId::from_base64(&req.challenge_id)
+                    .map_err(|_| ServerError::from(AuthFault::MalformedChallengeId))?;
+                UpgradeForm::Proof {
+                    req: Box::new(req),
+                    challenge_id,
+                }
+            }
+            UpgradeBody::Token(req) => UpgradeForm::Token {
+                token_hash: decode_upgrade_token(&req)?,
+            },
+        };
         Ok(Upgrade {
-            req,
+            form,
+            new_payload,
             new,
-            challenge_id,
         })
     }
 
@@ -745,9 +880,10 @@ impl ServerContext {
         username: &str,
         now: f64,
     ) -> Result<(), WasmError> {
+        let (_, challenge_id) = upgrade.proof_request()?;
         check_session_challenge(
             challenge,
-            &upgrade.challenge_id,
+            challenge_id,
             username,
             ChallengePurpose::Upgrade,
             now,
@@ -768,14 +904,15 @@ impl ServerContext {
     ) -> Result<String, WasmError> {
         let username = stored_username(username)?;
         let challenge = &challenge.0;
+        let (req, challenge_id) = upgrade.proof_request()?;
         recheck_challenge(
             challenge,
-            &upgrade.challenge_id,
+            challenge_id,
             &username,
             ChallengePurpose::Upgrade,
         )?;
         let (record, exists) = self.load_record(&username, record.as_deref())?;
-        let proof = decode_upgrade_proof(&self.config, &upgrade.req)?;
+        let proof = decode_upgrade_proof(&self.config, req)?;
         let verified = verify_upgrade_proof(
             &self.config,
             &self.secret,

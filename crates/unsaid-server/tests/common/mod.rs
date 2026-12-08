@@ -6,8 +6,8 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::sync::LazyLock;
 
 use unsaid_core::{
-    KdfParams, KdfWindow, NewRecord, NormalizedUsername, ProofContext, PublicKey, Purpose, Salt,
-    SecretKey, Timestamp, WEB_UNBOUND, derive_keypair, kdf_v1, normalize_password,
+    KdfParams, KdfWindow, Mode, NewRecord, NormalizedUsername, ProofContext, PublicKey, Purpose,
+    Salt, SecretKey, Timestamp, WEB_UNBOUND, derive_keypair, kdf_v1, normalize_password,
     normalize_username, prove,
 };
 use unsaid_server::{
@@ -152,7 +152,7 @@ impl Client {
             Purpose::Login,
             REALM,
             &self.username,
-            start.mode.proof_mode(),
+            start.mode.proof_mode().unwrap_or(Mode::SchnorrV1),
             transcript_binding,
             start.challenge_id,
             start.nonce,
@@ -192,7 +192,7 @@ impl Client {
             purpose,
             REALM,
             &self.username,
-            start.mode.proof_mode(),
+            start.mode.proof_mode().unwrap_or(Mode::SchnorrV1),
             binding.map_or(WEB_UNBOUND, str::as_bytes),
             start.challenge_id,
             start.nonce,
@@ -252,7 +252,7 @@ pub fn unknown_finish_request(typed: &str, start: &LoginStartResponse) -> LoginF
         Purpose::Login,
         REALM,
         &username,
-        start.mode.proof_mode(),
+        start.mode.proof_mode().unwrap(),
         WEB_UNBOUND,
         start.challenge_id,
         start.nonce,

@@ -10,16 +10,18 @@ use unsaid_core::{ChallengeId, NewRecord, NormalizedUsername, Timestamp};
 use crate::record::{NormalizedEmail, RecordMode, Status, UserId, UserRecord};
 use crate::reset::{RESET_MAIL_WINDOW_SECS, RESET_MAILS_PER_WINDOW};
 use crate::store::{
-    BackendError, Challenge, ChallengeStore, Clock, PendingReset, PendingVerification,
-    RegisterOutcome, ResetIssue, UserStore,
+    BackendError, Challenge, ChallengeStore, Clock, PendingReset, PendingUpgrade,
+    PendingVerification, RegisterOutcome, ResetIssue, UserStore,
 };
 use crate::verify::VerificationTokenHash;
 
-/// A stored record and, while it is pending, its verification state.
+/// A stored record and, while it is pending, its verification state; for a `legacy-bcrypt`
+/// record after a legacy login, its upgrade token (SPEC §9.6).
 #[derive(Debug)]
 struct Row {
     record: UserRecord,
     pending: Option<PendingVerification>,
+    upgrade: Option<PendingUpgrade>,
 }
 
 impl Row {
@@ -112,6 +114,36 @@ impl InMemoryUserStore {
             .map(|r| r.record.status = status)
             .is_some())
     }
+
+    /// Stores an imported `legacy-bcrypt` record (SPEC §9.6 "imported legacy accounts"), for
+    /// tests and single-process importers. Refuses (returns `false`, stores nothing) a record of
+    /// another mode, or one whose username, email or id is already taken.
+    ///
+    /// # Errors
+    /// [`BackendError::UserStore`] if the lock is poisoned.
+    pub fn import_legacy(&self, record: UserRecord) -> Result<bool, BackendError> {
+        let mut users = self.users.lock().map_err(|_| BackendError::UserStore)?;
+        if record.mode != RecordMode::LegacyBcrypt
+            || users.by_name.contains_key(&record.username)
+            || users.by_email.contains_key(&record.email)
+            || users.by_id.contains_key(&record.user_id)
+        {
+            return Ok(false);
+        }
+        users
+            .by_email
+            .insert(record.email.clone(), record.username.clone());
+        users.by_id.insert(record.user_id, record.username.clone());
+        users.by_name.insert(
+            record.username.clone(),
+            Row {
+                record,
+                pending: None,
+                upgrade: None,
+            },
+        );
+        Ok(true)
+    }
 }
 
 impl UserStore for InMemoryUserStore {
@@ -162,6 +194,7 @@ impl UserStore for InMemoryUserStore {
             Row {
                 record,
                 pending: Some(pending),
+                upgrade: None,
             },
         );
         Ok(RegisterOutcome::Created)
@@ -222,9 +255,11 @@ impl UserStore for InMemoryUserStore {
         if r.record.status != Status::Active || r.record.record_rev != expected_rev {
             return Ok(false);
         }
-        r.record.salt = new.salt;
-        r.record.kdf = new.kdf;
-        r.record.public_key = new.public_key;
+        r.record.salt = Some(new.salt);
+        r.record.kdf = Some(new.kdf);
+        r.record.public_key = Some(new.public_key);
+        r.record.legacy_hash = None;
+        r.upgrade = None;
         r.record.mode = RecordMode::SchnorrV1;
         r.record.record_version = UserRecord::VERSION;
         r.record.record_rev = r.record.record_rev.wrapping_add(1);
@@ -340,9 +375,12 @@ impl UserStore for InMemoryUserStore {
         if r.expired(now) || r.record.record_rev != expected_rev {
             return Ok(false);
         }
-        r.record.salt = new.salt;
-        r.record.kdf = new.kdf;
-        r.record.public_key = new.public_key;
+        r.record.salt = Some(new.salt);
+        r.record.kdf = Some(new.kdf);
+        r.record.public_key = Some(new.public_key);
+        // Legacy data and any upgrade token go with the old mode (SPEC §9.4).
+        r.record.legacy_hash = None;
+        r.upgrade = None;
         r.record.mode = RecordMode::SchnorrV1;
         r.record.record_version = UserRecord::VERSION;
         r.record.status = Status::Active;
@@ -354,6 +392,56 @@ impl UserStore for InMemoryUserStore {
             users.by_token.remove(&p.token_hash);
         }
         Ok(true)
+    }
+
+    fn set_upgrade_token(
+        &self,
+        username: &NormalizedUsername,
+        pending: PendingUpgrade,
+        _now: Timestamp,
+    ) -> Result<bool, BackendError> {
+        let mut users = self.users.lock().map_err(|_| BackendError::UserStore)?;
+        match users.by_name.get_mut(username) {
+            Some(r)
+                if r.record.mode == RecordMode::LegacyBcrypt
+                    && r.record.status == Status::Active =>
+            {
+                r.upgrade = Some(pending);
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    fn upgrade_legacy(
+        &self,
+        username: &NormalizedUsername,
+        token_hash: &VerificationTokenHash,
+        new: &NewRecord,
+        now: Timestamp,
+    ) -> Result<Option<UserId>, BackendError> {
+        let mut users = self.users.lock().map_err(|_| BackendError::UserStore)?;
+        let Some(r) = users.by_name.get_mut(username) else {
+            return Ok(None);
+        };
+        let live = r.record.mode == RecordMode::LegacyBcrypt
+            && r.record.status == Status::Active
+            && r.upgrade
+                .is_some_and(|u| u.token_hash == *token_hash && now < u.expires_at);
+        if !live {
+            return Ok(None);
+        }
+        // One step: consume the token, swap to schnorr-v1, delete the bcrypt hash (SPEC §9.6).
+        r.upgrade = None;
+        r.record.legacy_hash = None;
+        r.record.salt = Some(new.salt);
+        r.record.kdf = Some(new.kdf);
+        r.record.public_key = Some(new.public_key);
+        r.record.mode = RecordMode::SchnorrV1;
+        r.record.record_version = UserRecord::VERSION;
+        r.record.record_rev = r.record.record_rev.wrapping_add(1);
+        r.record.updated_at = now;
+        Ok(Some(r.record.user_id))
     }
 }
 

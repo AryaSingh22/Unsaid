@@ -111,7 +111,7 @@ fn upgrade_request_with(
         purpose,
         REALM,
         &signer.username,
-        RecordMode::SchnorrV1.proof_mode(),
+        RecordMode::SchnorrV1.proof_mode().unwrap(),
         WEB_UNBOUND,
         offer.challenge_id,
         offer.nonce,
@@ -138,7 +138,7 @@ fn an_old_record_is_upgraded_on_login_and_the_next_login_uses_the_new_params() {
     let s = raised(InMemoryRateLimiter::default());
     register_active(&s, &ALICE);
     let before = record(&s);
-    assert_eq!(before.kdf, kdf_v1());
+    assert_eq!(before.kdf, Some(kdf_v1()));
 
     // Login with the old parameters; the success carries the offer (SPEC §9.5, OQ-17).
     let st = s.login_start(IP, &ALICE.start_request()).unwrap();
@@ -174,7 +174,7 @@ fn an_old_record_is_upgraded_on_login_and_the_next_login_uses_the_new_params() {
     let after = record(&s);
     assert_eq!(
         (after.salt, after.kdf, after.public_key),
-        (ALICE_V2.salt, KDF_V2, ALICE_V2.pk)
+        (Some(ALICE_V2.salt), Some(KDF_V2), Some(ALICE_V2.pk))
     );
     assert_eq!(after.mode, RecordMode::SchnorrV1);
     assert_eq!(after.record_version, UserRecord::VERSION);
@@ -223,20 +223,20 @@ fn upgrade_due_compares_every_cost_with_the_default() {
     let mut r = record(&s);
     let cfg = s.config();
     assert!(upgrade_due(cfg, &r), "kdf_v1 is below t = 3");
-    r.kdf = KDF_V2;
+    r.kdf = Some(KDF_V2);
     assert!(!upgrade_due(cfg, &r), "equal to the default");
-    r.kdf = KdfParams {
+    r.kdf = Some(KdfParams {
         m_kib: 65536,
         t: 4,
         p: 2,
         ..KDF_V2
-    };
+    });
     assert!(!upgrade_due(cfg, &r), "every cost above the default");
-    r.kdf = KdfParams {
+    r.kdf = Some(KdfParams {
         m_kib: 65536,
         t: 2,
         ..KDF_V2
-    };
+    });
     assert!(
         upgrade_due(cfg, &r),
         "more memory does not make up for fewer passes"

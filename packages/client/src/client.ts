@@ -1,20 +1,28 @@
 /**
- * `createUnsaidClient()` (SPEC §15.1): registration, login (with the record upgrade of SPEC §9.5),
- * password change and password reset over the SPEC §8.4 messages.
+ * `createUnsaidClient()` (SPEC §15.1): registration, login (with the record upgrade of SPEC §9.5
+ * and the lazy bcrypt migration of SPEC §9.6), password change and password reset over the
+ * SPEC §8.4 messages.
  *
  * The password goes to the Web Worker in the very first step (`prepare`), before any network
- * request, and the main thread keeps no reference to it afterwards. JavaScript strings cannot
- * be wiped (D-034 (b)): the caller's copy and the structured-clone copy live until garbage
- * collection. Inside the worker the password exists only as a WASM handle that is zeroized
- * right after Argon2 (SPEC §6).
+ * request, and the main thread keeps no reference to it afterwards — with one exception: `login`
+ * holds the caller's string until `login/start` answers, because an imported `legacy-bcrypt`
+ * account needs it sent once, as typed, to `legacy/login` (SPEC §9.6, §2.4, D-054). For every
+ * other account the reference is dropped unused. JavaScript strings cannot be wiped
+ * (D-034 (b)): the caller's copy and the structured-clone copy live until garbage collection.
+ * Inside the worker the password exists only as a WASM handle that is zeroized right after
+ * Argon2 (SPEC §6).
  */
 
 import { EngineError, type Prepared } from "./engine";
 import { UnsaidClientError, toErrorCode, type UnsaidErrorCode } from "./errors";
 import { WorkerEngine, type WorkerLike } from "./rpc";
 import {
+  LEGACY_MODE,
+  SUPPORTED_MODE,
   decodeChangePassword,
   decodeCompleteReset,
+  decodeLegacyLogin,
+  decodeLegacyUpgradeOffer,
   decodeLoginFinish,
   decodeLoginStart,
   decodeRegister,
@@ -132,6 +140,13 @@ export interface UnsaidClient {
    * `upgrade` under the new session. The password and the old key stay in the worker until
    * `login/finish` answers, and are wiped after. An upgrade that fails changes nothing (the
    * record stays, and the offer comes again at the next login) and does not fail the login.
+   *
+   * An imported account not yet migrated (`login/start` answers `legacy-bcrypt`, SPEC §9.6)
+   * logs in once with `legacy/login`, which sends the password as typed over TLS (the one
+   * exception to "never sent", §2.4). On success the client derives the account's first Unsaid
+   * key from the same (normalized) password with a fresh salt and the offered parameters and
+   * posts it with the one-time upgrade token; from then on the account logs in with proofs
+   * only. As above, a failed upgrade does not fail the login.
    */
   login(input: LoginInput): Promise<LoginResult>;
   /**
@@ -313,6 +328,44 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
     }
   }
 
+  /**
+   * The legacy login of SPEC §9.6 steps 2–4 for a `legacy-bcrypt` account: posts the password
+   * as typed, then upgrades with the ticket's normalized password (consumed here) and the token.
+   */
+  async function legacyLogin(ticket: number, username: string, password: string): Promise<LoginResult> {
+    const body = await post("/legacy/login", { username, password }, 200);
+    const { result, upgrade } = decodeLegacyLogin(body);
+    signedIn = username;
+    if (result.status === "ok" && upgrade !== undefined) {
+      await tryLegacyUpgrade(ticket, upgrade);
+    }
+    return result;
+  }
+
+  /**
+   * Runs a token-authorized upgrade (SPEC §9.6 step 4). Never throws: on any failure the record
+   * stays `legacy-bcrypt` and the next login goes through `legacy/login` again.
+   */
+  async function tryLegacyUpgrade(ticket: number, raw: unknown): Promise<void> {
+    try {
+      const offer = decodeLegacyUpgradeOffer(raw);
+      const salt = toBase64Url(crypto.getRandomValues(new Uint8Array(16)));
+      // `register` derives the new key from the ticket's password and frees it.
+      const { publicKey } = await engine.call("register", { ticket, realm, salt, kdf: offer.kdf });
+      const body = await post(
+        "/upgrade",
+        {
+          upgrade_token: offer.upgradeToken,
+          new: { salt, kdf: JSON.parse(offer.kdf) as unknown, public_key: publicKey },
+        },
+        200,
+      );
+      decodeUpgrade(body);
+    } catch {
+      // Deliberately ignored: the login itself succeeded.
+    }
+  }
+
   /** Discards a ticket the flow did not consume; the worker frees it. */
   function discard(ticket: number): void {
     engine.call("discard", { ticket }).catch(() => undefined);
@@ -348,8 +401,16 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
       }
       const prepared = await prepare(input.username, input.password);
       const ticket = prepared.ticket;
+      // Only a `legacy-bcrypt` account needs the password as typed (SPEC §9.6): held until
+      // `login/start` says which kind this is, then dropped.
+      let typed: string | undefined = input.password;
       try {
         const start = decodeLoginStart(await post("/login/start", { username: prepared.username }, 200));
+        const password = typed;
+        typed = undefined;
+        if (start.mode === LEGACY_MODE) {
+          return await legacyLogin(ticket, prepared.username, password);
+        }
         // `hold`: the worker keeps the password and the key until `login/finish` answers, in case
         // it offers an upgrade (SPEC §9.5). A failed `login` frees them itself.
         const proof = await engine
@@ -374,6 +435,7 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
         }
         return result;
       } finally {
+        typed = undefined;
         // Wipes the password and key if no upgrade used them (a no-op otherwise).
         await engine.call("discard", { ticket }).catch(() => undefined);
       }
@@ -402,6 +464,10 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
             throw fromEngine(e, REGISTER_REMAP);
           });
         const start = decodeLoginStart(await post("/password/change/start", {}, 200));
+        // A `legacy-bcrypt` account has no key to prove with: it upgrades at its next login.
+        if (start.mode !== SUPPORTED_MODE) {
+          throw new UnsaidClientError("unsupported_mode");
+        }
         // From here the worker owns the ticket: `change` frees it whatever happens.
         unconsumed = undefined;
         const proof = await engine

@@ -2,6 +2,8 @@
 
 use unsaid_core::{KdfParams, KdfWindow, WEB_UNBOUND, kdf_v1};
 
+use crate::legacy::{DEFAULT_LEGACY_DUMMY_COST, LEGACY_BCRYPT_MAX_COST, LEGACY_BCRYPT_MIN_COST};
+
 /// Challenge lifetime: 60 seconds (SPEC §8.4).
 pub const DEFAULT_CHALLENGE_TTL_SECS: u64 = 60;
 
@@ -29,6 +31,9 @@ pub enum ConfigError {
     /// A per-IP rate has a zero capacity or period (SPEC §10.4).
     #[error("invalid per-ip rate")]
     InvalidIpRate,
+    /// The legacy dummy bcrypt cost is outside `4..=16` (SPEC §9.6, D-054).
+    #[error("invalid legacy bcrypt cost")]
+    InvalidLegacyCost,
 }
 
 /// Server configuration.
@@ -43,6 +48,7 @@ pub struct ServerConfig {
     kdf_window: KdfWindow,
     default_kdf: KdfParams,
     challenge_ttl_secs: u64,
+    legacy_dummy_cost: u32,
 }
 
 impl ServerConfig {
@@ -50,7 +56,8 @@ impl ServerConfig {
     /// `expected_origin` (SPEC §13.3, e.g. `https://example.com`).
     ///
     /// Defaults: `require_origin_binding = false`, [`KdfWindow::DEFAULT`], default `kdf` =
-    /// [`kdf_v1`], challenge TTL [`DEFAULT_CHALLENGE_TTL_SECS`].
+    /// [`kdf_v1`], challenge TTL [`DEFAULT_CHALLENGE_TTL_SECS`], legacy dummy cost
+    /// [`DEFAULT_LEGACY_DUMMY_COST`].
     ///
     /// # Errors
     /// [`ConfigError::InvalidRealm`], [`ConfigError::InvalidOrigin`].
@@ -71,6 +78,7 @@ impl ServerConfig {
             kdf_window: KdfWindow::DEFAULT,
             default_kdf: kdf_v1(),
             challenge_ttl_secs: DEFAULT_CHALLENGE_TTL_SECS,
+            legacy_dummy_cost: DEFAULT_LEGACY_DUMMY_COST,
         })
     }
 
@@ -117,6 +125,25 @@ impl ServerConfig {
         }
         self.challenge_ttl_secs = secs;
         Ok(self)
+    }
+
+    /// Sets the bcrypt cost of the dummy hash that `legacy/login` checks unknown and
+    /// non-legacy usernames against (SPEC §9.6 step 2: "same cost"). Set it to the cost of the
+    /// imported legacy hashes.
+    ///
+    /// # Errors
+    /// [`ConfigError::InvalidLegacyCost`] outside `4..=16` (D-054).
+    pub fn with_legacy_dummy_cost(mut self, cost: u32) -> Result<Self, ConfigError> {
+        if !(LEGACY_BCRYPT_MIN_COST..=LEGACY_BCRYPT_MAX_COST).contains(&cost) {
+            return Err(ConfigError::InvalidLegacyCost);
+        }
+        self.legacy_dummy_cost = cost;
+        Ok(self)
+    }
+
+    /// The bcrypt cost of the `legacy/login` dummy hash.
+    pub const fn legacy_dummy_cost(&self) -> u32 {
+        self.legacy_dummy_cost
     }
 
     /// The realm.

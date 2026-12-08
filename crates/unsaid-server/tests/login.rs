@@ -485,7 +485,7 @@ fn register_free_and_taken_look_the_same() {
         .find_by_username(&ALICE.username)
         .unwrap()
         .unwrap();
-    assert_eq!(stored.public_key, ALICE.pk);
+    assert_eq!(stored.public_key, Some(ALICE.pk));
     assert_eq!(stored.email.as_str(), "alice@example.com");
     assert_eq!(stored.status, Status::PendingVerification);
     assert_eq!(stored.username.as_str(), "alice");

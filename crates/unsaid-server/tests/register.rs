@@ -89,7 +89,7 @@ fn every_case_answers_the_same_and_mails_the_requester_once() {
         .unwrap()
         .unwrap();
     assert_eq!(alice.email.as_str(), "alice@example.com");
-    assert_eq!(alice.public_key, ALICE.pk);
+    assert_eq!(alice.public_key, Some(ALICE.pk));
 }
 
 #[test]

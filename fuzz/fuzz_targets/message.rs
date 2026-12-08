@@ -1,6 +1,7 @@
-//! §8.4 message bodies (SPEC §8.4, §8.5, §16; D-037 (a)): `register`, `login/start` and
-//! `login/finish` requests and the `login/start` response, decoded with `decode_request` exactly
-//! as the server does.
+//! §8.4 message bodies (SPEC §8.4, §8.5, §16; D-037 (a)): `register`, `login/start`,
+//! `login/finish` and `legacy/login` requests, the token form of `upgrade`, and the `login/start`
+//! response, decoded with `decode_request` exactly as the server does. The two-form `upgrade`
+//! body (`UpgradeBody`) is checked for no-panic and 400-only.
 //!
 //! Oracles for each type: decoding never panics; a rejection is always `400 invalid_request`;
 //! anything accepted is the canonical JSON of its value (`to_value(decoded)` equals the input as
@@ -17,9 +18,9 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use unsaid_core::Timestamp;
 use unsaid_server::{
-    InMemoryChallengeStore, InMemoryRateLimiter, InMemoryUserStore, LoginFinishRequest,
-    LoginStartRequest, LoginStartResponse, ManualClock, RegisterRequest, Server, ServerConfig,
-    ServerSecret, decode_request,
+    InMemoryChallengeStore, InMemoryRateLimiter, InMemoryUserStore, LegacyLoginRequest,
+    LoginFinishRequest, LoginStartRequest, LoginStartResponse, ManualClock, RegisterRequest,
+    Server, ServerConfig, ServerSecret, UpgradeBody, UpgradeTokenRequest, decode_request,
 };
 
 type FuzzServer =
@@ -65,6 +66,11 @@ fuzz_target!(|data: &[u8]| {
     let _ = check::<RegisterRequest>(data, as_value.as_ref());
     let _ = check::<LoginStartRequest>(data, as_value.as_ref());
     let _ = check::<LoginStartResponse>(data, as_value.as_ref());
+    let _ = check::<LegacyLoginRequest>(data, as_value.as_ref());
+    let _ = check::<UpgradeTokenRequest>(data, as_value.as_ref());
+    if let Err(e) = decode_request::<UpgradeBody>(data) {
+        assert_eq!(e.status(), 400, "decode failures are 400");
+    }
     if let Some(finish) = check::<LoginFinishRequest>(data, as_value.as_ref()) {
         match SERVER.login_finish(&finish) {
             Ok(_) => panic!("login succeeded without an issued challenge"),

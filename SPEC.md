@@ -356,6 +356,8 @@ A `legacy-bcrypt` record has no Schnorr key to prove, so its upgrade is authoriz
 3. On success: a session is created as for `login/finish`, and the body carries `{"upgrade": {"kdf": ..., "upgrade_token": ..., "expires_at": ..., "mode": "schnorr-v1"}}`. The `upgrade_token` is 32 random bytes, stored as SHA-256, bound to `user_id`, single use, TTL 5 min.
 4. The client posts `POST /upgrade {upgrade_token, new}` (§9.5). The server consumes the token atomically, swaps the record to `schnorr-v1`, and deletes `legacy_hash` in the same update.
 Rate limits and failure counters (§10.4) apply to `/legacy/login` exactly as to `login/finish`.
+- Details (D-054): `legacy_hash` is a 60-character `$2a$`/`$2b$`/`$2y$` string with cost `4…16` (`$2x$`, `$2$` and other costs do not decode); the password is checked as the raw UTF-8 bytes of the JSON string, NUL-terminated and cut at 72 bytes, compared in constant time. The dummy hash's cost is the router option `legacy.dummyCost` (default 12; set it to the imported hashes' cost) and its salt is the username's fake salt. A `legacy-bcrypt` record has no `salt`/`kdf`/`public_key`: `login/start` and `password/change/start` answer its mode with the fake template's salt and the default `kdf`, and a proof against it always fails (dummy key). `onPrimaryAuthSuccess` is asked as for `login/finish`: `second_factor_required` means no cookie and no token. The token's SHA-256 and deadline are stored on the record (replacing an earlier one) only if it is still `legacy-bcrypt` and active, else `409`. The token form of `/upgrade` needs the session of the token's user, applies `new`'s rules of §9.5 first (`400`), is not a proof verification (not counted), and keeps every session; an unknown, used, expired or foreign token is the uniform 401. A reset (§9.4) also deletes any upgrade token.
+- The client holds the password as typed only until `login/start` answers, and sends it to `/legacy/login` only for `mode = legacy-bcrypt`; the upgrade derives the new key from the OpaqueString-normalized password (M11), and a failed upgrade never fails the login (D-054).
 
 **Instant wrapping (`tools/migrate-bcrypt`):** for every legacy record with bcrypt hash `h`:
 ```
@@ -566,6 +568,7 @@ app.use("/unsaid", unsaidRouter({
   sessions: { absoluteSecs: 86_400, idleSecs: 7_200 },   // §10.5 defaults
   requireOriginBinding: false,
   kdf: { default: { alg: "argon2id", m_kib: 19456, t: 2, p: 1 } },   // §6, §9.5: records below it are upgraded at login (D-053); also `ceiling`
+  legacy: { dummyCost: 12 },                 // §9.6: bcrypt cost of the legacy/login dummy hash, 4…16 (D-054)
   allowedOrigins: ["https://example.com"],   // §10.5 CSRF Origin check
   onPrimaryAuthSuccess: async (user) => "done",
   mail: {                                    // required (§9.1, D-050)
@@ -579,7 +582,7 @@ app.use("/unsaid", unsaidRouter({
 app.get("/me", requireSession(), handler);
 ```
 `mail.send` receives `{kind: "verify_email", to, username, link, expiresAt}`, `{kind: "account_exists", to}` or `{kind: "username_taken", to, username}` from an in-process queue after the response; a rejection is logged without data and the mail is dropped. `router.mailIdle()` resolves when the queue is empty.
-Unknown option keys (top level, `mail`, `rateLimit`, `rateLimit.ip`, `sessions`, `kdf`, `kdf.default`, `kdf.ceiling`) and mistyped values throw at runtime, not only in TypeScript (R2 I3). After a WASM trap the router answers `500` and exits the process (D-049); run it under a supervisor.
+Unknown option keys (top level, `mail`, `rateLimit`, `rateLimit.ip`, `sessions`, `kdf`, `kdf.default`, `kdf.ceiling`, `legacy`) and mistyped values throw at runtime, not only in TypeScript (R2 I3). After a WASM trap the router answers `500` and exits the process (D-049); run it under a supervisor.
 
 ### 15.3 Rust API (core)
 ```rust
@@ -594,7 +597,7 @@ pub fn verify(ctx: &ProofContext, pk: &PublicKey, proof: &Proof) -> Result<(), E
 One build for both sides (D-007), targets `web` (browser, `@unsaid/client`'s Worker) and `nodejs` (`@unsaid/server`). Errors are thrown as `UnsaidError {code, status?, reason}` (data-free; `status` set when it maps to an HTTP answer). Secrets stay inside opaque handles that the caller `free()`s.
 - **Client:** `normalizePassword(pw) → NormalizedPassword`, `normalizeUsername(u) → string`, `normalizeEmail(e) → string` (code `invalid_email`, R2 M7), `deriveKeypair(pw, realm, username, salt, kdfJson, kdfCeiling?) → KeyPair` (`publicKey`), `prove(key, purpose, newRecord?, realm, username, mode, clientBinding?, challengeId, nonce) → Proof` (`commitment`, `response`).
 - **Server, free functions:** `decodeLoginStartRequest(body) → username`, `decodeLoginFinishRequest(body) → LoginFinish` (`username`, `challengeId`), `decodeUserRecord(json) → canonical json`, `decodeVerifyRequest(body) → token hash` (400 / 401, D-050), `backoffSecs(failures)`, `lockAfterFailures()`, `accountCounterTtlSecs()` (D-048), `pendingTtlSecs()` (D-050); class `StoredChallenge(id, nonce, username, purpose, expiresAt)`.
-- **Server, `ServerContext(realm, expectedOrigin, requireOriginBinding, serverSecret, kdfCeiling?, defaultKdf?)`:** `defaultKdf`, `fakeSalt(username)`, `logUserRef(username)` (§10.6), `loginStartParams(username, recordJson?)` (equal work, D-046), `decodeRegisterRequest(body)`, `checkLoginChallenge(finish, challenge, now)`, `verifyLoginProof(finish, challenge, recordJson?) → user_id`, `upgradeParams(recordJson) → {kdf, mode} json | undefined`, `decodeUpgradeRequest(body) → Upgrade` (`challengeId`, `newRecord`), `checkUpgradeChallenge(upgrade, challenge, username, now)`, `verifyUpgradeProof(upgrade, challenge, username, recordJson?) → user_id` (§9.5, D-053). The order a transport calls them in is the header comment of `packages/server/src/router.ts`.
+- **Server, `ServerContext(realm, expectedOrigin, requireOriginBinding, serverSecret, kdfCeiling?, defaultKdf?)`:** `defaultKdf`, `fakeSalt(username)`, `logUserRef(username)` (§10.6), `loginStartParams(username, recordJson?)` (equal work, D-046), `decodeRegisterRequest(body)`, `checkLoginChallenge(finish, challenge, now)`, `verifyLoginProof(finish, challenge, recordJson?) → user_id`, `upgradeParams(recordJson) → {kdf, mode} json | undefined`, `decodeUpgradeRequest(body) → Upgrade` (`form`: `"proof"` | `"token"`, `challengeId`, `tokenHash`, `newRecord`), `checkUpgradeChallenge(upgrade, challenge, username, now)`, `verifyUpgradeProof(upgrade, challenge, username, recordJson?) → user_id` (§9.5, D-053), `setLegacyDummyCost(cost)`, `verifyLegacyLogin(login, recordJson?) → user_id`; free functions `decodeLegacyLoginRequest(body) → LegacyLogin` (`username`; the password stays in WASM) and `upgradeTokenTtlSecs()` (§9.6, D-054). The order a transport calls them in is the header comment of `packages/server/src/router.ts`.
 
 ---
 
