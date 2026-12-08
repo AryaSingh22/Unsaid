@@ -15,6 +15,18 @@ include backups, replicas, analytics exports, logs and an earlier breach. The to
 hash from the live database; it cannot reach those copies. That is why it refuses to run
 without `--i-have-no-old-hash-copies`.
 
+MongoDB keeps copies of its own, too. After the tool unsets `legacy_hash`, the imported hash
+still survives in:
+
+- the replica set's **oplog**, for as long as its window lasts (the import and every later
+  write of the record are in it);
+- **point-in-time and continuous cloud backups** (Atlas and similar), and any snapshot taken
+  since the import;
+- **`mongodump` archives** and exports taken at or after the import.
+
+Wrap only once the oplog window has passed since the import, and only once no backup, snapshot
+or dump that holds the hashes remains (or after deleting them). Otherwise use the lazy path.
+
 ## What it does
 
 For each `legacy-bcrypt` record:
