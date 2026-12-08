@@ -98,7 +98,7 @@ Next: <next card id>
 | S20a | OPAQUE through WASM + packages: register + login | 4 | ✅ (D-063; change/reset + Playwright e2e → S20b) |
 | S20b | OPAQUE change + reset + Playwright e2e | 4 | ✅ (D-064) |
 | S21 | Mutual auth check + benchmarks | 4 | ✅ (D-065; real Android row incl. `bcrypt-wrap-12` still open, Q2) |
-| R4 | OPAQUE review | 4 | ⬜ |
+| R4 | OPAQUE review | 4 | ✅ (findings in docs/reviews/R4.md; base `6779f7f`, tags `review-R1`…`review-R3` were missing; C1 register/start OPRF oracle bypasses lockout) |
 | S22 | Attack lab shell + network inspector | 5 | ⬜ |
 | S23 | Replay + breach/dictionary demos | 5 | ⬜ |
 | S24 | Nonce-reuse + phishing demos | 5 | ⬜ |
