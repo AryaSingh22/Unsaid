@@ -111,6 +111,7 @@ Next: <next card id>
 | S31 | HIBP client fallback + policy UX | 7 | ⬜ |
 | R7 | Circuit review | 7 | ⬜ |
 | S32 | ProVerif model | 8 | ⬜ |
+| S33a | Operator tooling + unlock mail (R3 M3, M5) | 8 | ⬜ |
 | S33 | Security docs + PQ roadmap + README | 8 | ⬜ |
 | S34 | Passport strategy + React hook | 8 | ⬜ |
 | S35 | Release v0.1.0 | 8 | ⬜ |
@@ -452,6 +453,12 @@ Next: <next card id>
 - **Read:** docs/protocol.md, formal/ (new)
 - **Do:** model of Mode 1/2 login; queries: injective agreement, replay, `weaksecret` on the password with and without leaked `X`; README explaining results.
 - **Done when:** ProVerif runs; results match expectations (agreement holds; weaksecret fails once `X` leaks — documented as the Mode 1/2 limit).
+
+### S33a — Operator tooling + unlock mail (R3 M3, M5; D-061)
+- **Spec:** §10.2, §9.6, §10.4
+- **Read:** tools/, packages/server router login path + stores, D-052, D-054, D-055, D-059, D-061
+- **Do:** `tools/force-reset` (list, and with `--apply` force-reset, records by mode, `kdf` and age, including wrapped records past `wrap.maxAgeDays`; counts and ids only); the unlock mail on a *correct* proof for a `locked` account (SPEC §10.2), capped per recipient like the other mail (§10.4), with equal work on the login path.
+- **Done when:** tests: the tool lists and resets the right records (dry run writes nothing); a correct proof for a locked account queues exactly one unlock mail (capped), the wire answer and timing are unchanged.
 
 ### S33 — Security docs + PQ roadmap + README
 - **Spec:** §2.3, §18, §19
