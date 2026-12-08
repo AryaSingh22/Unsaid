@@ -416,7 +416,7 @@ Mitigations: upgrade at login (§9.5); an operator command (S16) that forces res
 - **Every proof verification counts** toward the per-account counter: `login/finish`, `password/change`, `upgrade`, and `legacy/login` failures (D-026). A stolen session therefore gets no free guesses through the change flow.
 - **Enforcement is at the verifying endpoint, atomically:** increment the counter *before* verifying (one atomic update that also returns the current backoff state); if backoff is active, fail without verifying; on success reset the counter. Parallel requests with pre-fetched challenges cannot bypass backoff.
 - `login/start` and `password/change/start` keep issuing challenges during backoff (refusing them would be a second, observable signal); the limit is enforced at finish.
-- Mail limits: per recipient address, at most 3 reset emails and 3 "someone tried to register with your address" notices per hour; extra requests still answer `202` and send nothing.
+- Mail limits: per recipient address, at most 3 reset emails and 3 **registration mails of any kind** (verification links, "someone tried to register with your address", "username taken") per hour; extra requests still answer `202` and send nothing. The registration cap is one per-address window entry updated on every `register` path (equal work, §10.3); the pending record is still stored or replaced, only the mail is dropped (D-059).
 - When a limit trips the response is `429 {"error":"rate_limited"}` with `Retry-After`, identical for known and unknown usernames. A failed proof while not limited is the uniform 401.
 - A successful login resets the account counter.
 - Limits apply to unknown usernames too (keyed by normalized username), so they do not reveal existence.

@@ -67,14 +67,18 @@ fn every_case_answers_the_same_and_mails_the_requester_once() {
     for (r, created, kind) in &cases {
         let reg = server.register(IP, r).unwrap();
         assert_eq!(reg.created.is_some(), *created, "{}", r.username);
-        let got = match &reg.mail {
+        let mail = reg
+            .mail
+            .as_ref()
+            .expect("under the cap, every register mails");
+        let got = match mail {
             RegistrationMail::Verify { .. } => "verify",
             RegistrationMail::AccountExists { .. } => "account_exists",
             RegistrationMail::UsernameTaken { .. } => "username_taken",
         };
         assert_eq!(got, *kind, "{}", r.username);
         assert_eq!(
-            reg.mail.to().as_str(),
+            mail.to().as_str(),
             r.email,
             "the mail goes to the requester"
         );
@@ -219,7 +223,10 @@ fn a_pending_name_with_another_address_stays_held_until_it_expires() {
         .register(IP, &req("bob", "mallory@example.com"))
         .unwrap();
     assert_eq!(squat.created, None);
-    assert!(matches!(squat.mail, RegistrationMail::UsernameTaken { .. }));
+    assert!(matches!(
+        squat.mail,
+        Some(RegistrationMail::UsernameTaken { .. })
+    ));
     // One second before expiry it is still held; at expiry it is free and replaced.
     server.clock().advance(PENDING_TTL_SECS - 1);
     assert_eq!(
@@ -264,9 +271,15 @@ fn locked_accounts_hold_their_address_and_name() {
     let now = unsaid_server::Clock::now(server.clock()).unwrap();
     server.users().lock(&ALICE.username, now).unwrap();
     let a = server.register(IP, &req("someone", ALICE.email)).unwrap();
-    assert!(matches!(a.mail, RegistrationMail::AccountExists { .. }));
+    assert!(matches!(
+        a.mail,
+        Some(RegistrationMail::AccountExists { .. })
+    ));
     let b = server
         .register(IP, &req("alice", "new@example.com"))
         .unwrap();
-    assert!(matches!(b.mail, RegistrationMail::UsernameTaken { .. }));
+    assert!(matches!(
+        b.mail,
+        Some(RegistrationMail::UsernameTaken { .. })
+    ));
 }

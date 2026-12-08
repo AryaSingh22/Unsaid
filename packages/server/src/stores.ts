@@ -241,6 +241,15 @@ export interface RateLimitStore {
   recordSuccess(username: string): Promise<void>;
   /** Called by every `register` with the same store work; clears only when `created`. */
   recordRegistration(username: string, created: boolean): Promise<void>;
+  /**
+   * The per-recipient registration mail cap (SPEC §10.4, R3 I4, D-059), with the rules of
+   * `unsaid-server`'s `RateLimiter::take_registration_mail`. Called once by every `register`, on
+   * every path, with the same store work (one upsert of `email`'s entry): opens a new window of
+   * one hour (`registrationMailWindowSecs()`) if none is open at `now` (unix seconds); then, if
+   * fewer than `registrationMailsPerWindow()` (3) mails were allowed in it, counts one and
+   * resolves `true` (queue the mail), otherwise `false` (queue nothing; the answer stays `202`).
+   */
+  takeRegistrationMail(email: string, now: number): Promise<boolean>;
   /** Takes one token from the (`endpoint`, `ipKey`) bucket, refilled up to `now` (seconds). */
   takeIpToken(endpoint: IpEndpoint, ipKey: string, now: number, rate: IpRate): Promise<Admission>;
 }

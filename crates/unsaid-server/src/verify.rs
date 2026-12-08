@@ -18,6 +18,15 @@ use crate::record::NormalizedEmail;
 /// How long a `pending_verification` record and its token live (SPEC §9.1: 24 h).
 pub const PENDING_TTL_SECS: u64 = 24 * 60 * 60;
 
+/// The most registration mails (any [`RegistrationMail`] kind) one address gets per window
+/// (SPEC §10.4, R3 I4, D-059: 3). Further `register` requests for it queue nothing and still
+/// answer `202`.
+pub const REGISTRATION_MAILS_PER_WINDOW: u32 = 3;
+
+/// The registration mail window (SPEC §10.4: one hour). A window starts at the first request
+/// for an address after the previous window ended.
+pub const REGISTRATION_MAIL_WINDOW_SECS: u64 = 60 * 60;
+
 /// An email verification token: 32 random bytes, base64url (43 chars) in the link and in
 /// `POST /verify`. Zeroized on drop; redacted `Debug`; no `Clone`, no serde.
 pub struct VerificationToken([u8; 32]);

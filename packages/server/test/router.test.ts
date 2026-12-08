@@ -628,6 +628,7 @@ describe("MongoDB adapters (SPEC §10.7)", () => {
       "unsaid_attempts",
       "unsaid_challenges",
       "unsaid_ip_buckets",
+      "unsaid_register_mails",
       "unsaid_resets",
       "unsaid_sessions",
       "unsaid_users",

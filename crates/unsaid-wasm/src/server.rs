@@ -431,6 +431,18 @@ pub fn reset_ttl_secs() -> f64 {
     unsaid_server::RESET_TTL_SECS as f64
 }
 
+/// The most registration mails (any kind) one address gets per window (3, SPEC §10.4, D-059).
+#[wasm_bindgen(js_name = registrationMailsPerWindow)]
+pub fn registration_mails_per_window() -> u32 {
+    unsaid_server::REGISTRATION_MAILS_PER_WINDOW
+}
+
+/// The registration mail window, in seconds (one hour, SPEC §10.4, D-059).
+#[wasm_bindgen(js_name = registrationMailWindowSecs)]
+pub fn registration_mail_window_secs() -> f64 {
+    unsaid_server::REGISTRATION_MAIL_WINDOW_SECS as f64
+}
+
 /// The most reset mails one address gets per window (3, SPEC §10.4).
 #[wasm_bindgen(js_name = resetMailsPerWindow)]
 pub fn reset_mails_per_window() -> u32 {

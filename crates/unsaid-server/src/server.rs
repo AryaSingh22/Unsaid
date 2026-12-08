@@ -46,8 +46,10 @@ use zeroize::Zeroize;
 pub struct Registration {
     /// The new record's id, or `None` if nothing was stored.
     pub created: Option<UserId>,
-    /// The one mail to queue, always to the request's email (D-050).
-    pub mail: RegistrationMail,
+    /// The one mail to queue, always to the request's email (D-050), or `None` when the address
+    /// already had [`crate::REGISTRATION_MAILS_PER_WINDOW`] registration mails this hour
+    /// (D-059): queue nothing.
+    pub mail: Option<RegistrationMail>,
 }
 
 /// Result of a successful [`Server::verify`].
@@ -318,7 +320,10 @@ where
         // A new record starts with a clean counter (SPEC §10.4 M14); a taken name resets nothing.
         self.limiter
             .record_registration(&username, created.is_some())?;
-        let mail = match outcome {
+        // The per-recipient cap (SPEC §10.4, D-059): one update on every path; over the cap the
+        // mail is dropped (the token is wiped with it) and the answer is unchanged.
+        let send = self.limiter.take_registration_mail(&email, now)?;
+        let mail = send.then(|| match outcome {
             RegisterOutcome::Created => RegistrationMail::Verify {
                 to: email,
                 username,
@@ -329,7 +334,7 @@ where
                 to: email,
                 username,
             },
-        };
+        });
         Ok(Registration { created, mail })
     }
 

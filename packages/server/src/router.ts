@@ -12,8 +12,10 @@
 // - `register`: per-IP bucket (429) → strict decode, normalization, KDF window (400) → a fresh
 //   verification token on every path → one `registerPending` (one read, one two-operation write
 //   on every path; unique username and email, pending replacement; D-046, D-050) → counter reset
-//   if created → queue exactly one mail, sent after the response (D-050) → 202 `check_email`.
-//   The outcome changes only which mail is queued: never the answer, its headers or the log.
+//   if created → one upsert of the address's registration-mail window on every path (3 per hour,
+//   all kinds; R3 I4, D-059) → if under the cap, queue exactly one mail, sent after the response
+//   (D-050) → 202 `check_email`. The outcome and the cap change only which mail (if any) is
+//   queued: never the answer, its headers or the log.
 // - `verify`: strict decode (400) → the token, strictly decoded and hashed in WASM (a bad token
 //   is 401) → one atomic `activate` (401 for an unknown, used, replaced or expired token) → 200
 //   `ok`, no session (SPEC §9.1).
@@ -822,8 +824,10 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
     decodeUserRecord(JSON.stringify(record));
     const outcome = await users.registerPending(record, { tokenHash: token.hash, expiresAt });
     await limits.recordRegistration(reg.username, outcome === "created");
+    // The per-recipient cap (SPEC §10.4, D-059): the same upsert on every path.
+    const mayMail = await limits.takeRegistrationMail(reg.email, t);
     // The outcome picks the mail and nothing else: same answer, headers and log line.
-    mails.push(registrationMail(outcome, reg, `${verifyUrl}#t=${token.value}`, expiresAt));
+    if (mayMail) mails.push(registrationMail(outcome, reg, `${verifyUrl}#t=${token.value}`, expiresAt));
     emit(c, "check_email");
     res.status(202).json({ status: "check_email" });
   });
