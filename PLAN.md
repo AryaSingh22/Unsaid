@@ -94,7 +94,7 @@ Next: <next card id>
 | S18 | bcrypt instant wrapping | 3 | ✅ (D-055) |
 | R3 | Lifecycle security review | 3 | ✅ (findings in docs/reviews/R3.md; base `17c9ed9`, tags `review-R1`/`review-R2` were missing) |
 | R3f | Lifecycle review fixes (I1–I6; trivial M2, M7, M8, M10; M9 fuzz lines; M3–M5 deferred to S33a) | 3 | ✅ (D-056…D-061; M1 and the rest of M9 open; tag `review-R1` on `7f13309`, `review-R2` on `17c9ed9` and `review-R3` after merge) |
-| S19 | unsaid-opaque crate | 4 | ⬜ |
+| S19 | unsaid-opaque crate | 4 | ✅ (D-062; `cargo audit` not run locally, check CI) |
 | S20 | OPAQUE through WASM + packages | 4 | ⬜ |
 | S21 | Mutual auth check + benchmarks | 4 | ⬜ |
 | R4 | OPAQUE review | 4 | ⬜ |
