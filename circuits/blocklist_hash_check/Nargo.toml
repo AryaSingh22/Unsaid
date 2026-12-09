@@ -1,0 +1,8 @@
+[package]
+name = "blocklist_hash_check"
+type = "bin"
+authors = ["Unsaid"]
+compiler_version = "=1.0.0"
+
+[dependencies]
+blocklist_hash = { path = "../blocklist_hash" }

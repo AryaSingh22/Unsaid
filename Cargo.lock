@@ -1238,6 +1238,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "unsaid-blocklist-normalize"
+version = "0.0.0"
+dependencies = [
+ "thiserror",
+ "unsaid-core",
+]
+
+[[package]]
 name = "unsaid-core"
 version = "0.0.0"
 dependencies = [

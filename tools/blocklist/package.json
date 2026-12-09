@@ -1,0 +1,28 @@
+{
+  "name": "@unsaid/blocklist",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Blocklist builder for the ZK password-policy circuit (SPEC §12.3): normalize, Poseidon2 pack + hash, sort, sentinels, Merkle tree.",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "tsx --test test/*.test.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "build-list": "tsx src/cli.ts build",
+    "check": "tsx src/cli.ts check",
+    "vectors": "tsx src/cli.ts vectors",
+    "build-artifacts": "bash scripts/build-artifacts.sh"
+  },
+  "dependencies": {
+    "@aztec-foundation/bb.js": "6.0.0"
+  },
+  "devDependencies": {
+    "@noir-lang/noir_js": "1.0.0",
+    "@types/node": "^22.20.7",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  }
+}

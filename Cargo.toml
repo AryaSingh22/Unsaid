@@ -5,6 +5,8 @@ members = [
     "crates/unsaid-server",
     "crates/unsaid-opaque",
     "crates/unsaid-wasm",
+    # Blocklist builder, normalization step (S29, D-082). A dev tool, never shipped.
+    "tools/blocklist/normalize",
 ]
 
 [workspace.package]

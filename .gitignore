@@ -34,3 +34,6 @@ circuits/**/Prover.toml
 .DS_Store
 Thumbs.db
 .idea/
+
+# Blocklist builder output (S29, D-082): rebuilt by `pnpm --filter @unsaid/blocklist build-list`
+tools/blocklist/out/
