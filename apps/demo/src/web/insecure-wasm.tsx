@@ -4,15 +4,18 @@
  * such logins into the victim's key.
  *
  * It is built only by `crates/unsaid-wasm/scripts/build-insecure-demo.sh` into
- * `crates/unsaid-wasm/pkg/insecure-demo/`, never by the release build. The glob below finds it
- * there if it was built and finds nothing otherwise, so the demo builds and runs without it (the
- * nonce-reuse panel then explains how to build it). Nothing but the nonce-reuse panel loads it;
- * every other page keeps using the release build through `@unsaid/client`.
+ * `crates/unsaid-wasm/pkg/insecure-demo/`, never by the release build, and it enters the demo only
+ * when Vite runs with `UNSAID_LAB_INSECURE_DEMO=1` (`insecure-glob.ts`; without the opt-in,
+ * `vite.config.ts` swaps in `insecure-glob.off.ts`, D-074). Without either, the demo builds and runs
+ * without it (the nonce-reuse panel then explains what is missing). Nothing but the nonce-reuse
+ * panel loads it; every other page keeps using the release build through `@unsaid/client`.
  *
  * While it is part of the page, `App` shows a red banner on every page ({@link InsecureDemoBanner}).
  */
 
 import type { ReactNode } from "react";
+
+import { INSECURE_DEMO_OPTED_IN, insecureDemoModules } from "./insecure-glob";
 
 /** A key pair handle: `x` stays in WASM, only `X` has a getter. */
 export interface InsecureKeyPair {
@@ -56,8 +59,13 @@ export interface InsecureWasm {
 /** The start of `insecureDemoWarning()`: proof that the loaded module really is the insecure build. */
 export const INSECURE_DEMO_MARKER = "UNSAID-INSECURE-DEMO-BUILD";
 
-const found = import.meta.glob("../../../../crates/unsaid-wasm/pkg/insecure-demo/unsaid_wasm.js");
-const loader = Object.values(found)[0];
+const loader = Object.values(insecureDemoModules)[0];
+
+/** Whether this page was built with `UNSAID_LAB_INSECURE_DEMO=1` (D-074). */
+export { INSECURE_DEMO_OPTED_IN };
+
+/** The opt-in a build needs to include the insecure-demo WASM, for the panel's text and the docs. */
+export const INSECURE_DEMO_OPT_IN = "UNSAID_LAB_INSECURE_DEMO=1";
 
 /** Whether the insecure-demo build was found when this page was built. */
 export const INSECURE_DEMO_BUILT = loader !== undefined;

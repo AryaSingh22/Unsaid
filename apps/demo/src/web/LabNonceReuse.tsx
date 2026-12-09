@@ -19,7 +19,14 @@ import { useState, type ReactNode } from "react";
 import { BREACH_BASE, DEMO_REALM, UNSAID_BASE } from "../shared/config";
 import { parseDump } from "../shared/dump";
 import { describeUnsaid, labEmail, randomHex, StatusLine, unsaid, type Status } from "./lab-common";
-import { INSECURE_DEMO_BUILD_COMMAND, INSECURE_DEMO_BUILT, loadInsecureWasm, type InsecureWasm } from "./insecure-wasm";
+import {
+  INSECURE_DEMO_BUILD_COMMAND,
+  INSECURE_DEMO_BUILT,
+  INSECURE_DEMO_OPT_IN,
+  INSECURE_DEMO_OPTED_IN,
+  loadInsecureWasm,
+  type InsecureWasm,
+} from "./insecure-wasm";
 
 /** What a reader of one login's traffic sees (SPEC §8.4). All public. */
 interface Capture {
@@ -264,8 +271,17 @@ export function NonceReusePanel(): ReactNode {
 
       {!INSECURE_DEMO_BUILT ? (
         <p className="error" data-testid="insecure-missing">
-          The insecure-demo build is not part of this page. Build it with <code>{INSECURE_DEMO_BUILD_COMMAND}</code> (WSL or
-          Linux, with wasm-pack), then restart the demo.
+          The insecure-demo build is not part of this page.{" "}
+          {INSECURE_DEMO_OPTED_IN ? (
+            <>
+              Build it with <code>{INSECURE_DEMO_BUILD_COMMAND}</code> (WSL or Linux, with wasm-pack), then restart the demo.
+            </>
+          ) : (
+            <>
+              It is left out unless the demo is started or built with <code>{INSECURE_DEMO_OPT_IN}</code> (and built with{" "}
+              <code>{INSECURE_DEMO_BUILD_COMMAND}</code>); see docs/demo.md.
+            </>
+          )}
         </p>
       ) : (
         <div className="buttons">

@@ -31,7 +31,8 @@ pnpm install --frozen-lockfile
 ```
 
 Optional, for the lab's *Nonce reuse* panel only: the deliberately broken build that reuses one
-Schnorr nonce (D-072). It is never a release artifact; see §6 before deploying with it.
+Schnorr nonce (D-072). It is never a release artifact, and the demo leaves it out unless you opt in
+with `UNSAID_LAB_INSECURE_DEMO=1` (§6).
 
 ```bash
 bash crates/unsaid-wasm/scripts/build-insecure-demo.sh --locked
@@ -45,7 +46,8 @@ pnpm --filter demo dev        # http://localhost:5173
 
 This starts an in-memory MongoDB (data is lost on exit), a fresh `server_secret` and OPAQUE
 server setup per run, and Vite's dev middleware. Every new registration is activated at once,
-without email verification.
+without email verification. For the *Nonce reuse* panel, build the insecure-demo WASM (§2) and start
+with `UNSAID_LAB_INSECURE_DEMO=1 pnpm --filter demo dev`.
 
 ## 4. Tests
 
@@ -55,8 +57,9 @@ pnpm --filter demo exec playwright install chromium   # once
 pnpm --filter demo exec playwright test               # e2e, on port 5199
 ```
 
-The e2e suite starts `pnpm dev` itself. `e2e/lab-nonce-phishing.spec.ts` needs the insecure-demo
-build from §2 and fails without it on purpose.
+The e2e suite starts `pnpm dev` itself, with `UNSAID_LAB_INSECURE_DEMO=1`
+(`playwright.config.ts`). `e2e/lab-nonce-phishing.spec.ts` needs the insecure-demo build from §2 and
+fails without it on purpose.
 
 ## 5. Public deployment (`build` + `start`)
 
@@ -86,7 +89,18 @@ demo server does not set Express's `trust proxy`.
 
 ## 6. The insecure-demo build in a deployment
 
-The demo includes the nonce-reuse build whenever `crates/unsaid-wasm/pkg/insecure-demo` exists at
-`vite build` time, and every page then shows a red banner. A deployment that should not carry it
-must be built on a machine where that folder does not exist (check that `apps/demo/dist/assets`
-holds a single `.wasm` file).
+The nonce-reuse build enters the demo only when Vite runs with `UNSAID_LAB_INSECURE_DEMO=1` (D-074).
+Without it, `vite.config.ts` replaces the module that looks for `crates/unsaid-wasm/pkg/insecure-demo`
+with an empty stand-in, so a plain `pnpm --filter demo build` never carries it, even on a machine
+where that folder exists. Check a build with:
+
+```bash
+node tools/check-release-wasm.mjs --dist apps/demo/dist/assets
+```
+
+CI runs that check on a build without the opt-in, and requires it to fail on one with it.
+
+To deploy the full lab on purpose, build it (§2) and run
+`UNSAID_LAB_INSECURE_DEMO=1 pnpm --filter demo build`. Every page then shows a red banner, and the
+*Nonce reuse* panel gives keys away by design: only its own victim accounts are affected, but do this
+only for a lab deployment.

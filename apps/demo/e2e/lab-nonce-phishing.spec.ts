@@ -9,7 +9,9 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
  *   the text follows SPEC §2.2 / §2.3, and the extension-mode half points to S27.
  *
  * Needs `crates/unsaid-wasm/pkg/insecure-demo` (scripts/build-insecure-demo.sh; CI's wasm job
- * builds it). Without it the first test fails on purpose: it is the S24 "Done when" check.
+ * builds it into its own artifact) and the opt-in `UNSAID_LAB_INSECURE_DEMO=1`, which
+ * `playwright.config.ts` sets for the dev server (D-074). Without them the first test fails on
+ * purpose: it is the S24 "Done when" check.
  */
 
 function account(): { username: string; password: string } {

@@ -19,7 +19,8 @@ export default defineConfig({
   webServer: {
     command: "pnpm dev",
     url: `http://localhost:${PORT}/`,
-    env: { PORT: String(PORT) },
+    // The nonce-reuse spec needs the insecure-demo WASM, which enters the page only on opt-in (D-074).
+    env: { PORT: String(PORT), UNSAID_LAB_INSECURE_DEMO: "1" },
     reuseExistingServer: false,
     timeout: 180_000,
     stdout: "ignore",
