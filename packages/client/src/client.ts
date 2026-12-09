@@ -213,6 +213,11 @@ export interface UnsaidClientOptions {
    * loaded on the first proof only. Not used by OPAQUE registration, password changes or resets.
    * The proof does not bind the proven password to the registered key (SPEC §12.4, see
    * {@link UnsaidPolicyConfig}): it is auditable, not tamper-proof.
+   *
+   * Extension mode has no prover (D-083 (4)): with the Unsaid extension engaged, `register` with
+   * a proof fails with `internal_error`, so a server with `policy.requireProof` cannot enroll
+   * extension users. Register them with `policyProof: false` against a server that does not
+   * require a proof, or without the extension.
    */
   readonly policy?: UnsaidPolicyConfig;
   /**

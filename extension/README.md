@@ -109,6 +109,12 @@ is no UI for that yet.
 | A malicious page script on the real origin (XSS) | ❌ It runs on the right origin, so its proofs carry the right binding |
 | Code integrity of the page | Not addressed. See `docs/code-integrity.md` (WEBCAT, S26) |
 
+**Password-policy proofs (R7 M7, D-083 (4)).** The extension has no prover: it refuses
+`policyProve`, `screenPassword` and a held `register`. A page client with `policy` set therefore
+cannot register through the extension (`internal_error`), and a server with
+`policy.requireProof` cannot enroll extension users. The client's `passwordCheck` length check
+falls back to the main thread; its breach check reports `unavailable` (D-084 (5)).
+
 The protection is real only if the password is not typed into the page. Password entry in UI the
 extension owns (a popup, or an extension-origin iframe the page cannot read) is a follow-up.
 
