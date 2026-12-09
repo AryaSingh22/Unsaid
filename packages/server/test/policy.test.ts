@@ -5,13 +5,15 @@
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   BLOCKLIST_ROOT,
   BlocklistTree,
   PolicyProofError,
   loadPolicyCircuit,
   loadPolicyCrs,
+  PolicyCrsError,
+  PolicyVerifier,
   provePolicy,
   registrationBinding,
   type CompiledCircuit,
@@ -174,6 +176,27 @@ describe("register with policy.requireProof (SPEC §9.1, §12.3)", () => {
     await h.unsaid.close();
     expect((await h.post("/register", good)).status).toBe(500);
     expect(await h.db.collection("unsaid_users").countDocuments()).toBe(0);
+  });
+
+  it("a verifier that fails to start is logged once (class only) and every register is a 500 (R7 M4)", { timeout: 120_000 }, async () => {
+    const good = await withProof(body("judy"));
+    const spy = vi.spyOn(PolicyVerifier, "create").mockRejectedValue(new PolicyCrsError("SHA-256 does not match the pin"));
+    try {
+      const h = await harness({ policy: { requireProof: true, minLength: MIN_LENGTH } });
+      expect((await h.post("/register", good)).status).toBe(500);
+      expect((await h.post("/register", good)).status).toBe(500);
+      const starts = h.logs.filter((e) => e.event === "policy_verifier");
+      expect(starts).toHaveLength(1);
+      expect(starts[0]).toMatchObject({
+        result: "internal_error",
+        ip: "unknown",
+        reason: "policy verifier failed to start: PolicyCrsError",
+      });
+      expect(JSON.stringify(h.logs)).not.toContain("SHA-256");
+      expect(await h.db.collection("unsaid_users").countDocuments()).toBe(0);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("a blocklisted or short password cannot produce a proof at all", async () => {

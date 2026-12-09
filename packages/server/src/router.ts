@@ -875,8 +875,6 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
   }
   const policyVerifier: Promise<PolicyVerifier> | undefined =
     options.policy?.requireProof === true ? PolicyVerifier.create() : undefined;
-  // A failed start surfaces as a 500 on the first `register`, not as an unhandled rejection.
-  policyVerifier?.catch(() => undefined);
   /** Set by `close()`: no proof is checked after it (the verifier is gone). */
   let routerClosed = false;
 
@@ -897,6 +895,13 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
 
   // Mail leaves after the response, one at a time (SPEC §10.3, D-050).
   const mails = mailQueue(send, (reason) => emit({ event: "mail", ip: undefined }, "internal_error", { reason }));
+  // A failed verifier start surfaces as a 500 on each `register`, not as an unhandled rejection,
+  // and is logged once with the error's class only (R7 M4): never its message, which could carry
+  // a path or library detail.
+  policyVerifier?.catch((err: unknown) => {
+    const kind = err instanceof Error && /^[A-Za-z]{1,64}$/.test(err.name) ? err.name : "unknown";
+    emit({ event: "policy_verifier", ip: undefined }, "internal_error", { reason: `policy verifier failed to start: ${kind}` });
+  });
 
   const fail = (res: Response, c: Ctx, e: unknown): void => {
     const f = classify(e);
