@@ -1,0 +1,175 @@
+(* Unsaid protocol v1, Schnorr modes (schnorr-v1 = Mode 1, schnorr-bcrypt-wrap-v1 = Mode 2):
+   shared library for the login models (SPEC §8, §16; docs/protocol.md §2, §3, §7, §8).
+
+   Used as:  proverif -lib schnorr.pvl <model>.pv
+   The models differ only in their main process: who the client talks to (open network or
+   TLS) and whether the stored public keys X leak. See README.md for the results. *)
+
+(* ---------------------------------------------------------------- types *)
+
+type scalar.     (* Z/ℓ: x, r, c, s *)
+type point.      (* Ristretto255 group elements: X, R *)
+type password.   (* normalized password bytes, or the bcrypt digest h in Mode 2 *)
+type username.   (* normalized username (UsernameCaseMapped) *)
+type salt.       (* 16-byte salts: the Argon2id salt, the bcrypt salt *)
+
+(* ---------------------------------------------------------------- public constants *)
+
+free c: channel.                         (* the network: the attacker reads, drops, injects *)
+free realm: bitstring.                   (* REALM, client configuration (SPEC §8.1) *)
+free o_srv: bitstring.                   (* expected_origin of the genuine server *)
+free alice, bob: username.               (* usernames are public *)
+
+const p_login: bitstring.                (* purpose "login" *)
+const p_change: bitstring.               (* purpose "change-password" *)
+const mode_v1: bitstring.                (* "schnorr-v1" *)
+const mode_wrap: bitstring.              (* "schnorr-bcrypt-wrap-v1" *)
+const no_action: bitstring.              (* action = "" for login *)
+const no_bsalt: salt.                    (* placeholder: Mode 1 records have no bcrypt salt *)
+const fail401: bitstring.                (* the one generic 401 (SPEC §10.1) *)
+
+(* ---------------------------------------------------------------- primitives *)
+
+(* x·G. One-way: no destructor gives x back (discrete logarithm). *)
+fun g(scalar): point.
+
+(* x = wide_reduce(Argon2id(input, salt_in(realm, username, salt), kdf)) (SPEC §6, D-022).
+   A one-way function of the password and the salt input; kdf parameters are not modelled
+   (the client's [kdf_floor, kdf_ceiling] window is a cost property, not a symbolic one). *)
+fun kdf(password, bitstring, username, salt): scalar.
+
+(* Mode 2: h = bcrypt(raw password, cost, bcrypt salt), the raw 23-byte digest (SPEC §9.6). *)
+fun bcrypt(password, salt): password.
+
+(* The Merlin transcript, fields 0-11 of docs/protocol.md §2.2. Constant fields (dom-sep,
+   group, generator) are left out; every variable field is an argument, in order:
+   purpose, realm, username, mode, X, client-binding, challenge-id, nonce, action. *)
+fun transcript(bitstring, bitstring, username, bitstring, point, bitstring,
+               bitstring, bitstring, bitstring): bitstring.
+
+(* c = challenge_scalar("challenge") after absorbing R: a random oracle on (transcript, R). *)
+fun chal(bitstring, point): scalar.
+
+(* s = r + c·x (mod ℓ). *)
+fun resp(scalar, scalar, scalar): scalar.
+
+(* The verification equation s·G == R + c·X, c = chal(t, R). It holds exactly for responses
+   built from the x behind X and the r behind R. *)
+reduc forall x: scalar, r: scalar, t: bitstring;
+  check(g(x), t, g(r), resp(r, chal(t, g(r)), x)) = true.
+
+(* What a response gives away, so the model does not assume more than Schnorr offers:
+   knowing r reveals x, and two responses under one r reveal x (special soundness).
+   The client draws a fresh r per proof (hedged nonce, SPEC §8.2), so neither applies to
+   honest runs; they are here so the attacker has them. *)
+reduc forall x: scalar, r: scalar, e: scalar;
+  open_resp(resp(r, e, x), r, e) = x.
+reduc forall x: scalar, r: scalar, e1: scalar, e2: scalar;
+  extract(resp(r, e1, x), resp(r, e2, x), e1, e2) = x.
+
+(* client-binding = "origin:" ‖ origin (SPEC §13.3). *)
+fun bind_origin(bitstring): bitstring.
+
+(* NEW_RECORD = 0x01 ‖ salt ‖ kdf ‖ X (61 bytes, D-020), for change-password proofs. *)
+fun new_record(salt, point): bitstring.
+
+(* Unknown users (docs/protocol.md §7): fake_salt = HMAC(server_secret, label ‖ U).
+   X_dummy needs no symbol: the server's unknown-user branch never accepts (D-023). *)
+fun fake_salt(bitstring, username): salt.
+free server_secret: bitstring [private].
+
+(* ---------------------------------------------------------------- server state *)
+
+(* The user store: username, mode, Argon2id salt, bcrypt salt (Mode 2 only), X.
+   Filled once by the main process; registration is out of scope (README). *)
+table records(username, bitstring, salt, salt, point).
+
+(* ---------------------------------------------------------------- events *)
+
+(* Client: "I proved purpose p for username u, mode m, key X, binding b, challenge
+   (cid, n), commitment R". Emitted just before the proof is sent. *)
+event ClientProved(bitstring, username, bitstring, point, bitstring, bitstring, bitstring, point).
+
+(* Server: "session sid accepted a login for u (mode m, key X) on my challenge (cid, n),
+   commitment R". sid is fresh per acceptance (the session token), so it tells server
+   sessions apart even if a broken server reused challenge values (see run.sh controls). *)
+event ServerAccepted(bitstring, username, bitstring, point, bitstring, bitstring, point).
+
+(* ---------------------------------------------------------------- client *)
+
+(* Build and send one proof (docs/protocol.md §2.3). kin is the KDF input: the password in
+   Mode 1, h = bcrypt(pw, bsalt) in Mode 2. o is the origin the client is talking to. *)
+let ClientProve(ch: channel, p: bitstring, u: username, kin: password, s: salt,
+                m: bitstring, o: bitstring, cid: bitstring, n: bitstring, act: bitstring) =
+  let x = kdf(kin, realm, u, s) in
+  let X = g(x) in
+  let b = bind_origin(o) in
+  let t = transcript(p, realm, u, m, X, b, cid, n, act) in
+  new r: scalar;
+  let R = g(r) in
+  let sc = resp(r, chal(t, R), x) in
+  event ClientProved(p, u, m, X, b, cid, n, R);
+  out(ch, (cid, u, R, sc, b)).
+
+(* The KDF input for the mode the start response names; any other mode is refused. *)
+let ClientRun(ch: channel, p: bitstring, u: username, pw: password, o: bitstring,
+              act: bitstring) =
+  out(ch, u);                                                   (* login/start {username} *)
+  in(ch, (cid: bitstring, n: bitstring, s: salt, m: bitstring, bs: salt));
+  if m = mode_v1 then ClientProve(ch, p, u, pw, s, m, o, cid, n, act)
+  else if m = mode_wrap then ClientProve(ch, p, u, bcrypt(pw, bs), s, m, o, cid, n, act).
+
+(* Login (E3 -> E4). *)
+let ClientLogin(ch: channel, u: username, pw: password, o: bitstring) =
+  ClientRun(ch, p_login, u, pw, o, no_action).
+
+(* Password change (E5 -> E6): proves the current key with purpose change-password and
+   action NEW_RECORD for a fresh new password. Included so that the attacker holds
+   change-password proofs and can try them at login/finish. *)
+let ClientChange(ch: channel, u: username, pw: password, o: bitstring) =
+  new pw_new: password;
+  new s_new: salt;
+  let rec = new_record(s_new, g(kdf(pw_new, realm, u, s_new))) in
+  out(ch, rec);
+  ClientRun(ch, p_change, u, pw, o, rec).
+
+(* ---------------------------------------------------------------- server *)
+
+(* One login/start + one login/finish. A server session holds exactly one challenge and
+   reads exactly one finish for it: the store's atomic delete-on-read (SPEC §10.7) is the
+   session ending. Expiry is not modelled (no time in the symbolic model). Origin binding
+   is required (require_origin_binding = true). *)
+let Server(ch: channel) =
+  in(ch, u: username);                                          (* login/start *)
+  new cid: bitstring;
+  new n: bitstring;
+  get records(=u, m: bitstring, s: salt, bs: salt, X: point) in (
+    out(ch, (cid, n, s, m, bs));
+    in(ch, (=cid, =u, R: point, sc: scalar, b: bitstring));     (* login/finish *)
+    if b = bind_origin(o_srv) then (
+      let t = transcript(p_login, realm, u, m, X, b, cid, n, no_action) in
+      let (=true) = check(X, t, R, sc) in (
+        new session: bitstring;
+        event ServerAccepted(session, u, m, X, cid, n, R);
+        out(ch, session)
+      ) else out(ch, fail401)
+    ) else out(ch, fail401)
+  ) else (
+    (* Unknown user: fake salt, default mode, a real challenge; the finish always fails. *)
+    out(ch, (cid, n, fake_salt(server_secret, u), mode_v1, no_bsalt));
+    in(ch, (=cid, =u, R: point, sc: scalar, b: bitstring));
+    out(ch, fail401)
+  ).
+
+(* ---------------------------------------------------------------- setup *)
+
+(* Passwords: weak secrets (guessable from a dictionary). Salts are public: login/start
+   returns them to anyone. *)
+free pw_alice, pw_bob: password [private].
+free salt_alice, salt_bob, bsalt_bob: salt.
+
+(* The stored keys: alice is a Mode 1 record, bob a Mode 2 (wrap) record made by
+   tools/migrate-bcrypt from h = bcrypt(pw_bob, bsalt_bob). Each model's main process
+   inserts both records before anything else runs. *)
+letfun x_alice() = kdf(pw_alice, realm, alice, salt_alice).
+letfun x_bob() = kdf(bcrypt(pw_bob, bsalt_bob), realm, bob, salt_bob).

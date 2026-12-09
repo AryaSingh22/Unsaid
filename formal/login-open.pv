@@ -1,0 +1,53 @@
+(* Model 1 — open network. Run: proverif -lib schnorr.pvl login-open.pv
+
+   No TLS: every message crosses the attacker-controlled channel c. Honest clients log in
+   (and change passwords) as alice (Mode 1) and bob (Mode 2) at any origin the attacker
+   names, against challenges the attacker may forge, relay or replay. The genuine server
+   runs unboundedly many login sessions on c.
+
+   Expected (README.md):
+     acceptance reachable ........... yes (the queries below are not vacuous)
+     injective agreement ............ true
+     replay (one proof, one accept) . true
+     x secret ....................... true
+     weaksecret pw_alice / pw_bob ... FALSE: one observed proof is an offline guessing
+                                       oracle, because the transcript absorbs X. *)
+
+(* Sanity: an honest login can complete. Expected "not event(...) is false". *)
+query sid: bitstring, u: username, m: bitstring, X: point, i: bitstring, n: bitstring, R: point;
+  event(ServerAccepted(sid, u, m, X, i, n, R)).
+
+(* Injective agreement (SPEC §16): every accepted login matches a distinct client proof
+   for the same username, mode, key, challenge and commitment, made with purpose login
+   and bound to the genuine server's origin. Rules out forgery, replay (injectivity),
+   cross-purpose use (a change-password proof at login/finish), mode confusion between
+   Mode 1 and Mode 2, and relay of a proof made for another origin. *)
+query sid: bitstring, u: username, m: bitstring, X: point, i: bitstring, n: bitstring, R: point;
+  inj-event(ServerAccepted(sid, u, m, X, i, n, R)) ==>
+  inj-event(ClientProved(p_login, u, m, X, bind_origin(o_srv), i, n, R)).
+
+(* Replay: one proof (one commitment R) is accepted by at most one server session. *)
+query s1: bitstring, s2: bitstring, u1: username, u2: username, m1: bitstring,
+      m2: bitstring, X1: point, X2: point, i1: bitstring, i2: bitstring, n1: bitstring,
+      n2: bitstring, R: point;
+  event(ServerAccepted(s1, u1, m1, X1, i1, n1, R)) && event(ServerAccepted(s2, u2, m2, X2, i2, n2, R))
+  ==> s1 = s2.
+
+(* The private keys never reach the attacker (absent guessing). *)
+query attacker(kdf(pw_alice, realm, alice, salt_alice)).
+query attacker(kdf(bcrypt(pw_bob, bsalt_bob), realm, bob, salt_bob)).
+
+(* Offline guessing. Expected to FAIL here. *)
+weaksecret pw_alice.
+weaksecret pw_bob.
+
+process
+  insert records(alice, mode_v1, salt_alice, no_bsalt, g(x_alice()));
+  insert records(bob, mode_wrap, salt_bob, bsalt_bob, g(x_bob()));
+  (
+    (!Server(c))
+  | (!in(c, o: bitstring); ClientLogin(c, alice, pw_alice, o))
+  | (!in(c, o: bitstring); ClientLogin(c, bob, pw_bob, o))
+  | (!in(c, o: bitstring); ClientChange(c, alice, pw_alice, o))
+  | (!in(c, o: bitstring); ClientChange(c, bob, pw_bob, o))
+  )
