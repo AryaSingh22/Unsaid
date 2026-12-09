@@ -20,6 +20,10 @@ patterns) at build time. The default is the demo's own `http://localhost/*` and
 `http://127.0.0.1/*` (any port; the attack lab's phishing frame is on 127.0.0.1). A deployment
 builds its own copy for its own origins, for example
 `UNSAID_EXTENSION_MATCHES=https://example.com/* pnpm --filter @unsaid/extension build`.
+Patterns must be `https://`; `http://` is accepted only for `localhost` and `127.0.0.1`,
+because over plain HTTP a network attacker rewrites the page and an origin binding means nothing.
+The build warns when it falls back to the demo default. `bash tools/release-build.sh extension`
+builds it with the published match list and the release pins (`docs/reproducible-builds.md`).
 
 The build refuses a WASM that fails `tools/check-release-wasm.mjs`, so an `insecure-demo` build
 never reaches the extension (CLAUDE.md rule 7).

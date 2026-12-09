@@ -4,10 +4,12 @@
 //   release web build), manifest.json.
 //
 // The content script runs only on the origins in UNSAID_EXTENSION_MATCHES (comma-separated
-// Chrome match patterns). The default is the demo's own origins (`http://localhost/*` and
-// `http://127.0.0.1/*`, any port: the attack lab's phishing frame lives on 127.0.0.1). A
-// deployment builds its own copy with its site's origins, which is all the access the extension
-// asks for (no host permissions; `storage` for the OPAQUE pins).
+// Chrome match patterns, checked by match-patterns.mjs: https://, or http:// for localhost and
+// 127.0.0.1 only). The default is the demo's own origins (`http://localhost/*` and
+// `http://127.0.0.1/*`, any port: the attack lab's phishing frame lives on 127.0.0.1), with a
+// warning. A deployment builds its own copy with its site's origins, which is all the access the
+// extension asks for (no host permissions; `storage` for the OPAQUE pins).
+// tools/release-build.sh sets the list explicitly for the published build (D-080).
 //
 // The packaged WASM must pass tools/check-release-wasm.mjs (CLAUDE.md rule 7): an insecure-demo
 // build never reaches the extension.
@@ -19,21 +21,18 @@ import { fileURLToPath } from "node:url";
 
 import { build } from "esbuild";
 
+import { parseMatches } from "./match-patterns.mjs";
+
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, "..");
 const dist = join(here, "dist");
 const wasmDir = join(repo, "crates", "unsaid-wasm", "pkg", "web");
 
-const DEFAULT_MATCHES = ["http://localhost/*", "http://127.0.0.1/*"];
-const matches = (process.env["UNSAID_EXTENSION_MATCHES"] ?? DEFAULT_MATCHES.join(","))
-  .split(",")
-  .map((m) => m.trim())
-  .filter((m) => m.length > 0);
-if (matches.length === 0) throw new Error("UNSAID_EXTENSION_MATCHES names no origin");
-for (const m of matches) {
-  if (!/^https?:\/\/[^/*]+(:\d+)?\/\*$/.test(m)) {
-    throw new Error(`UNSAID_EXTENSION_MATCHES: ${m} is not an http(s) host pattern like https://example.com/*`);
-  }
+const { matches, usedDefault } = parseMatches(process.env["UNSAID_EXTENSION_MATCHES"]);
+if (usedDefault) {
+  process.stderr.write(
+    `extension: UNSAID_EXTENSION_MATCHES not set, using the demo's ${matches.join(", ")} (a deployment sets its own origins)\n`,
+  );
 }
 
 const release = spawnSync(process.execPath, [join(repo, "tools", "check-release-wasm.mjs"), wasmDir], { stdio: "inherit" });
