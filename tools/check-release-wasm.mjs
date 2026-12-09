@@ -12,7 +12,11 @@
 // unsaid-core's compile guards (debug assertions + `--cfg unsaid_insecure_demo`) stop a release
 // *compile*; this check looks at the artifacts themselves, whatever produced them.
 //
-// Usage: node tools/check-release-wasm.mjs <pkg-dir> [<pkg-dir> ...]
+// With `--dist`, the directories are a bundler's output (e.g. `apps/demo/dist/assets`, R5 I4,
+// D-074) instead of wasm-pack output: only rules 1 and 2 apply, to every .wasm file in them,
+// because the app's own JS names the feature in its text (the lab's panel and banner).
+//
+// Usage: node tools/check-release-wasm.mjs [--dist] <dir> [<dir> ...]
 // Exit status 0 if every directory is clean, 1 otherwise (and 2 for a usage error).
 
 import { readdirSync, readFileSync } from "node:fs";
@@ -65,12 +69,15 @@ export function exportNames(bytes) {
   return names;
 }
 
-/** What is wrong with one wasm-pack output directory (empty: clean). */
-export function findings(dir) {
+/**
+ * What is wrong with one wasm-pack output directory, or with a bundler's output directory when
+ * `dist` is set (only the .wasm files are checked then). Empty: clean.
+ */
+export function findings(dir, dist = false) {
   const out = [];
   const files = readdirSync(dir);
   const wasm = files.filter((f) => extname(f) === ".wasm");
-  if (wasm.length === 0) out.push(`${dir}: no .wasm file (not a wasm-pack output directory?)`);
+  if (wasm.length === 0) out.push(`${dir}: no .wasm file (not a ${dist ? "bundler" : "wasm-pack"} output directory?)`);
   for (const f of wasm) {
     const bytes = readFileSync(join(dir, f));
     for (const name of exportNames(bytes)) {
@@ -80,6 +87,7 @@ export function findings(dir) {
       if (bytes.includes(Buffer.from(marker, "latin1"))) out.push(`${join(dir, f)}: contains the marker "${marker}"`);
     }
   }
+  if (dist) return out;
   for (const f of files.filter((f) => [".js", ".ts", ".mjs", ".cjs"].includes(extname(f)))) {
     const text = readFileSync(join(dir, f), "utf8");
     const m = GLUE_PATTERN.exec(text);
@@ -88,12 +96,14 @@ export function findings(dir) {
   return out;
 }
 
-const dirs = process.argv.slice(2);
-if (dirs.length === 0) {
-  process.stderr.write("usage: node tools/check-release-wasm.mjs <pkg-dir> [<pkg-dir> ...]\n");
+const args = process.argv.slice(2);
+const dist = args[0] === "--dist";
+const dirs = dist ? args.slice(1) : args;
+if (dirs.length === 0 || dirs.some((d) => d.startsWith("--"))) {
+  process.stderr.write("usage: node tools/check-release-wasm.mjs [--dist] <dir> [<dir> ...]\n");
   process.exit(2);
 }
-const all = dirs.flatMap((d) => findings(d));
+const all = dirs.flatMap((d) => findings(d, dist));
 if (all.length > 0) {
   process.stderr.write(`insecure-demo found in a release WASM build (CLAUDE.md rule 7, D-072):\n${all.map((l) => `  ${l}\n`).join("")}`);
   process.exit(1);

@@ -84,7 +84,8 @@ export function PhishingPanel(): ReactNode {
       <p className="note">
         The attacker puts a copy of this demo's login page on their own domain and sends the victim a link. Type a lab
         account's username and password into it (register one above first, on either side or both). Use a throwaway
-        password: the attacker's log below shows it.
+        password: the attacker's log below shows it. The attacker's login replaces this browser's demo session with
+        the phished account.
       </p>
 
       <div className="lab-columns">

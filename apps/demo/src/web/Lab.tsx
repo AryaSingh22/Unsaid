@@ -132,10 +132,10 @@ function UnsaidPanel(): ReactNode {
         result === "registered"
           ? {
               kind: "ok",
-              text: `Registered. The server stored ${mode === "opaque-v1" ? "an OPAQUE record" : "a public key"}. (Activated at once only with the throwaway in-memory database.)`,
+              text: `Registered. The server stored ${mode === "opaque-v1" ? "an OPAQUE record" : "a public key"}. Lab accounts are activated at once unless the demo runs with auto-activation off (docs/demo.md).`,
             }
           : result === "ok"
-            ? { kind: "ok", text: "Logged in. The server checked a proof and never saw the password." }
+            ? { kind: "ok", text: "Logged in. The server checked the login and never saw the password." }
             : { kind: "error", text: "A second factor is required (not part of this demo)." },
       );
     } catch (err) {
@@ -171,20 +171,52 @@ function jsonKeys(body: string): string[] | null {
   }
 }
 
-/** What the inspector says about a body, from its field names alone. */
-function verdict(r: WireRecord): { cls: "error" | "ok" | "note"; text: string } {
+/**
+ * What the inspector says about a body, from its field names alone. The Mode 1 bodies carry SPEC
+ * §2.2's ⚠️ row (a recording is a guessing oracle) and are styled `warn`, not `ok` (R5 I1).
+ */
+function verdict(r: WireRecord): { cls: "error" | "warn" | "ok" | "note"; text: string } {
   const keys = jsonKeys(r.body) ?? [];
   if (keys.includes("password")) {
     return { cls: "error", text: "The password, in plaintext. The server, and anything that can read this body, learns it." };
   }
   if (keys.includes("commitment") && keys.includes("response")) {
     return {
-      cls: "ok",
-      text: "A Schnorr proof: commitment and response, fresh for this login's challenge. No password, no password hash.",
+      cls: "warn",
+      text:
+        "A Schnorr proof: commitment and response, fresh for this login's challenge. No password is sent. " +
+        "⚠️ Modes 1/2: a recorded login, together with its challenge, lets an attacker test password guesses " +
+        "offline, as a stolen database record does (SPEC §2.2). Mode 3 does not have this problem.",
     };
   }
   if (keys.includes("public_key")) {
-    return { cls: "ok", text: "A public key derived from the password. The password itself is not here." };
+    return {
+      cls: "warn",
+      text:
+        "A public key derived from the password. The password itself is not here. ⚠️ Like a strong password " +
+        "hash: whoever records or steals it can test guesses offline (see the breach panel).",
+    };
+  }
+  // OPAQUE (Mode 3) bodies, by path (R5 M1).
+  if (r.path.endsWith("/opaque/login/start") || r.path.endsWith("/opaque/register/start")) {
+    return {
+      cls: "note",
+      text: "A blinded value derived from the password; it reveals nothing without the server's OPRF key.",
+    };
+  }
+  if (r.path.endsWith("/opaque/login/finish")) {
+    return {
+      cls: "ok",
+      text: "The key exchange's final message. No password is sent. ✅ Mode 3: a recording is not a guessing oracle (SPEC §2.2).",
+    };
+  }
+  if (r.path.endsWith("/opaque/register/finish")) {
+    return {
+      cls: "note",
+      text:
+        "The OPAQUE registration record (an encrypted envelope and a public key). Testing a guess against it needs the " +
+        "server's OPRF key, which is not in the database (see the breach panel).",
+    };
   }
   if (r.path.endsWith("/start")) return { cls: "note", text: "Asks for a challenge. No secret is sent." };
   return { cls: "note", text: "No password field." };
@@ -261,8 +293,46 @@ export function Lab(): ReactNode {
       <h1>Attack lab</h1>
       <p>
         The same login done two ways. Register a username and password on both sides, log in on both, and compare
-        what each one sends to the server.
+        what each one sends to the server. Logging in here, and the nonce-reuse and phishing panels below, replace this
+        browser's demo session with the account they log in as.
       </p>
+      <p className="lab-warning" role="note" data-testid="lab-throwaway-warning">
+        ⚠️ Use a made-up password, not one you use anywhere else. Every account created here can be downloaded by
+        anyone visiting this demo (see <em>Breach + dictionary attack</em> below) and tested against guesses, and the legacy side shows the
+        password on screen.
+      </p>
+      <details className="lab-terms" data-testid="lab-terms">
+        <summary>Terms used on this page</summary>
+        <dl>
+          <dt>Mode 1/2 (Schnorr)</dt>
+          <dd>
+            The browser turns the password into a secret key <code>x</code> (with Argon2id) and registers only the public key{" "}
+            <code>X = x·G</code>. Each login is a zero-knowledge proof of knowing <code>x</code>. Mode 2 is Mode 1 plus the
+            server hardening; both send the same messages.
+          </dd>
+          <dt>Mode 3 (OPAQUE)</dt>
+          <dd>
+            A standard password protocol (RFC 9807) in which the server also holds a secret key of its own, so a stolen record
+            or a recorded login is not enough to test password guesses.
+          </dd>
+          <dt>ServerSetup, OPRF key</dt>
+          <dd>
+            The OPAQUE server's long-term secret. It is kept outside the database; without it, OPAQUE records cannot be
+            attacked offline.
+          </dd>
+          <dt>Challenge, transcript</dt>
+          <dd>
+            Each login starts with a fresh, single-use challenge from the server. The transcript is everything the proof is
+            bound to (site, username, challenge and keys), so a proof only fits the login it was made for.
+          </dd>
+          <dt>Nonce r, c₁ − c₂</dt>
+          <dd>
+            Each Schnorr proof uses a fresh random number <code>r</code>; <code>c</code> is the proof's challenge value. If{" "}
+            <code>r</code> is ever reused, two proofs with different <code>c₁</code>, <code>c₂</code> reveal{" "}
+            <code>x = (s₁ − s₂) / (c₁ − c₂)</code>.
+          </dd>
+        </dl>
+      </details>
       <div className="lab-columns">
         <LegacyPanel />
         <UnsaidPanel />

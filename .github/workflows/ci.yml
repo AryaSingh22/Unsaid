@@ -146,12 +146,9 @@ jobs:
           wasm-pack build crates/unsaid-wasm --target nodejs --out-dir pkg/node -- --locked
       - name: Cross-check (web build proves, nodejs build verifies)
         run: node crates/unsaid-wasm/scripts/cross_check.mjs
-      # CLAUDE.md rule 7 (D-072): the release builds must not contain the attack lab's
-      # insecure-demo feature (exports, marker string, fixed nonce, glue).
-      - name: Release WASM lacks insecure-demo
-        run: node tools/check-release-wasm.mjs crates/unsaid-wasm/pkg/web crates/unsaid-wasm/pkg/node
-      # The attack lab's nonce-reuse build (SPEC §14 panel 4), for the e2e job. It doubles as the
-      # check's negative control: the check must fail on it, and fail for the feature's exports.
+      # The attack lab's nonce-reuse build (SPEC §14 panel 4), for the e2e job only. It doubles as
+      # the release check's negative control: the check must fail on it, and fail for the feature's
+      # exports.
       - name: Build the attack lab's insecure-demo WASM (not a release artifact)
         run: bash crates/unsaid-wasm/scripts/build-insecure-demo.sh --locked
       - name: The release check detects insecure-demo
@@ -161,7 +158,11 @@ jobs:
             exit 1
           fi
           cat check.log
+          # Every detector must fire, not only the export one (R5 M5).
           grep -qF 'export "insecureDemoRecoverKey"' check.log
+          grep -qF 'contains the marker "unsaid insecure-demo: fixed r !!"' check.log
+          grep -qF 'contains the marker "UNSAID-INSECURE-DEMO-BUILD"' check.log
+          grep -qF 'mentions "insecureDemo"' check.log
       - name: WASM size (SPEC §17 budget 300 KB gzipped)
         run: |
           size=$(gzip -9c crates/unsaid-wasm/pkg/web/unsaid_wasm_bg.wasm | wc -c)
@@ -170,12 +171,27 @@ jobs:
             echo "::error::WASM bundle exceeds the SPEC §17 budget of 300 KB gzipped"
             exit 1
           fi
-      # @unsaid/client links both builds (S10, D-043): the node job tests against them.
-      - name: Upload wasm-pack output
+      # CLAUDE.md rule 7 (D-072, D-074): the release builds must not contain the attack lab's
+      # insecure-demo feature (exports, marker string, fixed nonce, glue). Checked on exactly what is
+      # uploaded next, right before the upload (R5 I4).
+      - name: Release WASM lacks insecure-demo
+        run: node tools/check-release-wasm.mjs crates/unsaid-wasm/pkg/web crates/unsaid-wasm/pkg/node
+      # @unsaid/client links both builds (S10, D-043): the node job tests against them. Only the
+      # release builds go in this artifact; the insecure-demo build has its own (R5 I4, D-074).
+      - name: Upload wasm-pack output (release builds only)
         uses: actions/upload-artifact@v4
         with:
           name: unsaid-wasm-pkg
-          path: crates/unsaid-wasm/pkg/
+          path: |
+            crates/unsaid-wasm/pkg/web/
+            crates/unsaid-wasm/pkg/node/
+          if-no-files-found: error
+          retention-days: 1
+      - name: Upload the insecure-demo build (attack lab e2e only, never a release artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsaid-wasm-insecure-demo
+          path: crates/unsaid-wasm/pkg/insecure-demo/
           if-no-files-found: error
           retention-days: 1
 
@@ -216,12 +232,34 @@ jobs:
         with:
           name: unsaid-wasm-pkg
           path: crates/unsaid-wasm/pkg/
+      # The nonce-reuse panel's build (S24, D-072); only this job downloads it (R5 I4, D-074).
+      - name: Download the insecure-demo build
+        uses: actions/download-artifact@v4
+        with:
+          name: unsaid-wasm-insecure-demo
+          path: crates/unsaid-wasm/pkg/insecure-demo/
       - uses: pnpm/action-setup@v4 # version from package.json "packageManager"
       - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # D-074: with the insecure-demo build present, a demo build without UNSAID_LAB_INSECURE_DEMO=1
+      # must not carry it; with the opt-in, the same check must catch it (negative control).
+      - name: Demo build without the opt-in lacks insecure-demo
+        run: |
+          pnpm --filter demo build
+          node tools/check-release-wasm.mjs --dist apps/demo/dist/assets
+      - name: The dist check detects an opted-in demo build
+        run: |
+          UNSAID_LAB_INSECURE_DEMO=1 pnpm --filter demo build
+          if node tools/check-release-wasm.mjs --dist apps/demo/dist/assets 2> dist-check.log; then
+            echo "::error::an opted-in demo build passed tools/check-release-wasm.mjs --dist"
+            exit 1
+          fi
+          cat dist-check.log
+          grep -qF 'export "insecureDemoRecoverKey"' dist-check.log
+          rm -rf apps/demo/dist
       - name: Install Chromium
         run: pnpm --filter demo exec playwright install --with-deps chromium
       - name: Playwright

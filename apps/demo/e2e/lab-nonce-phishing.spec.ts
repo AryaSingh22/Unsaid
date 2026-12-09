@@ -9,7 +9,9 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
  *   the text follows SPEC §2.2 / §2.3, and the extension-mode half points to S27.
  *
  * Needs `crates/unsaid-wasm/pkg/insecure-demo` (scripts/build-insecure-demo.sh; CI's wasm job
- * builds it). Without it the first test fails on purpose: it is the S24 "Done when" check.
+ * builds it into its own artifact) and the opt-in `UNSAID_LAB_INSECURE_DEMO=1`, which
+ * `playwright.config.ts` sets for the dev server (D-074). Without them the first test fails on
+ * purpose: it is the S24 "Done when" check.
  */
 
 function account(): { username: string; password: string } {
@@ -65,8 +67,12 @@ test("nonce reuse: two victim logins reveal x and the attacker logs in as the vi
   expect(me.status()).toBe(200);
   expect(((await me.json()) as { userId: string }).userId).toBe(victimUser);
 
+  // On the ordinary pages the banner tells visitors first that their login is the normal one (R5 M2).
   await page.goto("/login");
-  await expect(page.getByTestId("insecure-banner")).toBeVisible();
+  const banner = page.getByTestId("insecure-banner");
+  await expect(banner).toBeVisible();
+  await expect(banner).toContainText("Logins on this site use the normal client");
+  await expect(banner).toContainText("Operators: never deploy this build outside a lab");
 });
 
 test("the release client never repeats the commitment R", async ({ page }) => {

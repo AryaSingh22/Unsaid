@@ -33,8 +33,15 @@ export function StatusLine({ status }: { status: Status }): ReactNode {
   );
 }
 
-/** A user-facing message for a failed Unsaid call. Never includes input values. */
+/**
+ * A lab step that failed, with the user-facing message saying which step and, where known, why
+ * (R5 M4). The message is fixed text: never input values or secrets.
+ */
+export class LabStepError extends Error {}
+
+/** A user-facing message for a failed Unsaid call or lab step. Never includes input values. */
 export function describeUnsaid(e: unknown): string {
+  if (e instanceof LabStepError) return e.message;
   if (!isUnsaidClientError(e)) return "Something went wrong.";
   switch (e.code) {
     case "invalid_credentials":

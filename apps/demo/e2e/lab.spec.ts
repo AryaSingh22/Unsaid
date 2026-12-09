@@ -33,6 +33,14 @@ test("the inspector shows the plaintext password in the legacy body and only a p
   const legacy = page.getByRole("form", { name: "Legacy login" });
   const unsaid = page.getByRole("form", { name: "Unsaid login" });
 
+  // Before any form: lab passwords are public (D-071, R5 I2).
+  const warning = page.getByTestId("lab-throwaway-warning");
+  await expect(warning).toBeVisible();
+  await expect(warning).toContainText("Use a made-up password");
+  await expect(warning).toContainText("can be downloaded by anyone visiting this demo");
+  const [warnTop, formTop] = await Promise.all([warning.boundingBox(), legacy.boundingBox()]);
+  expect(warnTop !== null && formTop !== null && warnTop.y < formTop.y).toBe(true);
+
   await submit(legacy, "Register", a);
   await expect(legacy.getByTestId("status")).toContainText("Registered.");
   await submit(legacy, "Log in", a);
@@ -69,9 +77,17 @@ test("the inspector shows the plaintext password in the legacy body and only a p
   for (const text of await unsaidInspector.getByTestId("wire-body").allInnerTexts()) {
     expect(text).not.toContain(a.password);
   }
-  await expect(unsaidInspector.locator('[data-path="/unsaid/login/finish"] .wire-verdict')).toContainText(
-    "A Schnorr proof: commitment and response",
-  );
+  // The verdicts carry SPEC §2.2's ⚠️ row for Modes 1/2, never "no password hash" (R5 I1).
+  const finishVerdict = unsaidInspector.locator('[data-path="/unsaid/login/finish"] .wire-verdict');
+  await expect(finishVerdict).toContainText("A Schnorr proof: commitment and response");
+  await expect(finishVerdict).toContainText("⚠️ Modes 1/2: a recorded login, together with its challenge, lets an attacker test password guesses offline");
+  await expect(finishVerdict).toHaveClass(/\bwarn\b/);
+  const registerVerdict = unsaidInspector.locator('[data-path="/unsaid/register"] .wire-verdict');
+  await expect(registerVerdict).toContainText("⚠️ Like a strong password hash");
+  await expect(registerVerdict).toHaveClass(/\bwarn\b/);
+  for (const text of await unsaidInspector.locator(".wire-verdict").allInnerTexts()) {
+    expect(text).not.toContain("no password hash");
+  }
 
   // The snapshot of the inspector, kept with the test results.
   const shot = await page.getByRole("region", { name: "Network inspector" }).screenshot();

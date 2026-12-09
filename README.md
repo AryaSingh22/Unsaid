@@ -25,5 +25,8 @@ cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 pnpm install && pnpm -r test
 ```
 
+The packages link the WASM builds, which must exist before `pnpm install`. To build them and run
+the demo and attack lab, locally or as a public deployment, see [docs/demo.md](docs/demo.md).
+
 ## License
 Dual-licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
