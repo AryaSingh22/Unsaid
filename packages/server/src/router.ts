@@ -273,7 +273,8 @@ export interface UnsaidPolicyOptions {
    * is `400 invalid_request`. Default `false` (a proof that is sent is then ignored).
    *
    * Covers `register` only. `password/change`, `password/reset/complete`, `upgrade` and the
-   * OPAQUE routes do not take a proof yet (D-083), so they set a new password without one.
+   * OPAQUE routes do not take a proof in v0.1 (D-083, D-085, SPEC §2.4), so they set a new
+   * password without one.
    *
    * Even on `register`, this checks an honest client, not a cheating one (SPEC §12.4, see
    * {@link UnsaidPolicyOptions}).
