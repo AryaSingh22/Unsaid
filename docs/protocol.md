@@ -42,7 +42,7 @@
 | `commitment` (`R`) | 32 | 43 | canonical compressed Ristretto255 encoding; identity rejected (SPEC §8.3) |
 | `response` (`s`) | 32 | 43 | scalar, 32-byte little-endian, canonical (`s < ℓ`), decoded with `Scalar::from_canonical_bytes` (SPEC §8.3) |
 | `client_binding` | variable | — | **plain UTF-8 text, not base64url** (`origin:https://…` or `web-unbound`, SPEC §13.3, D-040); its bytes enter the transcript as-is; optional |
-| `policy_proof` | variable | variable | ZK policy proof defined in SPEC §12 (S28–S30); optional |
+| `policy_proof` | 14,656 | 19,542 | UltraHonk ZK proof of `circuits/policy` (SPEC §12.3, D-081, D-083), proof bytes only (public inputs not included; the server rebuilds them); strict base64url, 1 B…32 KiB accepted, `null`/empty/padded refused. Optional, `POST /register` only (D-085). It is bound to the body by `reg_binding` = the field element of the first 31 bytes, big-endian, of SHA-256(JCS(body without `policy_proof`)), JCS = RFC 8785 |
 | reset `token` | 32 | 43 | random; server stores only `SHA-256(token)` (SPEC §9.4) |
 | session token | 32 | — | random; sent as cookie `__Host-unsaid_session`; server stores only `SHA-256(token)` (SPEC §10.5). Cookie value: base64url, no padding, 43 chars (SPEC §8.5) |
 | `username` | — | — | JSON string; the server normalizes it with RFC 8265 UsernameCaseMapped (SPEC §7.1) |
@@ -280,7 +280,7 @@ if the policy requires one. Then:
 | `policy_proof` missing (when required) or invalid | `400 invalid_request` | same reasoning |
 | `salt`/`kdf` malformed, `kdf` outside `[kdf_floor, kdf_ceiling]` | `400 invalid_request` | |
 | username fails UsernameCaseMapped, or `email` missing/invalid | `400 invalid_request` | |
-| unparseable JSON / wrong content type / body > 64 KiB (256 KiB with `policy_proof`) | `400 invalid_request` | |
+| unparseable JSON / wrong content type / body > 64 KiB (also with `policy_proof`, D-083) | `400 invalid_request` | |
 | missing or foreign `Origin` | `403 forbidden_origin` | |
 | per-IP token bucket exhausted (default 30/min, SPEC §10.4) | `429 rate_limited` + `Retry-After` | depends only on the caller's IP |
 
@@ -836,7 +836,7 @@ SPEC (D-030 and the entries named below). SPEC is normative; this table is only 
 | OQ-10 | Does `/upgrade` need the session? | yes, plus proof or token | SPEC §9.5 |
 | OQ-11 | Legacy bcrypt endpoint | `POST /legacy/login`, upgrade token (D-024) | SPEC §9.6, E10 |
 | OQ-12 | Invalid registration payloads | `400 invalid_request`; `new` validated before consuming challenge/token | SPEC §8.5 |
-| OQ-13 | Unparseable / wrong type / oversized | `400 invalid_request`; 64 KiB cap (256 KiB with policy proof) | SPEC §8.5 |
+| OQ-13 | Unparseable / wrong type / oversized | `400 invalid_request`; 64 KiB cap, also with a policy proof (D-083 (9)) | SPEC §8.5 |
 | OQ-14 | Rate-limit response and enforcement | `429` + `Retry-After`; atomic at finish; all proofs count; mail caps (D-026) | SPEC §10.4 |
 | OQ-15 | bcrypt params for wrap records | `bcrypt: {variant, cost, salt}` in start responses for wrap records | SPEC §8.4 |
 | OQ-16 | Pending / locked accounts | start as normal; finish always 401; correct proof on locked → reset email; reset requests send tokens | SPEC §10.2, §9.4 |
