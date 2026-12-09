@@ -87,14 +87,17 @@ export function loadInsecureWasm(): Promise<InsecureWasm> {
   return loading;
 }
 
-/** The red banner shown on every page while the insecure-demo build is part of this page. */
+/**
+ * The red banner shown on every page while the insecure-demo build is part of this page: visitors
+ * first (their login is not the broken one), then operators (R5 M2).
+ */
 export function InsecureDemoBanner(): ReactNode {
   if (!INSECURE_DEMO_BUILT) return null;
   return (
     <p className="insecure-banner" role="alert" data-testid="insecure-banner">
-      ⚠️ INSECURE DEMO BUILD INCLUDED: this page carries a WebAssembly build that reuses one fixed Schnorr nonce, so any
-      two of its logins reveal the secret key. Only the attack lab's nonce-reuse panel uses it; never deploy it outside
-      the lab.
+      ⚠️ INSECURE DEMO BUILD INCLUDED. Logins on this site use the normal client: only the attack lab's nonce-reuse
+      panel uses a deliberately broken build, which reuses one fixed Schnorr nonce so that any two of its logins reveal
+      the secret key. Operators: never deploy this build outside a lab (docs/demo.md).
     </p>
   );
 }

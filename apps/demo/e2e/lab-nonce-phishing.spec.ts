@@ -67,8 +67,12 @@ test("nonce reuse: two victim logins reveal x and the attacker logs in as the vi
   expect(me.status()).toBe(200);
   expect(((await me.json()) as { userId: string }).userId).toBe(victimUser);
 
+  // On the ordinary pages the banner tells visitors first that their login is the normal one (R5 M2).
   await page.goto("/login");
-  await expect(page.getByTestId("insecure-banner")).toBeVisible();
+  const banner = page.getByTestId("insecure-banner");
+  await expect(banner).toBeVisible();
+  await expect(banner).toContainText("Logins on this site use the normal client");
+  await expect(banner).toContainText("Operators: never deploy this build outside a lab");
 });
 
 test("the release client never repeats the commitment R", async ({ page }) => {
