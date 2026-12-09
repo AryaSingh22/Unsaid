@@ -16,3 +16,13 @@ export const DEFAULT_PORT = 5173;
 
 /** Where the attack lab's legacy (bcrypt, password sent) endpoints are mounted (S22). */
 export const LEGACY_BASE = "/lab/legacy";
+
+/** Where the attack lab's breach panel dumps the lab's records from (S23, D-071). */
+export const BREACH_BASE = "/lab/breach";
+
+/**
+ * The throwaway address the lab gives every Unsaid account it registers (`lab-` + 12 hex digits).
+ * The breach dump returns only Unsaid records with such an address, so an account made on the
+ * ordinary register page never leaves the server (D-071).
+ */
+export const LAB_EMAIL_PATTERN = /^lab-[0-9a-f]{12}@example\.com$/;
