@@ -15,6 +15,8 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
+  # Pinned for reproducible builds (SPEC §13.1, D-076); tools/release-build.sh refuses any other.
+  WASM_PACK_VERSION: 0.15.1
 
 jobs:
   rust:
@@ -125,8 +127,6 @@ jobs:
   wasm:
     name: WASM (wasm-pack test, web → nodejs cross-check)
     runs-on: ubuntu-latest
-    env:
-      WASM_PACK_VERSION: 0.15.1
     steps:
       - uses: actions/checkout@v5
       - name: Install pinned toolchain
@@ -140,10 +140,9 @@ jobs:
       - name: wasm-pack test (node)
         run: wasm-pack test --node crates/unsaid-wasm --locked
       # ... and proofs from the browser build verify in the Node build, with the vector bytes.
-      - name: Build web and nodejs targets
-        run: |
-          wasm-pack build crates/unsaid-wasm --target web --out-dir pkg/web -- --locked
-          wasm-pack build crates/unsaid-wasm --target nodejs --out-dir pkg/node -- --locked
+      # The same reproducible build the release hashes come from (SPEC §13.1, D-076).
+      - name: Build web and nodejs targets (tools/release-build.sh)
+        run: bash tools/release-build.sh wasm
       - name: Cross-check (web build proves, nodejs build verifies)
         run: node crates/unsaid-wasm/scripts/cross_check.mjs
       # The attack lab's nonce-reuse build (SPEC §14 panel 4), for the e2e job only. It doubles as
@@ -264,12 +263,97 @@ jobs:
         run: pnpm --filter demo exec playwright install --with-deps chromium
       - name: Playwright
         run: pnpm --filter demo exec playwright test
+      # SPEC §13.1 (S25, D-076): the production build's SRI attributes, enforced by Chromium.
+      - name: Playwright (SRI, production build)
+        run: pnpm --filter demo e2e:sri
       - name: Upload Playwright report on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: playwright-results
           path: apps/demo/test-results/
+
+  # SPEC §13.1 (S25, D-076): the WASM bundles and the demo are built twice, on two fresh runners,
+  # from checkouts at different paths and with different CARGO_HOMEs, by tools/release-build.sh.
+  # The compare job fails unless both SHA256SUMS and integrity.json are byte-identical.
+  reproducible:
+    name: Reproducible build (${{ matrix.build }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - build: a
+            checkout: unsaid
+            cargo_home: ""
+          - build: b
+            checkout: elsewhere/rebuild
+            cargo_home: /home/runner/cargo-b
+    defaults:
+      run:
+        working-directory: ${{ matrix.checkout }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: ${{ matrix.checkout }}
+      - name: Use another CARGO_HOME (build b)
+        if: matrix.cargo_home != ''
+        run: |
+          echo "CARGO_HOME=${{ matrix.cargo_home }}" >> "$GITHUB_ENV"
+          echo "${{ matrix.cargo_home }}/bin" >> "$GITHUB_PATH"
+      - name: Install pinned toolchain
+        run: rustup toolchain install
+      - name: Install wasm-pack
+        run: cargo install wasm-pack --version "$WASM_PACK_VERSION" --locked
+      - uses: pnpm/action-setup@v4 # version from package.json "packageManager"
+        with:
+          package_json_file: ${{ matrix.checkout }}/package.json
+      # No dependency cache: each build starts clean.
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: pnpm install --frozen-lockfile
+      - name: Release build (WASM + demo) and hashes
+        run: bash tools/release-build.sh all
+      - name: Upload hashes
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-hashes-${{ matrix.build }}
+          path: ${{ matrix.checkout }}/target/release-hashes/
+          if-no-files-found: error
+      # Kept for a week so a mismatch can be diffed file by file.
+      - name: Upload bundles
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-bundles-${{ matrix.build }}
+          path: |
+            ${{ matrix.checkout }}/crates/unsaid-wasm/pkg/web/
+            ${{ matrix.checkout }}/crates/unsaid-wasm/pkg/node/
+            ${{ matrix.checkout }}/apps/demo/dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  reproducible-compare:
+    name: Reproducible build (compare a = b)
+    runs-on: ubuntu-latest
+    needs: reproducible
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-hashes-a
+          path: a
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-hashes-b
+          path: b
+      - name: Both builds produced identical bundles
+        run: |
+          if ! diff -u a/SHA256SUMS b/SHA256SUMS || ! cmp a/integrity.json b/integrity.json; then
+            echo "::error::two clean builds of the same commit differ (SPEC §13.1)"
+            exit 1
+          fi
+          cat a/SHA256SUMS
+          echo "$(wc -l < a/SHA256SUMS) files identical in both builds"
 
   # SPEC §10.6 / CLAUDE.md rule 3 (S11, D-044): fail on obvious secrets in log calls, Rust and TS.
   # @unsaid/server's tests also check every emitted log event at runtime.
