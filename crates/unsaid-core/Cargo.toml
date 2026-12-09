@@ -42,10 +42,16 @@ getrandom = { version = "0.2", features = ["js"] }
 # RUSTFLAGS="--cfg unsaid_test_vectors", so it can never reach a release build (CLAUDE.md rule 7).
 #   RUSTFLAGS="--cfg unsaid_test_vectors" RUSTDOCFLAGS="--cfg unsaid_test_vectors" #     cargo test -p unsaid-core --features deterministic-rng
 deterministic-rng = []
+# ATTACK LAB ONLY (SPEC §14 panel 4, D-072): every proof uses the same fixed nonce `r`, so two
+# proofs reveal `x`; adds the `insecure_demo` key-recovery module. Guarded like `deterministic-rng`:
+# lib.rs refuses it without debug assertions and without RUSTFLAGS="--cfg unsaid_insecure_demo",
+# and CI checks that the release WASM does not contain it (CLAUDE.md rule 7). Build it only with
+# crates/unsaid-wasm/scripts/build-insecure-demo.sh.
+insecure-demo = []
 
 [lints.rust]
-# The opt-in cfg for `deterministic-rng` (D-038).
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(unsaid_test_vectors)'] }
+# The opt-in cfgs for `deterministic-rng` (D-038) and `insecure-demo` (D-072).
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(unsaid_test_vectors)', 'cfg(unsaid_insecure_demo)'] }
 
 [dev-dependencies]
 serde_json = "1"

@@ -34,7 +34,7 @@ pub(crate) fn kdf_window(ceiling: Option<String>) -> Result<KdfWindow, WasmError
 }
 
 /// A transcript `mode` from its wire name (SPEC §8.1).
-fn parse_mode(mode: &str) -> Result<Mode, WasmError> {
+pub(crate) fn parse_mode(mode: &str) -> Result<Mode, WasmError> {
     match mode {
         "schnorr-v1" => Ok(Mode::SchnorrV1),
         "schnorr-bcrypt-wrap-v1" => Ok(Mode::SchnorrBcryptWrapV1),
@@ -136,6 +136,14 @@ pub fn normalize_email(email: &str) -> Result<String, WasmError> {
 pub struct KeyPair {
     sk: SecretKey,
     pk: PublicKey,
+}
+
+impl KeyPair {
+    /// Wraps a recovered key (the attack lab's nonce-reuse panel, D-072).
+    #[cfg(feature = "insecure-demo")]
+    pub(crate) const fn from_parts(sk: SecretKey, pk: PublicKey) -> Self {
+        Self { sk, pk }
+    }
 }
 
 #[wasm_bindgen]

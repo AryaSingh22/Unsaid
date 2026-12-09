@@ -13,6 +13,10 @@
 //!   the log references, the client-binding accept set, the challenge checks and the equal-work
 //!   proof verification, all thin wrappers over `unsaid-server`.
 //!
+//! - **Attack lab only** (`insecure_demo`, feature `insecure-demo`, SPEC §14 panel 4, D-072): a
+//!   build whose proofs reuse one fixed nonce, with `insecureDemoRecoverKey` (recovers `x` from
+//!   two such logins) and `insecureDemoWarning`. Never in a release build (CLAUDE.md rule 7).
+//!
 //! Every export throws a JS `Error` named `UnsaidError` with a stable `code`, an HTTP `status`
 //! for server-side errors, and a data-free `reason` for logs ([`WasmError`]).
 //!
@@ -32,6 +36,8 @@
 
 pub mod client;
 mod error;
+#[cfg(feature = "insecure-demo")]
+pub mod insecure_demo;
 pub mod opaque;
 pub mod server;
 

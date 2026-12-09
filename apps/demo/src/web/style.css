@@ -151,3 +151,48 @@ main.wide {
   gap: 1rem;
   align-items: start;
 }
+
+/* Attack lab panels 4 and 5 (S24). The insecure-demo build's banner is on every page (D-072). */
+.insecure-banner {
+  margin: 0 0 1rem;
+  padding: 0.6rem 0.9rem;
+  background: #b00020;
+  color: #fff;
+  font-weight: 600;
+  border-radius: 4px;
+}
+.insecure-box {
+  padding: 0.6rem 0.9rem;
+  border: 2px solid #b00020;
+  background: #fdecee;
+  color: #6d0014;
+  border-radius: 4px;
+}
+dl.capture {
+  margin: 0;
+  font-size: 0.85rem;
+}
+dl.capture dd {
+  margin: 0 0 0.4rem;
+  word-break: break-all;
+}
+.lab-panel .lab-columns + .lab-columns {
+  margin-top: 1rem;
+}
+.fake-browser {
+  border: 1px solid #bbb;
+  border-radius: 6px;
+  background: #fff;
+  overflow: hidden;
+  min-width: 0;
+}
+.fake-address {
+  background: #eee;
+  padding: 0.4rem 0.75rem;
+  font-family: ui-monospace, monospace;
+  font-size: 0.85rem;
+  border-bottom: 1px solid #ccc;
+}
+.fake-content {
+  padding: 0 1rem 1rem;
+}

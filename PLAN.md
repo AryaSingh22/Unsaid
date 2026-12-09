@@ -102,7 +102,7 @@ Next: <next card id>
 | R4f | OPAQUE review fixes (C1, I1, I2; trivial M1, M2; M7 audit; M4 → S27; M3, M5, M6 deferred) | 4 | ✅ (D-066…D-069; owner rulings: C1 (a)+(b), protocol bump waived, `chacha20poly1305` approved; `cargo audit` still reports RUSTSEC-2026-0387 (`crypto-bigint`) and RUSTSEC-2026-0620 (`curve25519-dalek`) for an owner ruling, D-069; tag `review-R1` on `7f13309`, `review-R2` on `17c9ed9`, `review-R3` on `6779f7f` and `review-R4` after merge) |
 | S22 | Attack lab shell + network inspector | 5 | ✅ (D-070) |
 | S23 | Replay + breach/dictionary demos | 5 | ✅ (D-071) |
-| S24 | Nonce-reuse + phishing demos | 5 | ⬜ |
+| S24 | Nonce-reuse + phishing demos | 5 | ✅ (D-072; extension-mode half of the phishing panel → S27, owner ruling) |
 | R5 | Attack lab review | 5 | ⬜ |
 | S25 | Reproducible builds + SRI | 6 | ⬜ |
 | S26 | WEBCAT spike | 6 | ⬜ |
@@ -424,7 +424,8 @@ Next: <next card id>
 - **Spec:** §13.3, §8.1 (`client-binding`)
 - **Read:** packages/client, core ProofContext, extension/ (new)
 - **Do:** MV3 extension bundling the WASM SDK; origin taken from `sender.origin`/tab URL; page ↔ content script ↔ service worker messaging with origin checks; server `requireOriginBinding`. **R4 M4 (D-069):** a client option for OPAQUE-only deployments that refuses a `schnorr-v1` (or any non-OPAQUE) mode answer with `unsupported_mode` before sending anything, so a rewritten `login/start`/`password/change/start` answer cannot downgrade an OPAQUE account to a Schnorr proof (an offline guessing oracle, SPEC §2.4); the extension pins it for OPAQUE accounts.
-- **Done when:** e2e: extension login works on the real origin; proof generated for a phishing origin is rejected by the real server; `web-unbound` rejected when binding is required; an OPAQUE-only client refuses a Schnorr mode answer and sends no proof.
+  **From S24 (D-072):** the second half of the attack lab's phishing panel (SPEC §14 panel 5): the same fake page with extension mode, showing the binding mismatch; replace the placeholder in `apps/demo/src/web/LabPhishing.tsx`.
+- **Done when:** e2e: extension login works on the real origin; proof generated for a phishing origin is rejected by the real server; `web-unbound` rejected when binding is required; an OPAQUE-only client refuses a Schnorr mode answer and sends no proof; the lab's phishing panel shows the extension-mode binding mismatch.
 
 ### R6 — Code-integrity review (new session)
 - **Scope:** `git diff review-R5..HEAD`
