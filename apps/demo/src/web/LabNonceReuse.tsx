@@ -18,7 +18,7 @@ import { useState, type ReactNode } from "react";
 
 import { BREACH_BASE, DEMO_REALM, UNSAID_BASE } from "../shared/config";
 import { parseDump } from "../shared/dump";
-import { describeUnsaid, labEmail, randomHex, StatusLine, unsaid, type Status } from "./lab-common";
+import { describeUnsaid, LabStepError, labEmail, randomHex, StatusLine, unsaid, type Status } from "./lab-common";
 import {
   INSECURE_DEMO_BUILD_COMMAND,
   INSECURE_DEMO_BUILT,
@@ -76,9 +76,9 @@ function loginStart(v: unknown): { challenge_id: string; nonce: string; salt: st
   const o = typeof v === "object" && v !== null ? (v as Record<string, unknown>) : {};
   const { challenge_id, nonce, salt, kdf, mode } = o;
   if (typeof challenge_id !== "string" || typeof nonce !== "string" || typeof salt !== "string" || typeof mode !== "string") {
-    throw new Error("login/start");
+    throw new LabStepError("The server's login/start answer was not a Schnorr challenge.");
   }
-  if (mode !== "schnorr-v1") throw new Error("mode");
+  if (mode !== "schnorr-v1") throw new LabStepError("The account is not a Schnorr (Mode 1) account.");
   return { challenge_id, nonce, salt, kdf, mode };
 }
 
@@ -89,7 +89,7 @@ async function loginWith(
   key: (start: ReturnType<typeof loginStart>) => ReturnType<InsecureWasm["deriveKeypair"]>,
 ): Promise<{ capture: Capture; status: number }> {
   const started = await postJson(`${UNSAID_BASE}/login/start`, { username });
-  if (started.status !== 200) throw new Error("login/start");
+  if (started.status !== 200) throw new LabStepError(`login/start answered ${started.status}.`);
   const start = loginStart(started.body);
   const k = key(start);
   let commitment: string;
@@ -134,11 +134,16 @@ async function victimLogsInTwice(w: InsecureWasm, onStep: (text: string) => void
         pw.free();
       }
     });
-    if (status !== 200) throw new Error("victim login");
+    if (status === 401) {
+      throw new LabStepError(
+        "The victim's login was refused (401): is auto-activation on? Lab accounts must be active at once (docs/demo.md).",
+      );
+    }
+    if (status !== 200) throw new LabStepError(`The victim's login answered ${status}.`);
     captures.push(capture);
   }
   const [a, b] = captures;
-  if (a === undefined || b === undefined) throw new Error("victim login");
+  if (a === undefined || b === undefined) throw new LabStepError("The victim's two logins were not both captured.");
   return { username, captures: [a, b], userId: await me() };
 }
 
@@ -148,14 +153,23 @@ async function attackerLogsIn(w: InsecureWasm, victim: Victim, onStep: (text: st
   await fetch("/api/logout", { method: "POST", credentials: "same-origin", cache: "no-store" });
   onStep("Dumping the database for the victim's public key X…");
   const res = await fetch(`${BREACH_BASE}/dump`, { method: "POST", credentials: "same-origin", cache: "no-store", redirect: "error" });
-  if (!res.ok) throw new Error("dump");
+  if (!res.ok) throw new LabStepError(`The dump request answered ${res.status}.`);
   const record = parseDump(await res.json()).unsaid.find((r) => r.username === victim.username && r.mode === "schnorr-v1");
-  if (record === undefined || record.mode !== "schnorr-v1") throw new Error("dump");
+  if (record === undefined || record.mode !== "schnorr-v1") {
+    throw new LabStepError(
+      "The victim is no longer in the dump (it holds only the newest lab accounts): run the victim step again, then attack at once.",
+    );
+  }
   const dumpedKey = record.public_key;
 
   onStep("Recovering x = (s₁ − s₂) / (c₁ − c₂)…");
   const [a, b] = victim.captures;
-  const stolen = w.insecureDemoRecoverKey(DEMO_REALM, victim.username, "schnorr-v1", JSON.stringify(a), JSON.stringify(b), dumpedKey);
+  let stolen: ReturnType<InsecureWasm["insecureDemoRecoverKey"]>;
+  try {
+    stolen = w.insecureDemoRecoverKey(DEMO_REALM, victim.username, "schnorr-v1", JSON.stringify(a), JSON.stringify(b), dumpedKey);
+  } catch {
+    throw new LabStepError("Key recovery failed: the two captures do not give a key whose x·G is the dumped X.");
+  }
   const recoveredKey = stolen.publicKey;
 
   onStep("Logging in as the victim with the recovered key…");
@@ -246,8 +260,8 @@ export function NonceReusePanel(): ReactNode {
           ? { kind: "ok", text: `Logged in as ${victim.username}. The server saw a valid proof for the victim's key.` }
           : { kind: "error", text: `The attacker's login answered ${a.loginStatus}.` },
       );
-    } catch {
-      setAttackStatus({ kind: "error", text: "The attack failed (dump or key recovery)." });
+    } catch (e) {
+      setAttackStatus({ kind: "error", text: `The attack failed. ${describeUnsaid(e)}` });
     }
   };
 
