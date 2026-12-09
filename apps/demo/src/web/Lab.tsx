@@ -301,6 +301,38 @@ export function Lab(): ReactNode {
         anyone visiting this demo (see <em>Breach + dictionary attack</em> below) and tested against guesses, and the legacy side shows the
         password on screen.
       </p>
+      <details className="lab-terms" data-testid="lab-terms">
+        <summary>Terms used on this page</summary>
+        <dl>
+          <dt>Mode 1/2 (Schnorr)</dt>
+          <dd>
+            The browser turns the password into a secret key <code>x</code> (with Argon2id) and registers only the public key{" "}
+            <code>X = x·G</code>. Each login is a zero-knowledge proof of knowing <code>x</code>. Mode 2 is Mode 1 plus the
+            server hardening; both send the same messages.
+          </dd>
+          <dt>Mode 3 (OPAQUE)</dt>
+          <dd>
+            A standard password protocol (RFC 9807) in which the server also holds a secret key of its own, so a stolen record
+            or a recorded login is not enough to test password guesses.
+          </dd>
+          <dt>ServerSetup, OPRF key</dt>
+          <dd>
+            The OPAQUE server's long-term secret. It is kept outside the database; without it, OPAQUE records cannot be
+            attacked offline.
+          </dd>
+          <dt>Challenge, transcript</dt>
+          <dd>
+            Each login starts with a fresh, single-use challenge from the server. The transcript is everything the proof is
+            bound to (site, username, challenge and keys), so a proof only fits the login it was made for.
+          </dd>
+          <dt>Nonce r, c₁ − c₂</dt>
+          <dd>
+            Each Schnorr proof uses a fresh random number <code>r</code>; <code>c</code> is the proof's challenge value. If{" "}
+            <code>r</code> is ever reused, two proofs with different <code>c₁</code>, <code>c₂</code> reveal{" "}
+            <code>x = (s₁ − s₂) / (c₁ − c₂)</code>.
+          </dd>
+        </dl>
+      </details>
       <div className="lab-columns">
         <LegacyPanel />
         <UnsaidPanel />

@@ -208,3 +208,16 @@ dl.capture dd {
 .fake-content {
   padding: 0 1rem 1rem;
 }
+
+/* The lab's "Terms" legend (R5 M6). */
+.lab-terms {
+  margin: 1rem 0;
+  font-size: 0.9rem;
+}
+.lab-terms dt {
+  font-weight: 600;
+  margin-top: 0.5rem;
+}
+.lab-terms dd {
+  margin: 0.15rem 0 0 1rem;
+}
