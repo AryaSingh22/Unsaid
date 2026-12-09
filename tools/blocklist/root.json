@@ -1,0 +1,24 @@
+{
+  "format": "unsaid-blocklist-v1",
+  "hash": "pack-v1 + Poseidon2 (BN254, Barretenberg sponge); node = Poseidon2([left, right]) (D-082)",
+  "depth": 17,
+  "root": "0x0ae78f30e198419334fdaf612a71287f4ea56dbb810d4f602d3bf5f7150c25e7",
+  "leafCount": 100001,
+  "padding": "slots leafCount .. 2^depth - 1 hold p - 1",
+  "leavesFile": "out/leaves.bin (32-byte big-endian leaves, ascending, sentinels included, no padding)",
+  "leavesSha256": "bd9850d71f952b3462e4723bca0f4a500eea56750d1e2c7c03637d636428b6ea",
+  "uniqueHashes": 99999,
+  "source": {
+    "file": "data/xato-net-10-million-passwords-100000.txt",
+    "sha256": "1472aafa2561df5e3293aee252aee3ca660c12b399a283cf808bb01b39be388b",
+    "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/71e15663e90f800cfe7b48dd321387537316fb6a/Passwords/Common-Credentials/xato-net-10-million-passwords-100000.txt",
+    "license": "MIT (SecLists, Copyright (c) 2018 Daniel Miessler); underlying data released to the public domain by Mark Burnett, 2015"
+  },
+  "normalize": {
+    "lines": 100000,
+    "accepted": 99999,
+    "empty": 1,
+    "too_long": 0,
+    "rejected": 0
+  }
+}

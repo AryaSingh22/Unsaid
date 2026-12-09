@@ -1,0 +1,13 @@
+[package]
+name = "unsaid-blocklist-normalize"
+description = "Blocklist builder step 1 (SPEC §12.3, S29): OpaqueString-normalizes a public common-password list with unsaid-core."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The one normalization path (SPEC §5): the same function the client and server use (D-082).
+unsaid-core = { path = "../../../crates/unsaid-core" }
+thiserror = "2"

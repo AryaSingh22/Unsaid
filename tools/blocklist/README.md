@@ -1,0 +1,62 @@
+# `tools/blocklist`: blocklist builder for the policy circuit
+
+Builds the common-password blocklist that `circuits/policy` proves non-membership against
+(SPEC §12.3; the circuit side comes in S30). Decision record: D-082.
+
+## Pipeline
+
+1. **Source.** `data/xato-net-10-million-passwords-100000.txt`: the SecLists top-100,000 list
+   (MIT; data released to the public domain by Mark Burnett). License and provenance are in
+   [`data/LICENSE.md`](data/LICENSE.md). `data/source.json` pins its SHA-256, and the builder
+   refuses a file that does not match.
+2. **Normalize** (Rust, [`normalize/`](normalize)). `unsaid_core::normalize_password`
+   (OpaqueString, SPEC §5) is the same function the client and server use. Entries that cannot
+   be passwords (empty, over 256 bytes, disallowed code points) are counted and skipped.
+3. **Hash** (TypeScript, `src/hash.ts`). pack v1 + Poseidon2, identical to
+   [`circuits/blocklist_hash`](../../circuits/blocklist_hash):
+   - the password is zero-padded to 256 bytes and cut into 9 chunks of 31 bytes, each read as
+     a big-endian integer (bytes past 255 count as zero); `len` is appended as the 10th element;
+   - `h = Poseidon2(those 10 elements)`, using Barretenberg's sponge (bb.js `poseidon2Hash`,
+     `@aztec-foundation/bb.js` 6.0.0, D-081).
+4. **Sort.** The distinct hashes go in ascending order, with sentinels `0` first and `p − 1`
+   last (`p` is the BN254 scalar field modulus).
+5. **Merkle tree.** Depth 17 (131,072 slots). Unused slots hold `p − 1`, and every node is
+   `Poseidon2([left, right])`. A password is off the list if and only if its hash falls strictly
+   between two adjacent leaves. Padding never opens such a gap.
+6. **Export.** `root.json` (committed) holds the root, counts, the SHA-256 of the leaves file
+   and the source pin. `out/leaves.bin` (gitignored, 3.2 MB) holds the leaves, 32 bytes each,
+   big-endian and ascending, sentinels included, padding not.
+
+Current build: 100,000 lines → 99,999 entries (one line is empty) → 99,999 distinct hashes →
+100,001 leaves. Root `0x0ae78f30e198419334fdaf612a71287f4ea56dbb810d4f602d3bf5f7150c25e7`.
+
+## Commands
+
+```bash
+pnpm --filter @unsaid/blocklist build-list   # needs cargo; writes out/ and root.json
+pnpm --filter @unsaid/blocklist check        # rebuild in a temp dir; fails unless root.json is identical
+pnpm --filter @unsaid/blocklist test         # unit tests + the Noir/TS cross-check (NoirJS)
+pnpm --filter @unsaid/blocklist vectors      # regenerate the nargo test vectors in circuits/blocklist_hash
+cargo test -p unsaid-blocklist-normalize
+# WSL/Linux with nargo 1.0.0:
+cd circuits/blocklist_hash && nargo fmt --check && nargo test
+bash tools/blocklist/scripts/build-artifacts.sh --check
+```
+
+The output depends only on the set of normalized entries: their order and any duplicates do
+not change it, and no timestamps are recorded. Two builds give byte-identical `root.json` and
+`leaves.bin` (`check`). The build takes about 17 s on a Ryzen 5 5600H (bb.js WASM). The first
+run also compiles the Rust helper.
+
+## Cross-check (Noir == TypeScript)
+
+- `test/crosscheck.test.ts` runs the compiled `circuits/blocklist_hash_check` program
+  (`artifacts/blocklist_hash_check.json`, committed and rebuilt by `scripts/build-artifacts.sh`)
+  with NoirJS. It compares the library's `password_hash` and `node_hash` with bb.js for the
+  samples in `src/vectors.ts` (chunk boundaries 31/32 and 248/249, 256 bytes, multi-byte UTF-8)
+  and for the first entries of the real list.
+- `circuits/blocklist_hash` has `nargo test` vectors whose expected values come from bb.js. A
+  test checks that they are up to date.
+
+The entries are public blocklist data. The tools still never print them, only counts and
+hashes.

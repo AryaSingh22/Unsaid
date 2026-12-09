@@ -1,0 +1,11 @@
+{
+  "file": "xato-net-10-million-passwords-100000.txt",
+  "sha256": "1472aafa2561df5e3293aee252aee3ca660c12b399a283cf808bb01b39be388b",
+  "lines": 100000,
+  "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/71e15663e90f800cfe7b48dd321387537316fb6a/Passwords/Common-Credentials/xato-net-10-million-passwords-100000.txt",
+  "repository": "https://github.com/danielmiessler/SecLists",
+  "commit": "71e15663e90f800cfe7b48dd321387537316fb6a",
+  "retrieved": "2026-12-09",
+  "license": "MIT (SecLists, Copyright (c) 2018 Daniel Miessler); underlying data released to the public domain by Mark Burnett, 2015",
+  "notes": "See LICENSE.md in this directory."
+}
