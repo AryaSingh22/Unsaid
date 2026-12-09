@@ -253,6 +253,12 @@ export interface UnsaidKdfParams {
  * Password policy on the server (SPEC §12, D-083). The server never sees the password: it can
  * only check a ZK policy proof (SPEC §12.3), and does so on `POST /register` when
  * `requireProof` is on.
+ *
+ * Known limitation (SPEC §12.4): the proof shows that the client knows *a* password that meets
+ * the policy, not that it is the password behind the registered key `X`. A modified client can
+ * prove a compliant throwaway password and register a weak one (`reg_binding` covers `X`, not
+ * the proven password). The proof catches honest-client bugs and makes the policy auditable; it
+ * does not enforce the policy against a client that cheats.
  */
 export interface UnsaidPolicyOptions {
   /**
@@ -268,6 +274,9 @@ export interface UnsaidPolicyOptions {
    *
    * Covers `register` only. `password/change`, `password/reset/complete`, `upgrade` and the
    * OPAQUE routes do not take a proof yet (D-083), so they set a new password without one.
+   *
+   * Even on `register`, this checks an honest client, not a cheating one (SPEC §12.4, see
+   * {@link UnsaidPolicyOptions}).
    */
   requireProof?: boolean;
   /**

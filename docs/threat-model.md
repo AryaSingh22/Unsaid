@@ -274,7 +274,9 @@ first receives the typed password.
   failures (below NIST's cap of 100), and a per-IP token bucket. Limits are keyed by normalized username
   for unknown users too, so throttling does not reveal which accounts exist.
 - **Residual risk:** a guesser spread across many IPs still gets at most the per-account allowance per account.
-  The policy (SPEC §12) and blocklist checks reduce how many accounts have guessable passwords. The lock
+  The policy (SPEC §12) and blocklist checks reduce how many accounts have guessable passwords, for honest
+  clients only: the client-side checks can be skipped, and a modified client can prove a compliant password other
+  than the one behind `X` (SPEC §12.4), so a policy proof makes the policy auditable, not tamper-proof. The lock
   threshold also lets attackers **lock out** victims on purpose (§6).
 
 ### Row 11: quantum attacker with a stored DB (A9)

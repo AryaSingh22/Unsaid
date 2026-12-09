@@ -358,8 +358,10 @@ export function BreachPanel(): ReactNode {
       <p className="note" data-testid="breach-policy-note">
         The register page would refuse the weak victims&apos; passwords: they are under 15 characters and on
         common-password blocklists (SPEC §12.1). The lab registers them anyway, because that check runs in the browser and any client can
-        skip it, as accounts created before a policy existed did. Only the ZK policy proof lets a server insist on the
-        policy without seeing the password. A breach is where such passwords hurt.
+        skip it, as accounts created before a policy existed did. A ZK policy proof lets an honest client show the server
+        that it checked, without revealing the password. A modified client can still prove a different, compliant
+        password than the one it registers (SPEC §12.4), so the proof catches client bugs and makes the policy auditable;
+        it cannot force the policy on a client that cheats. A breach is where such passwords hurt.
       </p>
 
       <div className="buttons">

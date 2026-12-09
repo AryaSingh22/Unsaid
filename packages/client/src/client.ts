@@ -73,6 +73,12 @@ export type UnsaidRecordMode = "schnorr-v1" | "opaque-v1";
 /**
  * The server's password policy, for `register`'s ZK policy proof (SPEC §12.3, D-083). The values
  * must match the server's `policy` option, or the server refuses the proof (`invalid_request`).
+ *
+ * Known limitation (SPEC §12.4): the proof shows that the client knows *a* password that meets
+ * the policy, not that it is the password behind the registered key `X` (Argon2id is too costly
+ * to prove in a circuit). This client proves the password it registers; a modified client could
+ * prove a compliant throwaway password and register a weak one. The proof catches honest-client
+ * bugs and makes the policy auditable. It is not enforcement against a client that cheats.
  */
 export interface UnsaidPolicyConfig {
   /** Minimum length in characters (Unicode code points), the server's `policy.minLength`. */
@@ -95,7 +101,9 @@ export const HIBP_RANGE_URL = "https://api.pwnedpasswords.com/range/";
 
 /**
  * Client-side checks of new passwords (SPEC §12.1–12.2, D-084): a UX layer, not enforcement. The
- * page runs them, so only the ZK policy proof (`policy`) lets the server *verify* a policy.
+ * page runs them, so any client can skip them. The ZK policy proof (`policy`) lets an honest
+ * client show the server that it checked, but a modified client can prove a different, compliant
+ * password than the one it registers (SPEC §12.4): auditable, not tamper-proof.
  */
 export interface UnsaidPasswordCheckConfig {
   /**
@@ -196,6 +204,8 @@ export interface UnsaidClientOptions {
    * blocklist, and sends the proof as `policy_proof`, which a server with
    * `policy.requireProof` requires. The proof runs in the Web Worker; NoirJS and bb.js are
    * loaded on the first proof only. Not used by OPAQUE registration, password changes or resets.
+   * The proof does not bind the proven password to the registered key (SPEC §12.4, see
+   * {@link UnsaidPolicyConfig}): it is auditable, not tamper-proof.
    */
   readonly policy?: UnsaidPolicyConfig;
   /**
