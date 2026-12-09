@@ -201,7 +201,7 @@ Client and server must produce byte-identical `username_norm` (it enters the tra
 ### 7.2 Server secrets (never in the user DB)
 - `server_secret` (32 bytes): fake salts and dummy keys (§10.2).
 - `opaque_server_setup`: OPAQUE OPRF seed + server keypair (§11).
-Loaded from environment / secret file with restricted permissions / KMS. Rotating them is a documented procedure (S33).
+Loaded from environment / secret file with restricted permissions / KMS. Rotating them is a documented procedure (`docs/security.md` §7, S33).
 
 ---
 
@@ -643,7 +643,7 @@ One build for both sides (D-007), targets `web` (browser, `@unsaid/client`'s Wor
 | WASM bundle (gzipped, no circuits) | ≤ 300 KB |
 
 ## 18. Roadmap / research (not v1)
-- **Post-quantum:** a quantum attacker recovers `x` from `X` directly, and OPAQUE's OPRF has no efficient PQ replacement yet. Track the hybrid PQ aPAKE work (draft-vos-cfrg-pqpake, CPaceOQUAKE+). v1 provides crypto agility (record versions, upgrade flow) so a hybrid mode can be added later. Write `docs/pq-roadmap.md` (S33).
+- **Post-quantum:** a quantum attacker recovers `x` from `X` directly, and OPAQUE's OPRF has no efficient PQ replacement yet. Track the hybrid PQ aPAKE work (draft-vos-cfrg-pqpake, CPaceOQUAKE+). v1 provides crypto agility (record versions, upgrade flow) so a hybrid mode can be added later. Plan: `docs/pq-roadmap.md` (S33).
 - **Origin binding for OPAQUE (Mode 3):** v1 OPAQUE logins carry no `client-binding` (D-063, §2.2), so a relayed OPAQUE login succeeds even with `require_origin_binding`. A v2 could bind `origin:` ‖ origin through opaque-ke's context or identifiers; that changes the transcript and needs a protocol version bump (D-079).
 - Linking policy proofs to `X` (§12.4).
 - Policy proofs beyond registration (D-085): a `reg_binding` for each `new` payload (`password/change` bound to at least `{purpose, username, new}` and the `challenge_id`, reset, OPAQUE registration's `upload`) and `requireProof` on those routes. Upgrade keeps its exception (§9.6).

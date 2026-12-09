@@ -1,32 +1,103 @@
 # Unsaid
 
-Zero-knowledge password authentication: the client proves it knows the password
-(Schnorr over Ristretto255, or OPAQUE via `opaque-ke`) instead of sending it.
-Rust core compiled to WASM, a TypeScript client and Express server, and an attack-lab demo.
+Password login where the password never leaves the browser. The client proves it knows the password
+(a Schnorr proof over Ristretto255, or OPAQUE through `opaque-ke`) instead of sending it. Server logs,
+TLS-terminating proxies and a stolen database never see a password.
 
-> **Status: pre-alpha scaffold.** Nothing here is usable yet. Do not use in production.
+Rust core compiled to WebAssembly, a TypeScript client and Express router, a Noir circuit for password
+policy proofs, a browser extension, and an attack lab that shows each attack against classic and
+Unsaid login side by side.
 
-## Docs
-- [SPEC.md](SPEC.md): what is being built
-- [PLAN.md](PLAN.md): build order and status
-- [DECISIONS.md](DECISIONS.md): design decisions and why they changed
-- [SECURITY.md](SECURITY.md): how to report a vulnerability
+> **Status: pre-release (v0.1 in progress), not externally audited. Do not protect real accounts with it yet.**
+> What it protects, and what it does not, is in **[docs/security.md](docs/security.md)**. Read that first.
 
-## Layout
-See SPEC.md §15. `crates/` Rust · `packages/` TypeScript · `apps/demo/` attack lab ·
-`docs/` protocol, threat model and reviews.
+## What's new here
+
+- **Attack lab** (`apps/demo`, `/lab`). Run the attacks yourself against a classic bcrypt login and an
+  Unsaid login on the same page: a breached database cracked with a dictionary, a log or proxy that
+  sees every password, a reused Schnorr nonce that gives the key away, and a phishing page that relays
+  logins. [docs/demo.md](docs/demo.md)
+- **Migration from bcrypt.** Import existing bcrypt hashes and move users without a mass reset: the
+  lazy path checks the old hash once at each user's first login and upgrades the record, and the wrap
+  tool (`tools/migrate-bcrypt`) converts every record at once when no copy of the old hashes survives.
+  `tools/force-reset` retires accounts that never come back. SPEC §9.6.
+- **Zero-knowledge blocklist proof.** At registration the browser proves, with a Noir circuit, that the
+  new password is at least 15 characters and not on a common-password blocklist (a Merkle
+  non-membership proof), without revealing it. The server verifies the proof with `requireProof`.
+  The limits of that proof are spelled out (SPEC §12.4). [circuits/](circuits/)
+- **Code integrity.** Reproducible builds checked by a double build, SRI on the entry script, the
+  `.wasm` pinned by hash from that script, a Manifest V3 extension that binds the browser's origin into
+  each proof, and a WEBCAT integration plan. [docs/reproducible-builds.md](docs/reproducible-builds.md),
+  [docs/code-integrity.md](docs/code-integrity.md), [extension/](extension/)
+
+## Quick start
+
+Needs Linux, macOS or WSL2 Ubuntu (the WebAssembly build does not run on plain Windows), Rust through
+`rustup` (the toolchain is pinned in `rust-toolchain.toml`), and Node ≥ 22.
+
+```bash
+cargo install wasm-pack --version 0.15.1 --locked
+corepack enable          # pnpm, pinned in package.json; without root: corepack enable --install-directory ~/.local/bin
+
+git clone https://github.com/AryaSingh22/Unsaid.git unsaid && cd unsaid
+wasm-pack build crates/unsaid-wasm --target web    --out-dir pkg/web  -- --locked
+wasm-pack build crates/unsaid-wasm --target nodejs --out-dir pkg/node -- --locked
+pnpm install --frozen-lockfile
+pnpm --filter @unsaid/blocklist build-list    # the blocklist tree the demo's policy proof needs
+pnpm --filter demo dev                        # http://localhost:5173: register, log in, /lab
+```
+
+The dev server keeps everything in memory and activates new accounts without email. Tests, the
+insecure-demo build for the lab's nonce panel, and a public deployment: [docs/demo.md](docs/demo.md).
 
 ## Development
-Requires Rust (pinned in `rust-toolchain.toml`), Node ≥ 22 and pnpm (pinned via
-`packageManager`; `corepack enable` picks it up).
 
 ```bash
 cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
-pnpm install && pnpm -r test
+pnpm -r test
+pnpm --filter demo exec playwright test     # after: pnpm --filter demo exec playwright install chromium
 ```
 
-The packages link the WASM builds, which must exist before `pnpm install`. To build them and run
-the demo and attack lab, locally or as a public deployment, see [docs/demo.md](docs/demo.md).
+## Modes
+
+| | Mode 1 | Mode 2 | Mode 3 |
+|---|---|---|---|
+| Protocol | Schnorr proof of a key derived with Argon2id in the browser | Mode 1 + server hardening (uniform errors, fake answers for unknown users, rate limits, lockout) | OPAQUE (`opaque-ke`, Argon2id key stretching) |
+| Password sent | never | never | never |
+| Stolen database | offline guessing, as costly as an Argon2id hash | same | no offline guessing without the server's `ServerSetup` |
+| Captured login | an offline guessing oracle, like the record | same | not useful |
+
+Mode 1/2 breach resistance is comparable to a well-parameterised Argon2id hash; use Mode 3 for breach
+resistance. Full comparison: [docs/threat-model.md](docs/threat-model.md).
+
+## Numbers
+
+Client login (Argon2id + proof) **37 ms** median in a desktop browser; server verification **0.33 ms**
+(Mode 1) and **1.33 ms** (Mode 3) in WASM; policy proof in the browser 1.8–3.1 s. Details and
+method: [docs/benchmarks.md](docs/benchmarks.md).
+
+## Security
+
+- [docs/security.md](docs/security.md): what Unsaid protects and does not, known limitations,
+  deployment checklist, secret rotation, NIST SP 800-63B-4 compliance mapping.
+- [docs/threat-model.md](docs/threat-model.md): every attacker, per mode, with the reasoning.
+- [docs/pq-roadmap.md](docs/pq-roadmap.md): quantum attackers break both modes; the plan.
+- [SECURITY.md](SECURITY.md): how to report a vulnerability (privately).
+
+## Docs
+
+- [SPEC.md](SPEC.md) what is built (normative) · [PLAN.md](PLAN.md) build order and status ·
+  [DECISIONS.md](DECISIONS.md) why things changed
+- [docs/protocol.md](docs/protocol.md) wire format and transcript ·
+  [docs/logging.md](docs/logging.md) log events · [docs/reviews/](docs/reviews/) internal reviews R0–R7 ·
+  [formal/](formal/) ProVerif model of the Mode 1/2 login
+
+## Layout
+
+`crates/` Rust (core, server, opaque, wasm) · `packages/` TypeScript (client, server; react in S34) · `circuits/` Noir ·
+`tools/` CLIs (blocklist, bcrypt migration, force reset, release checks) · `extension/` MV3 extension ·
+`apps/demo/` demo and attack lab · `formal/` ProVerif · `test-vectors/` · `fuzz/` · `docs/`. SPEC §15.
 
 ## License
+
 Dual-licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
