@@ -124,8 +124,9 @@ function explainUnsaidReplay(r: ReplayResult): { cls: "ok" | "error" | "note"; t
     return {
       cls: "ok",
       text:
-        "Rejected with the same 401 as a wrong password. Replay of a captured login: ✅ single-use challenge. The proof answers " +
-        "one challenge, and the server consumed that challenge at the first login. Replay is not the only risk of a recording, " +
+        "Rejected with the same 401 as a wrong password. Replay of a captured login: ✅ single-use challenge. The captured " +
+        "message (a Schnorr proof, or OPAQUE's final key-exchange message) answers one challenge, and the server consumed " +
+        "that challenge at the first login. Replay is not the only risk of a recording, " +
         "though: in Mode 1/2 every captured login is a guessing oracle, as good as a DB record (see the breach panel); in Mode 3 it is not.",
     };
   }

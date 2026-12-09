@@ -135,7 +135,7 @@ function UnsaidPanel(): ReactNode {
               text: `Registered. The server stored ${mode === "opaque-v1" ? "an OPAQUE record" : "a public key"}. Lab accounts are activated at once unless the demo runs with auto-activation off (docs/demo.md).`,
             }
           : result === "ok"
-            ? { kind: "ok", text: "Logged in. The server checked a proof and never saw the password." }
+            ? { kind: "ok", text: "Logged in. The server checked the login and never saw the password." }
             : { kind: "error", text: "A second factor is required (not part of this demo)." },
       );
     } catch (err) {
@@ -195,6 +195,27 @@ function verdict(r: WireRecord): { cls: "error" | "warn" | "ok" | "note"; text: 
       text:
         "A public key derived from the password. The password itself is not here. ⚠️ Like a strong password " +
         "hash: whoever records or steals it can test guesses offline (see the breach panel).",
+    };
+  }
+  // OPAQUE (Mode 3) bodies, by path (R5 M1).
+  if (r.path.endsWith("/opaque/login/start") || r.path.endsWith("/opaque/register/start")) {
+    return {
+      cls: "note",
+      text: "A blinded value derived from the password; it reveals nothing without the server's OPRF key.",
+    };
+  }
+  if (r.path.endsWith("/opaque/login/finish")) {
+    return {
+      cls: "ok",
+      text: "The key exchange's final message. No password is sent. ✅ Mode 3: a recording is not a guessing oracle (SPEC §2.2).",
+    };
+  }
+  if (r.path.endsWith("/opaque/register/finish")) {
+    return {
+      cls: "note",
+      text:
+        "The OPAQUE registration record (an encrypted envelope and a public key). Testing a guess against it needs the " +
+        "server's OPRF key, which is not in the database (see the breach panel).",
     };
   }
   if (r.path.endsWith("/start")) return { cls: "note", text: "Asks for a challenge. No secret is sent." };
