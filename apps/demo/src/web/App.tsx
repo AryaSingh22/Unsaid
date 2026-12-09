@@ -21,6 +21,7 @@ import {
 import { DEMO_REALM, UNSAID_BASE } from "../shared/config";
 import { Bench } from "./Bench";
 import { InsecureDemoBanner } from "./insecure-wasm";
+import { PhishFrame } from "./LabExtensionMode";
 import { Lab } from "./Lab";
 
 /** Logs in (and changes the password of) Schnorr and OPAQUE accounts alike; registers Schnorr ones. */
@@ -566,10 +567,22 @@ const HIDDEN_PAGES: Readonly<Record<string, (p: { navigate: Navigate }) => React
   "/reset": Reset,
 };
 
+/** The attack lab's extension-mode fake page, loaded in an iframe on the phishing origin (S27). */
+const PHISH_FRAME_PATH = "/lab/phish-frame";
+
 /** The demo app. */
 export function App(): ReactNode {
   const [path, navigate] = usePath();
   const Page = PAGES[path] ?? HIDDEN_PAGES[path];
+  if (path === PHISH_FRAME_PATH) {
+    // The attack lab's fake page, framed from another origin (S27): no nav, just the form.
+    return (
+      <main>
+        <InsecureDemoBanner />
+        <PhishFrame />
+      </main>
+    );
+  }
   return (
     <main className={path === "/lab" ? "wide" : undefined}>
       <InsecureDemoBanner />

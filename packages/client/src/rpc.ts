@@ -51,11 +51,16 @@ export interface EngineOps {
 /** An operation name. */
 export type EngineOp = keyof EngineOps;
 
-type Request = { [K in EngineOp]: { id: number; op: K; args: EngineOps[K]["args"] } }[EngineOp];
+/** A request to the engine. */
+export type EngineRequest = { [K in EngineOp]: { id: number; op: K; args: EngineOps[K]["args"] } }[EngineOp];
 
-type Response =
+/** The engine's answer to one request. */
+export type EngineResponse =
   | { id: number; ok: true; value: unknown }
   | { id: number; ok: false; error: EngineFailure };
+
+type Request = EngineRequest;
+type Response = EngineResponse;
 
 /** The worker's side of the channel: `self` inside a Web Worker, or a `MessagePort`. */
 export interface EngineEndpoint {
@@ -123,6 +128,15 @@ function run(engine: Engine, req: Request): unknown {
   }
 }
 
+/** Runs one request on `engine` and returns its answer; never throws. */
+export function answerRequest(engine: Engine, req: EngineRequest): EngineResponse {
+  try {
+    return { id: req.id, ok: true, value: run(engine, req) };
+  } catch (e) {
+    return { id: req.id, ok: false, error: e instanceof EngineError ? e.failure : { code: "internal_error" } };
+  }
+}
+
 /**
  * Worker side: answers requests from `endpoint` with `engine` once it is ready. If the engine
  * fails to load (e.g. the `.wasm` file could not be fetched), every request answers
@@ -137,16 +151,8 @@ export function serveEngine(engine: Promise<Engine>, endpoint: EngineEndpoint): 
     }
     const req = data as unknown as Request;
     void ready.then((loaded) => {
-      let res: Response;
-      if (loaded === undefined) {
-        res = { id: req.id, ok: false, error: { code: "worker_error" } };
-      } else {
-        try {
-          res = { id: req.id, ok: true, value: run(loaded, req) };
-        } catch (e) {
-          res = { id: req.id, ok: false, error: e instanceof EngineError ? e.failure : { code: "internal_error" } };
-        }
-      }
+      const res: Response =
+        loaded === undefined ? { id: req.id, ok: false, error: { code: "worker_error" } } : answerRequest(loaded, req);
       endpoint.postMessage(res);
     });
   });

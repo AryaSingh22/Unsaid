@@ -104,6 +104,21 @@ export interface UnsaidClientOptions {
    * Wrapped accounts (`schnorr-bcrypt-wrap-v1`) never send the password and do not need it.
    */
   readonly legacyLogin?: boolean;
+  /**
+   * For OPAQUE-only deployments (SPEC §2.4, §11, R4 M4, D-069): refuse every account mode but
+   * `opaque-v1`. Default `false`.
+   *
+   * `login` follows the mode `login/start` answers, and `changePassword` the mode of
+   * `password/change/start`. Whoever can rewrite one of those answers (a compromised server, or
+   * an active TLS-terminating proxy) could answer `schnorr-v1` for an OPAQUE account, and the
+   * client would send a Schnorr proof: an offline guessing oracle for the password (SPEC §2.4),
+   * exactly what OPAQUE exists to prevent. With this option on, any other mode answer fails with
+   * `unsupported_mode` before the password is used or any proof is sent. New records are OPAQUE
+   * (`mode` must be absent or `"opaque-v1"`), and `legacyLogin` must be off. The Unsaid browser
+   * extension applies the same rule on its own for every account it has logged in with OPAQUE
+   * (D-078).
+   */
+  readonly opaqueOnly?: boolean;
 }
 
 /** Input of {@link UnsaidClient.register}. */
@@ -266,7 +281,10 @@ function checkOptions(o: UnsaidClientOptions): void {
     o.realm.length > 0 &&
     (o.baseUrl === undefined || typeof o.baseUrl === "string") &&
     (o.legacyLogin === undefined || typeof o.legacyLogin === "boolean") &&
+    (o.opaqueOnly === undefined || typeof o.opaqueOnly === "boolean") &&
     (o.mode === undefined || o.mode === SUPPORTED_MODE || o.mode === OPAQUE_MODE) &&
+    // OPAQUE only (D-069): new records are OPAQUE and the plaintext legacy login is off.
+    (o.opaqueOnly !== true || (o.mode !== SUPPORTED_MODE && o.legacyLogin !== true)) &&
     (o.kdf === undefined ||
       (o.kdf.alg === "argon2id" && isPositiveInt(o.kdf.m_kib) && isPositiveInt(o.kdf.t) && isPositiveInt(o.kdf.p)));
   if (!ok) {
@@ -328,6 +346,11 @@ function fromStatus(res: Response): UnsaidClientError {
   }
 }
 
+/** The request's `client_binding` field for a proof (SPEC §8.4, §13.3): omitted for `web-unbound`. */
+function bindingField(proof: { readonly clientBinding?: string }): { client_binding?: string } {
+  return proof.clientBinding === undefined ? {} : { client_binding: proof.clientBinding };
+}
+
 /** Creates a client (SPEC §15.1). Throws `invalid_config` for bad options. */
 export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
   checkOptions(options);
@@ -340,8 +363,10 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
   const credentials = options.credentials ?? "same-origin";
   const doFetch = options.fetch ?? ((input: string, init: RequestInit) => globalThis.fetch(input, init));
   const engine = new WorkerEngine(options.worker ?? defaultWorker);
-  /** The mode of new records (D-063). */
-  const registerOpaque = options.mode === OPAQUE_MODE;
+  /** Refuse every account mode but `opaque-v1` (R4 M4, D-069). */
+  const opaqueOnly = options.opaqueOnly === true;
+  /** The mode of new records (D-063); always OPAQUE for an OPAQUE-only client. */
+  const registerOpaque = options.mode === OPAQUE_MODE || opaqueOnly;
   /** Whether a `legacy-bcrypt` answer may make us send the typed password (D-057). */
   const allowLegacyLogin = options.legacyLogin === true;
   /** The normalized username of the last successful `login` (public; for `changePassword`). */
@@ -413,6 +438,7 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
           challenge_id: offer.challengeId,
           commitment: up.commitment,
           response: up.response,
+          ...bindingField(up),
           new: { salt, kdf: JSON.parse(offer.kdf) as unknown, public_key: up.publicKey },
         },
         200,
@@ -621,6 +647,8 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
         const start = decodeLoginStart(await post("/login/start", { username: prepared.username }, 200));
         const password = typed;
         typed = undefined;
+        // An OPAQUE-only client never proves or sends anything for another mode (D-069).
+        if (opaqueOnly && start.mode !== OPAQUE_MODE) throw new UnsaidClientError("unsupported_mode");
         if (start.mode === LEGACY_MODE) {
           // The server's mode answer alone must not decide that the password is sent (R3 I2).
           if (!allowLegacyLogin) throw new UnsaidClientError("unsupported_mode");
@@ -644,6 +672,7 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
             username: prepared.username,
             commitment: proof.commitment,
             response: proof.response,
+            ...bindingField(proof),
           },
           200,
         );
@@ -678,6 +707,7 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
         // The account's mode first, as `login/start` gives it at login (D-064): the new
         // credentials depend on it. The challenge's 60 s then cover both derivations below.
         const start = decodeLoginStart(await post("/password/change/start", {}, 200));
+        if (opaqueOnly && start.mode !== OPAQUE_MODE) throw new UnsaidClientError("unsupported_mode");
         if (start.mode === OPAQUE_MODE) {
           // An OPAQUE account changes through OPAQUE; this Schnorr challenge goes unused (D-064).
           unconsumed = undefined;
@@ -711,6 +741,7 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
             challenge_id: start.challengeId,
             commitment: proof.commitment,
             response: proof.response,
+            ...bindingField(proof),
             new: { salt, kdf: kdfWire, public_key: publicKey },
           },
           200,

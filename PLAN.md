@@ -107,7 +107,7 @@ Next: <next card id>
 | R5f | Attack lab review fixes (I1–I4; trivial M1–M6; M7, M8 accepted for the MVP; M9 → S31; R4 M3 → S33a) | 5 | ✅ (D-073…D-075; owner rulings: 1 = (a) lab-only auto-activation, 2 = opt-in `UNSAID_LAB_INSECURE_DEMO=1`; fresh-clone run of docs/demo.md in WSL passed; tag `review-R1` on `7f13309`, `review-R2` on `17c9ed9`, `review-R3` on `6779f7f`, `review-R4` on `6b8c28f` and `review-R5` after merge. **← MVP complete**) |
 | S25 | Reproducible builds + SRI | 6 | ✅ (D-076; local double build identical, CI job runs on first push) |
 | S26 | WEBCAT spike | 6 | ✅ (D-077; outcome: plan doc `docs/code-integrity.md`, no manifest; enrollment needs an owner domain + Sigsum keys, test network only, Firefox only) |
-| S27 | Extension mode (origin binding) | 6 | ⬜ |
+| S27 | Extension mode (origin binding) | 6 | ✅ (D-078; R4 M4 `opaqueOnly` + extension OPAQUE pins; OPAQUE logins are not origin-bound (no binding in OPAQUE, D-063), stated in extension/README.md and the lab; `docs/` not updated, for R6/S33) |
 | R6 | Code-integrity review | 6 | ⬜ |
 | S28 | Noir setup + length circuit | 7 | ⬜ |
 | S29 | Blocklist builder | 7 | ⬜ |

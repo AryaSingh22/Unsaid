@@ -89,12 +89,15 @@ export class MockServer {
   /** As if `onPrimaryAuthSuccess` asked for a second factor on `legacy/login` (D-058). */
   secondFactor = false;
 
-  /** `defaultKdf` (JSON): the server's current default; records below it are offered upgrades. */
-  constructor(defaultKdf?: string) {
+  /**
+   * `defaultKdf` (JSON): the server's current default; records below it are offered upgrades.
+   * `requireOriginBinding`: refuse `web-unbound` proofs (SPEC §13.3).
+   */
+  constructor(defaultKdf?: string, requireOriginBinding = false) {
     this.ctx = new wasm.ServerContext(
       REALM,
       ORIGIN,
-      false,
+      requireOriginBinding,
       crypto.getRandomValues(new Uint8Array(32)),
       undefined,
       defaultKdf,

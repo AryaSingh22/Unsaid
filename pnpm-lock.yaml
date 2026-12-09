@@ -69,6 +69,28 @@ importers:
         specifier: ^8.4.1
         version: 8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(tsx@4.23.15)
 
+  extension:
+    dependencies:
+      '@unsaid/client':
+        specifier: workspace:*
+        version: link:../packages/client
+      unsaid-wasm:
+        specifier: link:../crates/unsaid-wasm/pkg/web
+        version: link:../crates/unsaid-wasm/pkg/web
+    devDependencies:
+      esbuild:
+        specifier: ^0.28.2
+        version: 0.28.2
+      typescript:
+        specifier: ^7.0.2
+        version: 7.0.2
+      unsaid-wasm-node:
+        specifier: link:../crates/unsaid-wasm/pkg/node
+        version: link:../crates/unsaid-wasm/pkg/node
+      vitest:
+        specifier: ^5.1.2
+        version: 5.1.2(@types/node@22.20.7)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(tsx@4.23.15))
+
   packages/client:
     dependencies:
       unsaid-wasm:

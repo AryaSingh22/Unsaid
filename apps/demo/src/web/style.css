@@ -208,6 +208,16 @@ dl.capture dd {
 .fake-content {
   padding: 0 1rem 1rem;
 }
+/* Extension mode (S27): the fake page is a real iframe on another origin. */
+.phish-frame {
+  display: block;
+  width: 100%;
+  height: 22rem;
+  border: 0;
+}
+.phish-frame-page {
+  padding: 0 1rem 1rem;
+}
 
 /* The lab's "Terms" legend (R5 M6). */
 .lab-terms {
