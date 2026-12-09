@@ -28,7 +28,12 @@ git clone <repo-url> unsaid && cd unsaid
 wasm-pack build crates/unsaid-wasm --target web    --out-dir pkg/web  -- --locked
 wasm-pack build crates/unsaid-wasm --target nodejs --out-dir pkg/node -- --locked
 pnpm install --frozen-lockfile
+pnpm --filter @unsaid/blocklist build-list
 ```
+
+The last step builds `tools/blocklist/out/tree.bin` (gitignored, needs `cargo`), the blocklist tree behind the
+register page's policy proof. The demo serves it at `/policy/tree.bin` and refuses to start without a `tree.bin`
+that matches the committed blocklist root; it then prints this command (D-092).
 
 Optional, for the lab's *Nonce reuse* panel only: the deliberately broken build that reuses one
 Schnorr nonce (D-072). It is never a release artifact, and the demo leaves it out unless you opt in

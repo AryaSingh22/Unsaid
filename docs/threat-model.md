@@ -74,7 +74,7 @@ flowchart LR
 | **Derived private key `x`** | client memory only, zeroized after each proof (SPEC §8.2) | milliseconds to seconds | login-equivalent for this site until the password changes; does not reveal the password directly |
 | **Stored records** (`salt`, `kdf`, `public_key`, `bcrypt{}`, `opaque_record`, `email`, `status`) | user DB | account lifetime | offline guessing in the Schnorr modes (row 3); enumeration of users and emails |
 | **Session tokens** | browser cookie `__Host-unsaid_session` (HttpOnly); DB holds SHA-256 only | 24 h absolute / 2 h idle | session hijack until expiry or revocation |
-| **Server secrets** (`server_secret`, OPAQUE `ServerSetup`) | env / secret file / KMS, never the user DB (SPEC §7.2) | until rotated (S33) | `ServerSetup` + DB: OPAQUE offline guessing (row 4). `server_secret`: an attacker can compute fake salts and dummy keys, so it can tell real users from fake ones (§6) |
+| **Server secrets** (`server_secret`, OPAQUE `ServerSetup`) | env / secret file / KMS, never the user DB (SPEC §7.2) | until rotated ([`security.md` §7](security.md#7-rotating-secrets)) | `ServerSetup` + DB: OPAQUE offline guessing (row 4). `server_secret`: an attacker can compute fake salts and dummy keys, so it can tell real users from fake ones (§6) |
 
 Supporting assets, not in SPEC §2.1 but protected by the same rules (CLAUDE.md rule 3; SPEC §9.4, §10.7):
 **reset tokens** (DB holds SHA-256; 15 min; single use; login-equivalent while valid), **email verification
@@ -145,6 +145,9 @@ The table is copied verbatim from SPEC §2.2. The reasoning for each row follows
   and `/opaque/password/change/start` are counted (SPEC §11), `/opaque/password/reset/start` needs a live reset
   token, and `/opaque/register/start` answers an active or locked name from a per-name fake key (R4 C1, D-066).
 - Row added in R0f (D-031); before that, row 1's ✅ hid this.
+- **Formal check (S32, D-089):** the ProVerif model finds the same. Password secrecy (`weaksecret`) holds when
+  logins run over TLS that the attacker cannot read, and fails on an open network (one observed login proof is an
+  offline guessing oracle) and once `X` leaks (`formal/expected.txt`). SPEC §2.4's first item states it for users.
 
 ### Row 2: replay of a captured login (A2)
 - **Why ✅ (Schnorr):** every proof is bound to a 16-byte `challenge_id` and a 32-byte `nonce`, both in the
@@ -194,7 +197,7 @@ The table is copied verbatim from SPEC §2.2. The reasoning for each row follows
   OPRF output depends on a server key that A4 did not have before the breach. "No precomputation" means no
   pre-built dictionary tables.
 - **Mitigation:** keep secrets in a KMS or a restricted secret file (SPEC §7.2) and rotate them by the
-  documented procedure (S33).
+  documented procedure ([`security.md` §7](security.md#7-rotating-secrets)).
 
 ### Row 5: malicious server at login time, honest client code (A5)
 - **Why ✅ (Schnorr):** the client sends only `(R, s)`. A Fiat–Shamir Schnorr proof is zero-knowledge in
@@ -287,14 +290,14 @@ first receives the typed password.
   key, so A9 recovers the matching private key and can complete the AKE as that user without the password.
   The server's static AKE key falls the same way, so A9 can also impersonate the server.
 - **Plan:** no post-quantum mode in v1. Record versions and the upgrade flow allow a hybrid mode later
-  (SPEC §18, D-016, `docs/pq-roadmap.md` in S33).
+  (SPEC §18, D-016, [`pq-roadmap.md`](pq-roadmap.md)).
 
 ---
 
 ## 5. Explicit statements (SPEC §2.3)
 
 These three statements are part of the threat model. SPEC §2.3 also requires them verbatim in
-`docs/security.md` (S33), together with the known-limitations list of SPEC §2.4:
+[`security.md`](security.md), together with the known-limitations list of SPEC §2.4:
 
 > "In a plain web deployment, the server delivers the code that does the hashing. Unsaid then protects against passive leaks and honest-but-breached servers, not against a server that actively serves malicious code."
 

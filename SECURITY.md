@@ -13,6 +13,6 @@ description, and reproduction steps if you have them. We aim to acknowledge
 reports within 7 days.
 
 ## Scope
-The threat model (`docs/threat-model.md`, written in session S01) defines what
-Unsaid does and does not defend against. Limits that are documented there,
+`docs/security.md` lists what Unsaid does and does not protect and its known
+limitations; `docs/threat-model.md` gives the reasoning. Limits documented there,
 such as offline guessing once a Mode 1/2 verifier leaks, are known and out of scope.
