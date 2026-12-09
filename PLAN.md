@@ -105,11 +105,11 @@ Next: <next card id>
 | S24 | Nonce-reuse + phishing demos | 5 | ✅ (D-072; extension-mode half of the phishing panel → S27, owner ruling) |
 | R5 | Attack lab review | 5 | ✅ (findings in docs/reviews/R5.md; base `6b8c28f`, tags `review-R1`…`review-R4` were missing; no critical; I1 inspector omits §2.2 ⚠️, I2 no throwaway-password warning, I3 no deploy docs + prod path breaks lab, I4 insecure pkg shares the release CI artifact) |
 | R5f | Attack lab review fixes (I1–I4; trivial M1–M6; M7, M8 accepted for the MVP; M9 → S31; R4 M3 → S33a) | 5 | ✅ (D-073…D-075; owner rulings: 1 = (a) lab-only auto-activation, 2 = opt-in `UNSAID_LAB_INSECURE_DEMO=1`; fresh-clone run of docs/demo.md in WSL passed; tag `review-R1` on `7f13309`, `review-R2` on `17c9ed9`, `review-R3` on `6779f7f`, `review-R4` on `6b8c28f` and `review-R5` after merge. **← MVP complete**) |
-| S25 | Reproducible builds + SRI | 6 | ✅ (D-076; local double build identical, CI job runs on first push) |
+| S25 | Reproducible builds + SRI | 6 | 🟨 (D-076; local double build identical; *Done when* not met: CI double build not yet run, nothing pushed since S00a; owner ruling R6-3 = not yet pushed, D-079 (5)) |
 | S26 | WEBCAT spike | 6 | ✅ (D-077; outcome: plan doc `docs/code-integrity.md`, no manifest; enrollment needs an owner domain + Sigsum keys, test network only, Firefox only) |
 | S27 | Extension mode (origin binding) | 6 | ✅ (D-078; R4 M4 `opaqueOnly` + extension OPAQUE pins; OPAQUE logins are not origin-bound (no binding in OPAQUE, D-063), stated in extension/README.md and the lab; `docs/` not updated, for R6/S33) |
 | R6 | Code-integrity review | 6 | ✅ (findings in docs/reviews/R6.md; base `5dc1b07`, tags `review-R1`…`review-R5` were missing; no critical: page JS cannot influence the binding; I1/I2 SPEC §2.2 + threat model rows 7 and 9 overclaim extension mode and OPAQUE binding, I3 S25 CI double build never run (nothing pushed since S00a), I4 extension bundle not reproducible/hashed; local double build identical, 19 files) |
-| R6f | Code-integrity review fixes | 6 | ⬜ |
+| R6f | Code-integrity review fixes | 6 | ✅ (D-079, D-080; owner rulings: 1 = (a), 2 = accept, 3 = not yet pushed; I1/I2 SPEC §2.2 rows 7 and 9 corrected (extension mode as built ❌ against a server that changes the page, WEBCAT ⚠️ enrolled domains only, OPAQUE not origin-bound, §18 roadmap); I3 S25 back to 🟨 until CI runs; I4 extension in `release-build.sh` and the hashes (local double build identical, 23 files); M2–M8 done (M3 code + tests, rest text); M1 + `.wasm` fetch integrity → S33b; `cargo audit` / `pnpm audit` still fail on the D-069 / D-070 advisories; tags `review-R1`…`review-R5` and `review-R6` after merge) |
 | S28 | Noir setup + length circuit | 7 | ⬜ |
 | S29 | Blocklist builder | 7 | ⬜ |
 | S30 | Non-membership circuit + integration | 7 | ⬜ |
@@ -117,6 +117,7 @@ Next: <next card id>
 | R7 | Circuit review | 7 | ⬜ |
 | S32 | ProVerif model | 8 | ⬜ |
 | S33a | Operator tooling + unlock mail (R3 M3, M5) | 8 | ⬜ |
+| S33b | Client integrity hardening (R6 M1, `.wasm` fetch integrity) | 8 | ⬜ |
 | S33 | Security docs + PQ roadmap + README | 8 | ⬜ |
 | S34 | Passport strategy + React hook | 8 | ⬜ |
 | S35 | Release v0.1.0 | 8 | ⬜ |
@@ -484,6 +485,12 @@ Next: <next card id>
 - **Do:** `tools/force-reset` (list, and with `--apply` force-reset, records by mode, `kdf` and age, including wrapped records past `wrap.maxAgeDays`; counts and ids only); the unlock mail on a *correct* proof for a `locked` account (SPEC §10.2), capped per recipient like the other mail (§10.4), with equal work on the login path.
 - **Also (R4 M3, carried by R5, D-075):** timing smoke tests in `packages/server/test/timing.test.ts` for `/opaque/login/start` (active / unknown / locked) and `/opaque/register/start` (free / taken).
 - **Done when:** tests: the tool lists and resets the right records (dry run writes nothing); a correct proof for a locked account queues exactly one unlock mail (capped), the wire answer and timing are unchanged; the OPAQUE timing smoke tests pass.
+
+### S33b — Client integrity hardening (R6 M1 + carry-forward, D-080)
+- **Spec:** §13.1, §13.3
+- **Read:** packages/client (`extension.ts`, engine loading), extension/src/content-script.ts, docs/reproducible-builds.md, D-076, D-078, D-080
+- **Do:** (1) R6 M1: after the extension handshake, page ↔ content-script traffic moves onto a `MessageChannel` (the page sends `open` with a transferred port; the content script uses `event.ports[0]`), so password-carrying requests are no longer broadcast `window` `message` events. (2) R6 carry-forward (D-076): `@unsaid/client` fetches the `.wasm` with `fetch(url, { integrity })`, the SRI string compiled into the pinned entry script; document what that closes in `docs/reproducible-builds.md`.
+- **Done when:** client unit test: no `window` message event carries a `request` after `open`; the extension e2e still passes; the SRI e2e shows a changed `.wasm` is refused; the release double build stays identical.
 
 ### S33 — Security docs + PQ roadmap + README
 - **Spec:** §2.3, §18, §19

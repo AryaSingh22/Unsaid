@@ -1,8 +1,9 @@
 # Reproducible builds and SRI
 
-SPEC §13.1 · D-076. The WASM bundles (`crates/unsaid-wasm/pkg/web`, `pkg/node`) and the demo
-(`apps/demo/dist`) are built so that the same commit gives the same bytes on any machine with the
-pinned tools. Anyone can rebuild and compare against the published hashes.
+SPEC §13.1 · D-076 · D-080. The WASM bundles (`crates/unsaid-wasm/pkg/web`, `pkg/node`), the
+demo (`apps/demo/dist`) and the browser extension (`extension/dist`) are built so that the same
+commit gives the same bytes on any machine with the pinned tools. Anyone can rebuild and compare
+against the published hashes.
 
 ## Rebuild and verify
 
@@ -13,13 +14,21 @@ it from `package.json`). Linux or WSL2.
 ```bash
 git checkout <commit>
 pnpm install --frozen-lockfile
-bash tools/release-build.sh all          # wasm, demo, then the hashes
+bash tools/release-build.sh all          # wasm, demo, extension, then the hashes
 diff target/release-hashes/SHA256SUMS <published SHA256SUMS>
 ```
 
 `target/release-hashes/` holds `SHA256SUMS` (`sha256sum -c` format) and `integrity.json`
 (per file: size, SHA-256, and the SRI string `sha384-…`). `tools/hash-bundles.mjs` makes both
 and can hash any other file or folder.
+
+**The extension's hashes depend on its match list.** `extension/dist/manifest.json` lists the
+origins the content script runs on, taken from `UNSAID_EXTENSION_MATCHES` at build time.
+`release-build.sh` builds the published extension for the demo's origins (`EXTENSION_MATCHES` in
+the script: `http://localhost/*`, `http://127.0.0.1/*`). A deployment builds its own copy with its
+own origins (`extension/README.md`); the script then warns, and that build has its own hashes,
+which the deployment publishes itself. Two builds with the same commit and the same match list
+must still agree.
 
 ## What keeps the build reproducible
 
@@ -32,7 +41,20 @@ and can hash any other file or folder.
   fat LTO in the release profile.
 
 CI (`reproducible` job) builds twice on fresh runners, from checkouts at different paths and with
-different `CARGO_HOME`s, and fails if any hash differs.
+different `CARGO_HOME`s, and fails if any hash differs. Both builds run on the same
+`ubuntu-latest` image, with the same user, `HOME`, kernel and CPU count, so CI tests independence
+from the checkout path and `CARGO_HOME`, not from the image or the core count (R6 M8). "Any
+machine" above is the goal the pins aim at; a different image or `nproc` is not yet tested.
+
+## What a matching hash does and does not prove
+
+A hash that matches the published one shows that the build is **deterministic**: this commit,
+built with these tool versions, gives these bytes. It does not show that the tools are genuine.
+wasm-pack downloads the `wasm-bindgen` CLI and the `wasm-opt` binary at build time;
+`release-build.sh` pins their *versions*, not their *hashes*, so a tampered download would be
+reproduced identically by every build that fetches the same file. Node is pinned to its major
+version only (D-076). A matching hash therefore means "built from this source by these tools",
+and the tools are trusted as downloaded (R6 M7).
 
 ## SRI in the demo
 
@@ -44,5 +66,7 @@ refused.
 What SRI does **not** cover: the Web Workers and the `.wasm` are loaded by URL from inside the
 pinned entry script, so the browser does not check them against a hash (they are in the published
 manifest). And whoever serves `index.html` can change the hashes with it: SRI protects against a
-changed CDN, cache or asset host, not against the origin itself. That is what WEBCAT (S26) and
-the browser extension (S27) are for.
+changed CDN, cache or asset host, not against the origin itself. That is what WEBCAT (S26)
+addresses, for Firefox users with the WEBCAT extension on an enrolled domain (`docs/code-integrity.md`).
+Extension mode (S27) does not: the page that receives the password is still served by the origin
+(`extension/README.md`, SPEC §2.2).

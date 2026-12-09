@@ -116,7 +116,9 @@ export interface UnsaidClientOptions {
    * `unsupported_mode` before the password is used or any proof is sent. New records are OPAQUE
    * (`mode` must be absent or `"opaque-v1"`), and `legacyLogin` must be off. The Unsaid browser
    * extension applies the same rule on its own for every account it has logged in with OPAQUE
-   * (D-078).
+   * (D-078). This helps only where the page code is trustworthy but the API answers are not
+   * (for example a WEBCAT-verified page, whose JSON responses are not covered, D-077): whoever
+   * can rewrite the page can also drop the option.
    */
   readonly opaqueOnly?: boolean;
 }

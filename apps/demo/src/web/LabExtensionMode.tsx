@@ -206,8 +206,8 @@ export function ExtensionModeHalf(): ReactNode {
       <p>
         In extension mode the browser extension, not the page, puts the page's origin into the proof (the
         <code> client-binding</code> of SPEC §8.1, §13.3). A proof made on the phishing page is bound to the phishing
-        origin, so the real site rejects it: ✅ proof unusable at the real site; password still exposed to the phishing
-        page (SPEC §2.2). The binding stops the page from relaying its proof, not from keeping the password, which works
+        origin, so the real site rejects it (Schnorr accounts; OPAQUE logins carry no binding): ✅ proof unusable at
+        the real site; password still exposed to the phishing page (SPEC §2.2). The binding stops the page from relaying its proof, not from keeping the password, which works
         at the real site like any password. The attempts below log in at <code>{UNSAID_STRICT_BASE}</code>, this demo
         with <code>requireOriginBinding: true</code>.
       </p>
@@ -251,6 +251,10 @@ export function ExtensionModeHalf(): ReactNode {
           </p>
 
           <h4>3. A fake page on another origin, relayed by the attacker</h4>
+          <p className="note">
+            In a real deployment the extension runs only on the site's own origins, so it would not run on this fake
+            page at all. The lab build includes this origin to show what the binding does to a relayed proof.
+          </p>
           {config?.phishOrigin === null || config === null ? (
             <p className="note">This deployment has no second origin for the fake page (UNSAID_LAB_PHISH_PORT).</p>
           ) : (

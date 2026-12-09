@@ -6,6 +6,7 @@ import { createEngine, type Engine } from "@unsaid/client/host";
 import * as wasm from "unsaid-wasm-node";
 import { describe, expect, it } from "vitest";
 
+import { DEFAULT_MATCHES, parseMatches } from "../match-patterns.mjs";
 import { asWebOrigin, bindingFor, senderOrigin, type SenderLike } from "../src/binding";
 import { MAX_STRING, parseRequest } from "../src/requests";
 import { EngineSession, MAX_TICKETS, type PinStore } from "../src/session";
@@ -47,6 +48,33 @@ describe("senderOrigin", () => {
     expect(asWebOrigin("https://bücher.example")).toBeNull();
     expect(asWebOrigin("http://127.0.0.1:5174")).toBe("http://127.0.0.1:5174");
     expect(asWebOrigin("https://user@example.com")).toBeNull();
+  });
+});
+
+describe("build match list (R6 M3)", () => {
+  it("defaults to the demo's loopback origins and says so", () => {
+    expect(parseMatches(undefined)).toEqual({ matches: [...DEFAULT_MATCHES], usedDefault: true });
+  });
+
+  it("accepts https patterns and loopback http patterns", () => {
+    const value = " https://example.com/* ,https://login.example.com:8443/*,http://localhost:5173/*,http://127.0.0.1/*";
+    expect(parseMatches(value)).toEqual({
+      matches: ["https://example.com/*", "https://login.example.com:8443/*", "http://localhost:5173/*", "http://127.0.0.1/*"],
+      usedDefault: false,
+    });
+  });
+
+  it.each([
+    ["http for a public host", "http://example.com/*"],
+    ["http for a LAN address", "http://192.168.1.10/*"],
+    ["http for a localhost look-alike", "http://localhost.example.com/*"],
+    ["a path", "https://example.com/login"],
+    ["a wildcard host", "https://*.example.com/*"],
+    ["all URLs", "<all_urls>"],
+    ["another scheme", "file:///*"],
+    ["an empty list", " , "],
+  ])("refuses %s", (_label, value) => {
+    expect(() => parseMatches(value)).toThrow(/UNSAID_EXTENSION_MATCHES/);
   });
 });
 

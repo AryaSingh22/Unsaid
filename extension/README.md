@@ -20,6 +20,10 @@ patterns) at build time. The default is the demo's own `http://localhost/*` and
 `http://127.0.0.1/*` (any port; the attack lab's phishing frame is on 127.0.0.1). A deployment
 builds its own copy for its own origins, for example
 `UNSAID_EXTENSION_MATCHES=https://example.com/* pnpm --filter @unsaid/extension build`.
+Patterns must be `https://`; `http://` is accepted only for `localhost` and `127.0.0.1`,
+because over plain HTTP a network attacker rewrites the page and an origin binding means nothing.
+The build warns when it falls back to the demo default. `bash tools/release-build.sh extension`
+builds it with the published match list and the release pins (`docs/reproducible-builds.md`).
 
 The build refuses a WASM that fails `tools/check-release-wasm.mjs`, so an `insecure-demo` build
 never reaches the extension (CLAUDE.md rule 7).
@@ -55,10 +59,17 @@ page ── window.postMessage ──▶ content script ── chrome.runtime po
   `clientBinding: "origin:" + origin`, and **no message can name, change or remove the binding**:
   requests are decoded strictly (exact keys and types per operation, 64 KiB per string) and none
   of them has a binding field.
+- **Service-worker restarts.** Chrome may stop an idle extension service worker, and an open
+  port does not keep it alive on every version. A flow interrupted that way (between `login` with
+  `hold` and `upgrade`, or between `deriveNew` and `change`) loses its held tickets and fails with
+  `worker_error`. Nothing leaks; retry the flow (R6 M6).
 - **Nobody else can connect.** `externally_connectable` admits no page and no other extension.
 - **Isolation.** Each port has its own engine and tickets, so another tab or frame cannot use a
   session's held password or OPAQUE state. Closing the port (page `close()`, navigation, worker
-  restart) frees and zeroizes everything the session held. A session holds at most 8 tickets.
+  restart) frees every WASM handle the session held (zeroized). JS string copies of the password,
+  in the page, in the content script's message and in the service worker's decoded request,
+  cannot be zeroized and are left to the garbage collector (the in-page client has the same limit
+  for its own copy). A session holds at most 8 tickets.
 - **Permissions.** `storage` (for the OPAQUE pins) and content scripts on the configured origins
   only. No host permissions, no network access of its own.
 
@@ -73,6 +84,15 @@ rewritten `login/start` or `password/change/start` answer that downgrades the ac
 the extension. If storage fails, the extension refuses the proof. Pages that know they are
 OPAQUE-only can also pass `opaqueOnly: true` to `createUnsaidClient`, which applies the same rule
 to every account before the engine is asked for anything.
+
+What the pins assume (R6 M4): they help only where the page code is trustworthy but the API
+answers are not, for example a WEBCAT-verified page, whose JSON responses WEBCAT does not cover
+(D-077). Someone who can rewrite `login/start` on the same origin (a compromised server, a
+TLS-terminating proxy) can usually also rewrite the page so that it does not use the extension at
+all. And the pins cover proofs only: a page client created with `legacyLogin: true` sends the
+typed password to `/legacy/login` when `login/start` answers `legacy-bcrypt`, and the extension is
+never asked. No proof leaves the extension, but the password leaves the page. This is why
+`opaqueOnly` refuses `legacyLogin`.
 
 A pinned account that a reset turns back into a Schnorr account can no longer log in through the
 extension on that origin. Remove the extension's data (or reinstall it) to clear the pins. There

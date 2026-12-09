@@ -115,9 +115,11 @@ The table is copied verbatim from SPEC §2.2. The reasoning for each row follows
 | DB **and** server secrets breached | ⚠️ offline guessing | ⚠️ offline guessing (no precomputation) |
 | Malicious server *at login time*, honest client code | ✅ learns nothing about password | ✅ |
 | Malicious server that can **change the client code** (plain web) | ❌ can ship code that steals the password | ❌ |
-| Same, with WEBCAT / extension / native client | ✅ (code tampering detectable/blocked) | ✅ |
+| Same, with WEBCAT (Firefox + WEBCAT extension, enrolled domain) | ⚠️ tampering detectable / blocked for those users only; nothing changes for others (D-077) | ⚠️ same |
+| Same, with extension mode as built (D-078) | ❌ the page, served by the server, still handles the typed password; only the engine's integrity improves (D-079) | ❌ |
+| Same, with a native client | ✅ code installed and updated through a separate channel | ✅ |
 | Phishing page where the user types the password (plain web) | ❌ | ❌ |
-| Same, with extension mode (origin bound by the browser) | ✅ proof unusable at the real site; password still exposed to the phishing page | same |
+| Same, with extension mode (origin bound by the browser) | ✅ proof unusable at the real site; no protection while the password is typed into the page (D-078): with it the phisher computes a proof with any binding | ❌ not origin-bound (D-063); a relayed OPAQUE login succeeds. Binding needs a new protocol version (§18) |
 | Online guessing | ✅ rate limiting §10.4 | ✅ |
 | Quantum attacker with a stored DB | ❌ recovers `x` directly from `X` | ❌ (see §18) |
 
@@ -217,15 +219,28 @@ The table is copied verbatim from SPEC §2.2. The reasoning for each row follows
   password. Unsaid protects against passive leaks and honest-but-breached servers, not against an actively
   malicious code supplier.
 
-### Row 7: same, with WEBCAT / extension / native client
-- **Why ✅:** the client code no longer comes from the authenticating server alone. With WEBCAT, the browser
-  checks served code against a published, transparent manifest, so tampering is detectable. With an extension
-  or native client, the code is installed and updated through a separate channel and cannot be swapped
-  per request (SPEC §13). Reproducible builds and SRI (S25) let third parties check that the published code
-  matches the source.
-- **Limits:** WEBCAT shows tampering; it does not prevent the first malicious load if the user ignores the
-  warning or the deployment is not enrolled (Q4, S26). A malicious *signed* update to the extension or app is
-  outside this model.
+### Row 7: same, with WEBCAT / extension mode / native client
+The three cases differ, so SPEC §2.2 splits the row (D-079). What decides the cell is who serves the code that
+first receives the typed password.
+
+- **7a, WEBCAT: ⚠️ for enrolled domains and WEBCAT users only.** With WEBCAT the browser checks every served
+  HTML/JS/CSS response and WASM module against a signed manifest in a public transparency log, so a changed page
+  is blocked or at least visible (`docs/code-integrity.md` §3). This holds only for Firefox users who run the
+  WEBCAT extension, on a domain that is enrolled (D-077). Everyone else gets row 6. The demo is not enrolled.
+  WEBCAT does not prevent the first malicious load if the user ignores the warning, and it does nothing against
+  a build that is signed and logged by the developer or a stolen key.
+- **7b, extension mode as built (D-078): ❌.** The extension hosts only the engine (WASM, Argon2id, proof). The
+  password is typed into the page, which the server serves per request, and the page passes it to the extension
+  through `window.postMessage`. A server that can change client code ships a page that reads the password field
+  and posts it anywhere; the extension never sees that page and cannot stop it. Only the engine's integrity
+  improves, and that does not matter once the password has passed through page JavaScript. `extension/README.md`
+  ("Code integrity of the page: not addressed") says the same. This cell becomes ✅ only if password entry moves
+  into UI the extension owns (D-078 follow-up, no card).
+- **7c, native client: ✅.** The code that receives the password is installed and updated through a separate
+  channel and cannot be swapped per request (SPEC §13).
+- **All cases:** reproducible builds and SRI (S25) let third parties check that the published code matches the
+  source; they do not stop the origin from serving other code (`docs/reproducible-builds.md`). A malicious
+  *signed* update to an extension or app is outside this model.
 
 ### Row 8: phishing page, plain web (A7)
 - **Why ❌ (both modes):** the user types the password into the phisher's page. Whatever the protocol, the
@@ -241,8 +256,17 @@ The table is copied verbatim from SPEC §2.2. The reasoning for each row follows
   the verifier checking the binding against its accept set and never trusting the request's value.
 - **Why the password is still exposed:** if the user types the password into the phishing page itself (not into
   the extension), the phisher has the password and can run an honest client against the real site (row 8).
-  Extension mode stops relaying proofs; it does not stop the user from handing over the password.
-- **Mode 3:** "same". OPAQUE with the same channel binding gives the same property.
+  Extension mode stops relaying proofs; it does not stop the user from handing over the password. In D-078's
+  design the password is always typed into the page and passed to the extension through `window.postMessage`, so
+  in practice the ✅ protects nothing against a phisher: with the password, the phisher computes a proof with any
+  binding in its own code (the binding is not a secret). It helps only against a relay of proofs whose password
+  the relayer does not have. `requireOriginBinding` refuses only unbound proofs from a page's own client.
+- **Mode 3: ❌ not origin-bound.** No OPAQUE message carries a client binding (D-063), so a relayed OPAQUE login
+  succeeds at a server with `requireOriginBinding` on (the attack lab shows this at `/unsaid-strict`, D-078).
+  The extension adds only downgrade pins for OPAQUE accounts. Binding OPAQUE to the origin (for example through
+  opaque-ke's context or identifiers) changes the transcript and needs a new protocol version (rule 1); it is a
+  roadmap item (SPEC §18, D-079).
+- **Details:** what extension mode does and does not solve is listed in `extension/README.md`.
 
 ### Row 10: online guessing (A8)
 - **Why ✅ (both modes):** each guess needs a full `login/start` + `login/finish` round trip. SPEC §10.4 adds
