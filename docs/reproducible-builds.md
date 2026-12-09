@@ -41,7 +41,10 @@ must still agree.
   fat LTO in the release profile.
 
 CI (`reproducible` job) builds twice on fresh runners, from checkouts at different paths and with
-different `CARGO_HOME`s, and fails if any hash differs.
+different `CARGO_HOME`s, and fails if any hash differs. Both builds run on the same
+`ubuntu-latest` image, with the same user, `HOME`, kernel and CPU count, so CI tests independence
+from the checkout path and `CARGO_HOME`, not from the image or the core count (R6 M8). "Any
+machine" above is the goal the pins aim at; a different image or `nproc` is not yet tested.
 
 ## What a matching hash does and does not prove
 
