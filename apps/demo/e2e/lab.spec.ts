@@ -69,9 +69,17 @@ test("the inspector shows the plaintext password in the legacy body and only a p
   for (const text of await unsaidInspector.getByTestId("wire-body").allInnerTexts()) {
     expect(text).not.toContain(a.password);
   }
-  await expect(unsaidInspector.locator('[data-path="/unsaid/login/finish"] .wire-verdict')).toContainText(
-    "A Schnorr proof: commitment and response",
-  );
+  // The verdicts carry SPEC §2.2's ⚠️ row for Modes 1/2, never "no password hash" (R5 I1).
+  const finishVerdict = unsaidInspector.locator('[data-path="/unsaid/login/finish"] .wire-verdict');
+  await expect(finishVerdict).toContainText("A Schnorr proof: commitment and response");
+  await expect(finishVerdict).toContainText("⚠️ Modes 1/2: a recorded login, together with its challenge, lets an attacker test password guesses offline");
+  await expect(finishVerdict).toHaveClass(/\bwarn\b/);
+  const registerVerdict = unsaidInspector.locator('[data-path="/unsaid/register"] .wire-verdict');
+  await expect(registerVerdict).toContainText("⚠️ Like a strong password hash");
+  await expect(registerVerdict).toHaveClass(/\bwarn\b/);
+  for (const text of await unsaidInspector.locator(".wire-verdict").allInnerTexts()) {
+    expect(text).not.toContain("no password hash");
+  }
 
   // The snapshot of the inspector, kept with the test results.
   const shot = await page.getByRole("region", { name: "Network inspector" }).screenshot();

@@ -171,20 +171,31 @@ function jsonKeys(body: string): string[] | null {
   }
 }
 
-/** What the inspector says about a body, from its field names alone. */
-function verdict(r: WireRecord): { cls: "error" | "ok" | "note"; text: string } {
+/**
+ * What the inspector says about a body, from its field names alone. The Mode 1 bodies carry SPEC
+ * §2.2's ⚠️ row (a recording is a guessing oracle) and are styled `warn`, not `ok` (R5 I1).
+ */
+function verdict(r: WireRecord): { cls: "error" | "warn" | "ok" | "note"; text: string } {
   const keys = jsonKeys(r.body) ?? [];
   if (keys.includes("password")) {
     return { cls: "error", text: "The password, in plaintext. The server, and anything that can read this body, learns it." };
   }
   if (keys.includes("commitment") && keys.includes("response")) {
     return {
-      cls: "ok",
-      text: "A Schnorr proof: commitment and response, fresh for this login's challenge. No password, no password hash.",
+      cls: "warn",
+      text:
+        "A Schnorr proof: commitment and response, fresh for this login's challenge. No password is sent. " +
+        "⚠️ Modes 1/2: a recorded login, together with its challenge, lets an attacker test password guesses " +
+        "offline, as a stolen database record does (SPEC §2.2). Mode 3 does not have this problem.",
     };
   }
   if (keys.includes("public_key")) {
-    return { cls: "ok", text: "A public key derived from the password. The password itself is not here." };
+    return {
+      cls: "warn",
+      text:
+        "A public key derived from the password. The password itself is not here. ⚠️ Like a strong password " +
+        "hash: whoever records or steals it can test guesses offline (see the breach panel).",
+    };
   }
   if (r.path.endsWith("/start")) return { cls: "note", text: "Asks for a challenge. No secret is sent." };
   return { cls: "note", text: "No password field." };

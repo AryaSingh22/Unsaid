@@ -53,6 +53,9 @@ button {
 .error {
   color: #b00020;
 }
+.warn {
+  color: #8a5300;
+}
 table {
   border-collapse: collapse;
   margin: 1rem 0;
