@@ -53,10 +53,10 @@ test("a replayed Unsaid login gets the uniform 401; a replayed legacy login logs
 
   // The replay's answer is the one every auth failure gets (SPEC §10.1): compare with an unknown user.
   const origin = new URL(page.url()).origin;
-  const start = await request.post("/unsaid/login/start", { headers: { Origin: origin }, data: { username: `${a.username}-nobody` } });
+  const start = await request.post("/unsaid-lab/login/start", { headers: { Origin: origin }, data: { username: `${a.username}-nobody` } });
   expect(start.status()).toBe(200);
   const startBody = (await start.json()) as { challenge_id: string };
-  const failed = await request.post("/unsaid/login/finish", {
+  const failed = await request.post("/unsaid-lab/login/finish", {
     headers: { Origin: origin },
     data: { ...captured, username: `${a.username}-nobody`, challenge_id: startBody.challenge_id },
   });
@@ -64,7 +64,7 @@ test("a replayed Unsaid login gets the uniform 401; a replayed legacy login logs
   await expect(unsaid.getByTestId("replay-result")).toContainText(await failed.text());
 
   // The replay went through the inspector too, with its 401.
-  const finishes = page.getByTestId("inspector-unsaid").locator('[data-testid="wire-entry"][data-path="/unsaid/login/finish"]');
+  const finishes = page.getByTestId("inspector-unsaid").locator('[data-testid="wire-entry"][data-path="/unsaid-lab/login/finish"]');
   await expect(finishes).toHaveCount(2);
   await expect(finishes.nth(1)).toContainText("→ 401");
 });

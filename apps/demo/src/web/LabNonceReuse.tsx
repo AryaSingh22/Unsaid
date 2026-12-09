@@ -16,7 +16,7 @@
 
 import { useState, type ReactNode } from "react";
 
-import { BREACH_BASE, DEMO_REALM, UNSAID_BASE } from "../shared/config";
+import { BREACH_BASE, DEMO_REALM, UNSAID_LAB_BASE } from "../shared/config";
 import { parseDump } from "../shared/dump";
 import { describeUnsaid, LabStepError, labEmail, randomHex, StatusLine, unsaid, type Status } from "./lab-common";
 import {
@@ -88,7 +88,7 @@ async function loginWith(
   username: string,
   key: (start: ReturnType<typeof loginStart>) => ReturnType<InsecureWasm["deriveKeypair"]>,
 ): Promise<{ capture: Capture; status: number }> {
-  const started = await postJson(`${UNSAID_BASE}/login/start`, { username });
+  const started = await postJson(`${UNSAID_LAB_BASE}/login/start`, { username });
   if (started.status !== 200) throw new LabStepError(`login/start answered ${started.status}.`);
   const start = loginStart(started.body);
   const k = key(start);
@@ -102,7 +102,7 @@ async function loginWith(
   } finally {
     k.free();
   }
-  const finish = await postJson(`${UNSAID_BASE}/login/finish`, { challenge_id: start.challenge_id, username, commitment, response });
+  const finish = await postJson(`${UNSAID_LAB_BASE}/login/finish`, { challenge_id: start.challenge_id, username, commitment, response });
   return { capture: { challenge_id: start.challenge_id, nonce: start.nonce, commitment, response }, status: finish.status };
 }
 

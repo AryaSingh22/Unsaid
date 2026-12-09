@@ -63,26 +63,26 @@ test("the inspector shows the plaintext password in the legacy body and only a p
   const unsaidInspector = page.getByTestId("inspector-unsaid");
   await expect(unsaidInspector.getByTestId("wire-entry")).toHaveCount(3);
   expect(await unsaidInspector.getByTestId("wire-entry").evaluateAll((els) => els.map((e) => e.getAttribute("data-path")))).toEqual([
-    "/unsaid/register",
-    "/unsaid/login/start",
-    "/unsaid/login/finish",
+    "/unsaid-lab/register",
+    "/unsaid-lab/login/start",
+    "/unsaid-lab/login/finish",
   ]);
-  expect(await body(page, "unsaid", "/unsaid/login/start")).toEqual({ username: a.username });
-  const finish = await body(page, "unsaid", "/unsaid/login/finish");
+  expect(await body(page, "unsaid", "/unsaid-lab/login/start")).toEqual({ username: a.username });
+  const finish = await body(page, "unsaid", "/unsaid-lab/login/finish");
   // Besides the proof, only the name and the id of the server's challenge.
   expect(Object.keys(finish).sort()).toEqual(["challenge_id", "commitment", "response", "username"]);
   expect(finish["username"]).toBe(a.username);
   for (const k of ["challenge_id", "commitment", "response"]) expect(finish[k]).toMatch(/^[A-Za-z0-9_-]+$/);
-  expect(await body(page, "unsaid", "/unsaid/register")).not.toHaveProperty("password");
+  expect(await body(page, "unsaid", "/unsaid-lab/register")).not.toHaveProperty("password");
   for (const text of await unsaidInspector.getByTestId("wire-body").allInnerTexts()) {
     expect(text).not.toContain(a.password);
   }
   // The verdicts carry SPEC §2.2's ⚠️ row for Modes 1/2, never "no password hash" (R5 I1).
-  const finishVerdict = unsaidInspector.locator('[data-path="/unsaid/login/finish"] .wire-verdict');
+  const finishVerdict = unsaidInspector.locator('[data-path="/unsaid-lab/login/finish"] .wire-verdict');
   await expect(finishVerdict).toContainText("A Schnorr proof: commitment and response");
   await expect(finishVerdict).toContainText("⚠️ Modes 1/2: a recorded login, together with its challenge, lets an attacker test password guesses offline");
   await expect(finishVerdict).toHaveClass(/\bwarn\b/);
-  const registerVerdict = unsaidInspector.locator('[data-path="/unsaid/register"] .wire-verdict');
+  const registerVerdict = unsaidInspector.locator('[data-path="/unsaid-lab/register"] .wire-verdict');
   await expect(registerVerdict).toContainText("⚠️ Like a strong password hash");
   await expect(registerVerdict).toHaveClass(/\bwarn\b/);
   for (const text of await unsaidInspector.locator(".wire-verdict").allInnerTexts()) {

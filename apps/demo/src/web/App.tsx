@@ -12,6 +12,9 @@
  * composition rules, paste and password managers allowed (`autocomplete="new-password"`), and an
  * opt-in Have I Been Pwned check. A new-password field is checked when it loses focus (read from
  * the DOM, not React state) and again by the client on submit; refusals show NIST-style guidance.
+ * A Schnorr registration also proves the policy in zero knowledge (SPEC §12.3, S33c): the client
+ * gets `DEMO_POLICY`, whose files the demo serves itself, and the server at `/unsaid` requires
+ * the proof. The blocklist is checked only there, in the Web Worker, before anything is posted.
  */
 
 import { useCallback, useEffect, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from "react";
@@ -27,18 +30,20 @@ import {
 } from "@unsaid/client";
 import { unsaidWasm } from "virtual:unsaid-wasm-pin";
 
-import { DEMO_REALM, UNSAID_BASE } from "../shared/config";
+import { DEMO_POLICY, DEMO_REALM, UNSAID_BASE } from "../shared/config";
 import { Bench } from "./Bench";
 import { InsecureDemoBanner } from "./insecure-wasm";
 import { PhishFrame } from "./LabExtensionMode";
 import { Lab } from "./Lab";
 
 /** SPEC §12.1: the password is the only factor in this demo, so at least 15 characters. */
-const MIN_LENGTH = 15;
+const MIN_LENGTH = DEMO_POLICY.minLength;
 
 /**
  * The demo's client options; `hibp` turns on the opt-in Have I Been Pwned check (SPEC §12.2).
  * `wasm` pins the `.wasm` the worker loads to the hash compiled into this script (D-091).
+ * `policy` makes Schnorr registrations prove the policy (SPEC §12.3); OPAQUE ones do not (D-085).
+ * One prover thread: this page is not cross-origin isolated.
  */
 function options(mode: "schnorr-v1" | "opaque-v1", hibp: boolean): UnsaidClientOptions {
   return {
@@ -46,6 +51,7 @@ function options(mode: "schnorr-v1" | "opaque-v1", hibp: boolean): UnsaidClientO
     baseUrl: UNSAID_BASE,
     mode,
     passwordCheck: { minLength: MIN_LENGTH, breached: hibp },
+    policy: DEMO_POLICY,
     wasm: unsaidWasm,
   };
 }
@@ -248,13 +254,19 @@ function Register({ navigate }: { navigate: Navigate }): ReactNode {
   const onSubmit = async (e: FormEvent<HTMLFormElement>): Promise<void> => {
     e.preventDefault();
     const form = e.currentTarget;
+    const proving = field(form, "mode") !== "opaque-v1";
     const pending = clientFor(field(form, "mode"), hibpOf(form)).register({
       username: field(form, "username"),
       email: field(form, "email"),
       password: field(form, "password"),
     });
     form.reset();
-    setStatus({ kind: "busy", text: "Deriving your key (Argon2id in a Web Worker)…" });
+    setStatus({
+      kind: "busy",
+      text: proving
+        ? "Deriving your key (Argon2id) and proving the password meets the policy (zero-knowledge), in a Web Worker…"
+        : "Deriving your key (Argon2id in a Web Worker)…",
+    });
     try {
       await pending;
       setStatus({
@@ -300,6 +312,12 @@ function Register({ navigate }: { navigate: Navigate }): ReactNode {
       <p className="note">
         The password is never sent. Schnorr: only your public key leaves this page. OPAQUE: only a blinded
         password and a sealed envelope do, and a stolen database alone allows no password guessing.
+      </p>
+      <p className="note" data-testid="policy-note">
+        Schnorr registrations also carry a zero-knowledge proof that the password has at least {MIN_LENGTH} characters
+        and is not on a list of 100,000 common passwords; this server refuses a registration without one. The proof
+        shows that this page checked <em>a</em> password, not that it is the one behind your key, so it catches bugs
+        in an honest page rather than stopping a modified one.
       </p>
     </section>
   );

@@ -22,7 +22,7 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 
-import { BREACH_BASE, LEGACY_BASE, UNSAID_BASE } from "../shared/config";
+import { BREACH_BASE, LEGACY_BASE, UNSAID_LAB_BASE } from "../shared/config";
 import { parseDump, type Dump } from "../shared/dump";
 import type { CrackEvent, CrackOutcome, CrackSystem, CrackTarget } from "./crack-core";
 import { clientFor, describeUnsaid, legacyPost, labEmail, randomHex, StatusLine, type Status } from "./lab-common";
@@ -34,7 +34,7 @@ import { subscribeWire, wireRecords, type WireRecord } from "./wire-tap";
 // ---------------------------------------------------------------------------------------------
 
 /** The login bodies worth replaying on each side. */
-const UNSAID_FINISH = new Set([`${UNSAID_BASE}/login/finish`, `${UNSAID_BASE}/opaque/login/finish`]);
+const UNSAID_FINISH = new Set([`${UNSAID_LAB_BASE}/login/finish`, `${UNSAID_LAB_BASE}/opaque/login/finish`]);
 const LEGACY_LOGIN = `${LEGACY_BASE}/login`;
 
 /** The newest captured request on `paths` that logged in (`200`). */
