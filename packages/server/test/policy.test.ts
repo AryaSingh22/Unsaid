@@ -11,9 +11,11 @@ import {
   BlocklistTree,
   PolicyProofError,
   loadPolicyCircuit,
+  loadPolicyCrs,
   provePolicy,
   registrationBinding,
   type CompiledCircuit,
+  type PolicyCrs,
 } from "@unsaid/policy-circuit/node";
 
 import { unsaidRouter, type UnsaidRouterOptions } from "../src/index.js";
@@ -37,7 +39,11 @@ const MIN_LENGTH = 15;
 const enc = new TextEncoder();
 
 let circuit: CompiledCircuit;
+let crs: PolicyCrs;
 let tree: BlocklistTree;
+/** Requests to Aztec's CRS hosts during the suite: none, the CRS is vendored (R7 I4, D-086). */
+const cdnRequests: string[] = [];
+const realFetch = globalThis.fetch;
 /** Routers started by a test; closed after it (each holds a Barretenberg instance, D-083). */
 let routers: Harness[] = [];
 
@@ -50,7 +56,17 @@ async function harness(opts: Partial<UnsaidRouterOptions> = {}): Promise<Harness
 beforeAll(async () => {
   await startMongo();
   if (!existsSync(TREE_FILE)) throw new Error("tools/blocklist/out/tree.bin missing: run `pnpm --filter @unsaid/blocklist build-list`");
+  // The CDN is blocked for the whole suite: proving and verifying must not need it.
+  globalThis.fetch = (input: string | URL | Request, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (/^https?:\/\/crs\.aztec-(cdn\.foundation|labs\.com)\//.test(url)) {
+      cdnRequests.push(url);
+      return Promise.reject(new Error("CRS CDN blocked in this suite"));
+    }
+    return realFetch(input, init);
+  };
   circuit = await loadPolicyCircuit();
+  crs = await loadPolicyCrs();
   tree = await BlocklistTree.load(new Uint8Array(readFileSync(TREE_FILE)), BLOCKLIST_ROOT);
 });
 afterEach(async () => {
@@ -64,6 +80,8 @@ afterEach(async () => {
   routers = [];
 });
 afterAll(async () => {
+  globalThis.fetch = realFetch;
+  expect(cdnRequests).toEqual([]);
   tree.destroy();
   await stopMongo();
 });
@@ -88,7 +106,7 @@ async function withProof(b: Record<string, unknown>, password = PASSWORD, minLen
     tree,
     enc.encode(password),
     { minLen, blocklistRoot: BLOCKLIST_ROOT, regBinding },
-    { threads: 1 },
+    { crs, threads: 1 },
   );
   return { ...b, policy_proof: Buffer.from(proof).toString("base64url") };
 }

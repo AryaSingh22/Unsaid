@@ -6,12 +6,15 @@
  * The circuit and the whole blocklist tree file are fetched once per URL and cached for the
  * worker's lifetime. Nothing fetched depends on the password: the neighbours and paths are looked
  * up locally. The tree file is checked against the configured root (`BlocklistTree`), and the
- * server verifies with its own pinned key, so a wrong file can only make proving fail.
+ * server verifies with its own pinned key, so a wrong file can only make proving fail. The CRS
+ * is checked against the SHA-256 pinned in `@unsaid/policy-circuit` (D-086) before bb.js sees
+ * it, so bb.js never downloads one from Aztec's CDN.
  */
 
 import {
   BlocklistTree,
   BlocklistTreeError,
+  PolicyCrs,
   PolicyInputError,
   PolicyProofError,
   provePolicy,
@@ -35,6 +38,7 @@ const HEX_FIELD = /^0x[0-9a-f]{64}$/;
 export function createPolicyProver(load: AssetLoader = fetchAsset): PolicyProver {
   const circuits = new Map<string, Promise<CompiledCircuit>>();
   const trees = new Map<string, Promise<BlocklistTree>>();
+  const crsFiles = new Map<string, Promise<PolicyCrs>>();
 
   /** Caches a load; a failed one is forgotten, so the next proof tries again. */
   function cached<T>(map: Map<string, Promise<T>>, key: string, make: () => Promise<T>): Promise<T> {
@@ -54,20 +58,22 @@ export function createPolicyProver(load: AssetLoader = fetchAsset): PolicyProver
     const root = BigInt(req.blocklistRoot);
     let circuit: CompiledCircuit;
     let tree: BlocklistTree;
+    let crs: PolicyCrs;
     try {
-      [circuit, tree] = await Promise.all([
+      [circuit, tree, crs] = await Promise.all([
         cached(circuits, req.circuitUrl, async () => {
           const text = new TextDecoder().decode(await load(req.circuitUrl));
           return JSON.parse(text) as CompiledCircuit;
         }),
         cached(trees, `${req.blocklistRoot} ${req.treeUrl}`, async () => BlocklistTree.load(await load(req.treeUrl), root)),
+        cached(crsFiles, req.crsUrl, async () => PolicyCrs.load(await load(req.crsUrl))),
       ]);
     } catch {
       throw new EngineError({ code: "policy_unavailable" });
     }
     try {
       const pub = { minLen: req.minLen, blocklistRoot: root, regBinding: BigInt(req.regBinding) };
-      const options = req.threads === undefined ? {} : { threads: req.threads };
+      const options = req.threads === undefined ? { crs } : { crs, threads: req.threads };
       return (await provePolicy(circuit, tree, password, pub, options)).proof;
     } catch (e) {
       if (e instanceof PolicyProofError) {

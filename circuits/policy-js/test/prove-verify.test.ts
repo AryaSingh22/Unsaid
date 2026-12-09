@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { after, before, test } from 'node:test';
-import { Barretenberg, UltraHonkBackend } from '@aztec-foundation/bb.js';
+import { UltraHonkBackend } from '@aztec-foundation/bb.js';
 import {
   BLOCKLIST_ROOT,
   BlocklistTree,
   loadPolicyCircuit,
+  loadPolicyCrs,
+  newPolicyBarretenberg,
   loadPolicyVk,
   POLICY_PROOF_BYTES,
   PolicyProofError,
@@ -15,6 +17,7 @@ import {
   publicInputsFor,
   VERIFIER_TARGET,
   type CompiledCircuit,
+  type PolicyCrs,
   type PolicyProof,
 } from '../src/node.js';
 import { TREE_FILE } from '../scripts/vectors.js';
@@ -24,15 +27,17 @@ const pub = { minLen: 15, blocklistRoot: BLOCKLIST_ROOT, regBinding: 0x012345678
 const VALID = 'correct horse battery staple';
 
 let circuit: CompiledCircuit;
+let crs: PolicyCrs;
 let tree: BlocklistTree;
 let verifier: PolicyVerifier;
 let good: PolicyProof;
 
 before(async () => {
   circuit = await loadPolicyCircuit();
+  crs = await loadPolicyCrs();
   tree = await BlocklistTree.load(new Uint8Array(readFileSync(TREE_FILE)), BLOCKLIST_ROOT);
   verifier = await PolicyVerifier.create();
-  good = await provePolicy(circuit, tree, bytes(VALID), pub);
+  good = await provePolicy(circuit, tree, bytes(VALID), pub, { crs });
 });
 after(async () => {
   tree.destroy();
@@ -56,7 +61,7 @@ test('artifact ABI: password and blocklist witness private; min_len, blocklist_r
 });
 
 test('committed vk equals the vk bb.js derives from the committed bytecode', async () => {
-  const api = await Barretenberg.new({ threads: 1 });
+  const api = await newPolicyBarretenberg(crs, { threads: 1 });
   try {
     const vk = await new UltraHonkBackend(circuit.bytecode, api).getVerificationKey({ verifierTarget: VERIFIER_TARGET });
     assert.deepEqual(vk, await loadPolicyVk());
@@ -80,6 +85,17 @@ test('proof does not verify for a stricter min_len or another blocklist root', a
   assert.equal(await verifier.verify(good.proof, { ...pub, blocklistRoot: BLOCKLIST_ROOT + 1n }), false);
 });
 
+test('concurrent verifications on the shared instance each get their own answer (R7 M3)', async () => {
+  const other = { ...pub, regBinding: pub.regBinding + 1n };
+  const results = await Promise.all([
+    verifier.verify(good.proof, pub),
+    verifier.verify(good.proof, other),
+    verifier.verify(good.proof, pub),
+    verifier.verify(good.proof, other),
+  ]);
+  assert.deepEqual(results, [true, false, true, false]);
+});
+
 test('tampered, truncated or non-bytes proofs are rejected without throwing', async () => {
   const flipped = good.proof.slice();
   flipped[100] = (flipped[100] ?? 0) ^ 1;
@@ -92,7 +108,7 @@ test('tampered, truncated or non-bytes proofs are rejected without throwing', as
 
 test('a short password cannot produce a proof', async () => {
   await assert.rejects(
-    provePolicy(circuit, tree, bytes('Xq9!vRt~zK4'), pub),
+    provePolicy(circuit, tree, bytes('Xq9!vRt~zK4'), pub, { crs }),
     (e: unknown) => e instanceof PolicyProofError && e.reason === 'password is shorter than min_len',
   );
 });
@@ -101,7 +117,7 @@ test('a blocklisted password cannot produce a proof, whatever witness it is give
   const pw = bytes('password');
   const p8 = { ...pub, minLen: 8 };
   await assert.rejects(
-    provePolicy(circuit, tree, pw, p8),
+    provePolicy(circuit, tree, pw, p8, { crs }),
     (e: unknown) => e instanceof PolicyProofError && e.reason === 'password is on the blocklist',
   );
   const k = tree.indexOfLeaf(tree.passwordHash(pw));
@@ -113,7 +129,7 @@ test('a blocklisted password cannot produce a proof, whatever witness it is give
   ] as const;
   for (const { w, reason } of attempts) {
     await assert.rejects(
-      proveWithWitness(circuit, pw, w, p8),
+      proveWithWitness(circuit, pw, w, p8, { crs }),
       (e: unknown) => e instanceof PolicyProofError && e.reason === reason,
       reason,
     );
@@ -124,7 +140,7 @@ test('non-adjacent leaves around a valid password are rejected', async () => {
   const w = tree.witnessFor(bytes(VALID));
   assert.ok(w !== null);
   await assert.rejects(
-    proveWithWitness(circuit, bytes(VALID), tree.witnessAt(w.lowIndex - 1, w.lowIndex + 2), pub),
+    proveWithWitness(circuit, bytes(VALID), tree.witnessAt(w.lowIndex - 1, w.lowIndex + 2), pub, { crs }),
     (e: unknown) => e instanceof PolicyProofError && e.reason === 'high is not the leaf after low',
   );
 });

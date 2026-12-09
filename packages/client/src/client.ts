@@ -92,6 +92,13 @@ export interface UnsaidPolicyConfig {
    * on the first proof and cached by the worker: nothing fetched depends on the password.
    */
   readonly treeUrl: string;
+  /**
+   * URL of the proof system's CRS, `policy.crs` (about 1 MB, `circuits/policy-js/artifacts`).
+   * Serve it from your own origin: the worker checks it against the SHA-256 pinned in the
+   * client (D-086) and refuses any other file (`policy_unavailable`). bb.js never contacts
+   * Aztec's CDN, so registering sends nothing to a third party.
+   */
+  readonly crsUrl: string;
   /** bb.js threads. Default 1; more needs a cross-origin isolated page. */
   readonly threads?: number;
 }
@@ -427,6 +434,7 @@ function isPolicyConfig(p: UnsaidPolicyConfig): boolean {
     /^0x[0-9a-f]{64}$/.test(p.blocklistRoot) &&
     typeof p.circuitUrl === "string" &&
     typeof p.treeUrl === "string" &&
+    typeof p.crsUrl === "string" &&
     (p.threads === undefined || (isPositiveInt(p.threads) && p.threads <= 64))
   );
 }
@@ -521,6 +529,7 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
           blocklistRoot: options.policy.blocklistRoot,
           circuitUrl: absoluteUrl(options.policy.circuitUrl),
           treeUrl: absoluteUrl(options.policy.treeUrl),
+          crsUrl: absoluteUrl(options.policy.crsUrl),
           ...(options.policy.threads === undefined ? {} : { threads: options.policy.threads }),
         };
   /** The client-side length minimum for new passwords (D-084), if any. */

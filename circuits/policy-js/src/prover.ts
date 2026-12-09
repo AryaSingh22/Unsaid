@@ -3,8 +3,9 @@
  * bb.js UltraHonk proof. Runs in the browser (bb.js browser build; `@unsaid/client` runs it in
  * its Web Worker) and in Node.
  */
-import { Barretenberg, UltraHonkBackend } from '@aztec-foundation/bb.js';
+import { UltraHonkBackend } from '@aztec-foundation/bb.js';
 import { Noir } from '@noir-lang/noir_js';
+import { newPolicyBarretenberg, type PolicyCrs } from './crs.js';
 import { buildPolicyInputs, checkPasswordBytes, VERIFIER_TARGET, type BlocklistWitness, type PolicyPublicInputs } from './inputs.js';
 import type { BlocklistTree } from './tree.js';
 
@@ -55,7 +56,9 @@ function failureOf(err: unknown): CircuitFailure {
 
 /** Options for `provePolicy`. */
 export interface ProveOptions {
-  /** bb.js worker threads (browser needs cross-origin isolation for more than 1). */
+  /** The pinned CRS (`artifacts/policy.crs`, loaded with `PolicyCrs.load`, D-086). Required: nothing is downloaded. */
+  crs: PolicyCrs;
+  /** bb.js threads (browser needs cross-origin isolation for more than 1). */
   threads?: number;
 }
 
@@ -68,7 +71,7 @@ export async function proveWithWitness(
   password: Uint8Array,
   witness: BlocklistWitness,
   pub: PolicyPublicInputs,
-  options: ProveOptions = {},
+  options: ProveOptions,
 ): Promise<PolicyProof> {
   const inputs = buildPolicyInputs(password, witness, pub);
   let witnessBytes: Uint8Array;
@@ -79,7 +82,13 @@ export async function proveWithWitness(
   } finally {
     inputs.pw.fill(0);
   }
-  const api = await Barretenberg.new(options.threads === undefined ? {} : { threads: options.threads });
+  let api: Awaited<ReturnType<typeof newPolicyBarretenberg>>;
+  try {
+    api = await newPolicyBarretenberg(options.crs, options.threads === undefined ? {} : { threads: options.threads });
+  } catch (err) {
+    witnessBytes.fill(0);
+    throw err;
+  }
   try {
     const backend = new UltraHonkBackend(circuit.bytecode, api);
     const { proof, publicInputs } = await backend.generateProof(witnessBytes, { verifierTarget: VERIFIER_TARGET });
@@ -93,7 +102,7 @@ export async function proveWithWitness(
 /**
  * Proves that `password` (OpaqueString-normalized UTF-8 bytes) satisfies the policy for `pub`:
  * at least `minLen` characters and not on the blocklist `tree` (whose root must be
- * `pub.blocklistRoot`). Throws `PolicyInputError` for malformed input, `PolicyProofError` if the
+ * `pub.blocklistRoot`), with the pinned CRS in `options.crs`. Throws `PolicyInputError` for malformed input, `PolicyProofError` if the
  * password fails the policy (`reason` says which check), `BlocklistTreeError` if the tree file
  * does not match the root. Best effort only: the JS copies of the password are overwritten after
  * use, but JS cannot guarantee that no other copy exists.
@@ -103,7 +112,7 @@ export async function provePolicy(
   tree: BlocklistTree,
   password: Uint8Array,
   pub: PolicyPublicInputs,
-  options: ProveOptions = {},
+  options: ProveOptions,
 ): Promise<PolicyProof> {
   checkPasswordBytes(password);
   if (tree.root !== pub.blocklistRoot) throw new PolicyProofError('low is not a leaf under blocklist_root');
