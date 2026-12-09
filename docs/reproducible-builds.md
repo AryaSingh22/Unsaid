@@ -1,8 +1,9 @@
 # Reproducible builds and SRI
 
-SPEC §13.1 · D-076. The WASM bundles (`crates/unsaid-wasm/pkg/web`, `pkg/node`) and the demo
-(`apps/demo/dist`) are built so that the same commit gives the same bytes on any machine with the
-pinned tools. Anyone can rebuild and compare against the published hashes.
+SPEC §13.1 · D-076 · D-080. The WASM bundles (`crates/unsaid-wasm/pkg/web`, `pkg/node`), the
+demo (`apps/demo/dist`) and the browser extension (`extension/dist`) are built so that the same
+commit gives the same bytes on any machine with the pinned tools. Anyone can rebuild and compare
+against the published hashes.
 
 ## Rebuild and verify
 
@@ -13,13 +14,21 @@ it from `package.json`). Linux or WSL2.
 ```bash
 git checkout <commit>
 pnpm install --frozen-lockfile
-bash tools/release-build.sh all          # wasm, demo, then the hashes
+bash tools/release-build.sh all          # wasm, demo, extension, then the hashes
 diff target/release-hashes/SHA256SUMS <published SHA256SUMS>
 ```
 
 `target/release-hashes/` holds `SHA256SUMS` (`sha256sum -c` format) and `integrity.json`
 (per file: size, SHA-256, and the SRI string `sha384-…`). `tools/hash-bundles.mjs` makes both
 and can hash any other file or folder.
+
+**The extension's hashes depend on its match list.** `extension/dist/manifest.json` lists the
+origins the content script runs on, taken from `UNSAID_EXTENSION_MATCHES` at build time.
+`release-build.sh` builds the published extension for the demo's origins (`EXTENSION_MATCHES` in
+the script: `http://localhost/*`, `http://127.0.0.1/*`). A deployment builds its own copy with its
+own origins (`extension/README.md`); the script then warns, and that build has its own hashes,
+which the deployment publishes itself. Two builds with the same commit and the same match list
+must still agree.
 
 ## What keeps the build reproducible
 

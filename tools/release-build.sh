@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
-# Reproducible release build of the WASM bundles and the demo (SPEC §13.1, S25, D-076).
+# Reproducible release build of the WASM bundles, the demo and the extension (SPEC §13.1, S25,
+# D-076; extension: R6 I4, D-080).
 #
-#   tools/release-build.sh [wasm|demo|all]     (default: all)
+#   tools/release-build.sh [wasm|demo|extension|all]     (default: all)
 #
-#   wasm  crates/unsaid-wasm/pkg/web and pkg/node (wasm-pack, release profile, --locked)
-#   demo  apps/demo/dist (vite build, with SRI attributes in index.html), from the pkg/web above
-#   all   both, then target/release-hashes/{SHA256SUMS,integrity.json} (tools/hash-bundles.mjs)
+#   wasm       crates/unsaid-wasm/pkg/web and pkg/node (wasm-pack, release profile, --locked)
+#   demo       apps/demo/dist (vite build, with SRI attributes in index.html), from pkg/web above
+#   extension  extension/dist (esbuild bundles + manifest.json + the pkg/web .wasm), for the
+#              content-script match list in EXTENSION_MATCHES below (or UNSAID_EXTENSION_MATCHES
+#              if set: a deployment's own build, with its own hashes)
+#   all        all three, then target/release-hashes/{SHA256SUMS,integrity.json}
+#              (tools/hash-bundles.mjs)
 #
 # Two runs from the same commit must give byte-identical output on any machine with the pinned
 # tools, whatever the checkout path or user name. What makes that hold:
@@ -21,20 +26,23 @@
 #     depend on thread scheduling.
 #
 # The insecure-demo build (scripts/build-insecure-demo.sh) is never built here (CLAUDE.md rule 7);
-# the demo is built without UNSAID_LAB_INSECURE_DEMO, and both outputs pass
-# tools/check-release-wasm.mjs before they are hashed.
+# the demo is built without UNSAID_LAB_INSECURE_DEMO, and every output passes
+# tools/check-release-wasm.mjs before it is hashed.
 set -euo pipefail
 
 # Pinned tool versions. Change them deliberately and together with CI (.github/workflows/ci.yml).
 WASM_PACK_VERSION=0.15.1
 NODE_MAJOR=22
 PNPM_VERSION=10.32.0
+# The extension's content-script match list for the published build: the demo's own origins
+# (extension/build.mjs). manifest.json carries it, so it is part of the hashes.
+EXTENSION_MATCHES="http://localhost/*,http://127.0.0.1/*"
 
 phase="${1:-all}"
 case "$phase" in
-  wasm | demo | all) ;;
+  wasm | demo | extension | all) ;;
   *)
-    echo "usage: tools/release-build.sh [wasm|demo|all]" >&2
+    echo "usage: tools/release-build.sh [wasm|demo|extension|all]" >&2
     exit 2
     ;;
 esac
@@ -51,7 +59,20 @@ export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}"
 export TZ=UTC LC_ALL=C
 umask 022
 
-if [ "$phase" != "demo" ]; then
+# Whether this run builds the given phase.
+wants() {
+  [ "$phase" = all ] || [ "$phase" = "$1" ]
+}
+
+check_node_pnpm() {
+  node_major="$(node -p 'process.versions.node.split(".")[0]')"
+  [ "$node_major" = "$NODE_MAJOR" ] || fail "needs Node $NODE_MAJOR (found: $(node --version))"
+  pnpm_have="$(pnpm --version)"
+  [ "$pnpm_have" = "$PNPM_VERSION" ] || fail "needs pnpm $PNPM_VERSION (found: $pnpm_have)"
+  [ -f crates/unsaid-wasm/pkg/web/unsaid_wasm_bg.wasm ] || fail "build the wasm phase first"
+}
+
+if wants wasm; then
   have="$(wasm-pack --version 2> /dev/null || true)"
   [ "$have" = "wasm-pack $WASM_PACK_VERSION" ] ||
     fail "needs wasm-pack $WASM_PACK_VERSION (found: ${have:-none}); cargo install wasm-pack --version $WASM_PACK_VERSION --locked"
@@ -75,21 +96,26 @@ if [ "$phase" != "demo" ]; then
   node tools/check-release-wasm.mjs crates/unsaid-wasm/pkg/web crates/unsaid-wasm/pkg/node
 fi
 
-if [ "$phase" != "wasm" ]; then
-  node_major="$(node -p 'process.versions.node.split(".")[0]')"
-  [ "$node_major" = "$NODE_MAJOR" ] || fail "needs Node $NODE_MAJOR (found: $(node --version))"
-  pnpm_have="$(pnpm --version)"
-  [ "$pnpm_have" = "$PNPM_VERSION" ] || fail "needs pnpm $PNPM_VERSION (found: $pnpm_have)"
-  [ -f crates/unsaid-wasm/pkg/web/unsaid_wasm_bg.wasm ] || fail "build the wasm phase first"
+if wants demo; then
+  check_node_pnpm
   unset UNSAID_LAB_INSECURE_DEMO
   rm -rf apps/demo/dist
   pnpm --filter demo build
   node tools/check-release-wasm.mjs --dist apps/demo/dist/assets
 fi
 
+if wants extension; then
+  check_node_pnpm
+  export UNSAID_EXTENSION_MATCHES="${UNSAID_EXTENSION_MATCHES:-$EXTENSION_MATCHES}"
+  [ "$UNSAID_EXTENSION_MATCHES" = "$EXTENSION_MATCHES" ] ||
+    echo "release-build: extension built for UNSAID_EXTENSION_MATCHES=$UNSAID_EXTENSION_MATCHES (not the published match list): its hashes are this deployment's own" >&2
+  pnpm --filter @unsaid/extension build
+  node tools/check-release-wasm.mjs --dist extension/dist
+fi
+
 if [ "$phase" = "all" ]; then
   mkdir -p target/release-hashes
   node tools/hash-bundles.mjs --out target/release-hashes \
-    crates/unsaid-wasm/pkg/web crates/unsaid-wasm/pkg/node apps/demo/dist
+    crates/unsaid-wasm/pkg/web crates/unsaid-wasm/pkg/node apps/demo/dist extension/dist
   cat target/release-hashes/SHA256SUMS
 fi
