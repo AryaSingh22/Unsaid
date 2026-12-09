@@ -132,7 +132,7 @@ function UnsaidPanel(): ReactNode {
         result === "registered"
           ? {
               kind: "ok",
-              text: `Registered. The server stored ${mode === "opaque-v1" ? "an OPAQUE record" : "a public key"}. (Activated at once only with the throwaway in-memory database.)`,
+              text: `Registered. The server stored ${mode === "opaque-v1" ? "an OPAQUE record" : "a public key"}. Lab accounts are activated at once unless the demo runs with auto-activation off (docs/demo.md).`,
             }
           : result === "ok"
             ? { kind: "ok", text: "Logged in. The server checked a proof and never saw the password." }

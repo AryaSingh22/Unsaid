@@ -22,10 +22,11 @@
  * - `UNSAID_OPAQUE_SERVER_SETUP`: base64url of a 128-byte OPAQUE server setup (SPEC §7.2, §11;
  *   `generateOpaqueServerSetup()` of `@unsaid/server` makes one). Required with `MONGO_URL`;
  *   otherwise a fresh setup per run.
- * - `UNSAID_DEMO_AUTO_ACTIVATE`: `1` activates new records at once, `0` keeps them
- *   `pending_verification` until the emailed link is used (D-045, D-050). Default: on only for the
- *   throwaway in-memory database in development; with `MONGO_URL` or `NODE_ENV=production` it
- *   must be set to `1` explicitly (R2 M3).
+ * - `UNSAID_DEMO_AUTO_ACTIVATE`: which new records are activated at once instead of staying
+ *   `pending_verification` until the emailed link is used (D-045, D-050, D-073): `1` every record,
+ *   `lab` only the attack lab's own accounts (`LAB_EMAIL_PATTERN`, public anyway, D-071), `0` none
+ *   (the lab's Unsaid side then cannot log in). Default: `1` only for the throwaway in-memory
+ *   database in development (R2 M3); `lab` with `MONGO_URL` or `NODE_ENV=production` (R5 I3).
  * - `MAILPIT_URL`: a Mailpit web/API address, e.g. `http://localhost:8025` (`docker compose up`
  *   at the repository root starts one). Account mail is delivered there through Mailpit's
  *   HTTP send API; open the UI to click the verification or reset link. Without it mail is
@@ -49,7 +50,7 @@ import {
 } from "@unsaid/server";
 
 import { BREACH_BASE, DEFAULT_PORT, DEMO_REALM, LEGACY_BASE, UNSAID_BASE } from "../shared/config.js";
-import { autoActivate } from "./auto-activate.js";
+import { autoActivate, autoActivatePolicy } from "./auto-activate.js";
 import { breachRouter } from "./breach.js";
 import { legacyRouter } from "./legacy.js";
 
@@ -112,20 +113,13 @@ const db = mongo.client.db(env["MONGO_DB"] ?? "unsaid_demo");
 const stores = mongoStores(db);
 await stores.ready;
 
-/** Auto-activation (D-045): on by default only where the data is thrown away anyway (R2 M3). */
-function autoActivateSetting(): boolean {
-  const v = env["UNSAID_DEMO_AUTO_ACTIVATE"];
-  if (v === undefined) return env["MONGO_URL"] === undefined && !production;
-  if (v !== "0" && v !== "1") throw new Error("UNSAID_DEMO_AUTO_ACTIVATE must be 0 or 1");
-  return v === "1";
-}
-
-const activate = autoActivateSetting();
-const users: UserStore = activate ? autoActivate(stores.users) : stores.users;
-if (activate) {
-  process.stdout.write(
-    "demo: new registrations are activated at once, without email verification (D-045)\n",
-  );
+/** Auto-activation (D-045, D-073): every record only where the data is thrown away anyway (R2 M3). */
+const activation = autoActivatePolicy(env);
+const users: UserStore = autoActivate(stores.users, activation);
+if (activation === "all") {
+  process.stdout.write("demo: new registrations are activated at once, without email verification (D-045)\n");
+} else if (activation === "lab") {
+  process.stdout.write("demo: attack-lab accounts are activated at once; other registrations verify by mail (D-073)\n");
 }
 
 /** The text of an account mail (D-050, D-052). The link is the only secret in it. */

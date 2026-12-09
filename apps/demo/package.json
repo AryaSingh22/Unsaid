@@ -9,6 +9,7 @@
     "dev": "tsx src/server/main.ts",
     "build": "vite build",
     "start": "cross-env NODE_ENV=production tsx src/server/main.ts",
+    "test": "tsx --test src/server/auto-activate.test.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json",
     "e2e": "playwright test"
   },
