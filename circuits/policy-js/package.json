@@ -1,0 +1,24 @@
+{
+  "name": "@unsaid/policy-circuit",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Unsaid ZK password-policy circuit (circuits/policy): witness builder, NoirJS + bb.js prover, Node verifier.",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "test": "tsx --test test/*.test.ts",
+    "e2e": "playwright test",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@aztec-foundation/bb.js": "6.0.0",
+    "@noir-lang/noir_js": "1.0.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.2",
+    "@types/node": "^22.20.7",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1"
+  }
+}
