@@ -103,7 +103,7 @@ Next: <next card id>
 | S22 | Attack lab shell + network inspector | 5 | ✅ (D-070) |
 | S23 | Replay + breach/dictionary demos | 5 | ✅ (D-071) |
 | S24 | Nonce-reuse + phishing demos | 5 | ✅ (D-072; extension-mode half of the phishing panel → S27, owner ruling) |
-| R5 | Attack lab review | 5 | ⬜ |
+| R5 | Attack lab review | 5 | ✅ (findings in docs/reviews/R5.md; base `6b8c28f`, tags `review-R1`…`review-R4` were missing; no critical; I1 inspector omits §2.2 ⚠️, I2 no throwaway-password warning, I3 no deploy docs + prod path breaks lab, I4 insecure pkg shares the release CI artifact) |
 | S25 | Reproducible builds + SRI | 6 | ⬜ |
 | S26 | WEBCAT spike | 6 | ⬜ |
 | S27 | Extension mode (origin binding) | 6 | ⬜ |
