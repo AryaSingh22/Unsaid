@@ -3,7 +3,10 @@
 // taken email, free vs taken username and under vs over the mail cap for `register`, D-050,
 // D-059, and an account's address vs an
 // unknown one for `password/reset/request`, D-052) run interleaved; their medians must be within
-// 10%.
+// 10%. OPAQUE (SPEC §11, R4 M3, D-075, S33a): `/opaque/login/start` for an active, an unknown and
+// a locked account (D-063: unknown and locked get opaque-ke's dummy record), and
+// `/opaque/register/start` for a free and a taken name (R4 C1, D-066: a taken name gets a fake
+// OPRF key).
 //
 // Runs in its own vitest pass (`vitest.timing.config.ts`), after the other files, so Argon2id
 // work in parallel test files does not skew it.
@@ -13,8 +16,28 @@ import { performance } from "node:perf_hooks";
 
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+  generateOpaqueServerSetup,
+  normalizePassword,
+  opaqueLoginStart,
+  opaqueRegisterFinish,
+  opaqueRegisterStart,
+} from "unsaid-wasm";
 
-import { KDF, ORIGIN, SALT, WRONG, finishBody, harness, key, startMongo, stopMongo, type Harness } from "./harness.js";
+import {
+  KDF,
+  ORIGIN,
+  PASSWORD,
+  REALM,
+  SALT,
+  WRONG,
+  finishBody,
+  harness,
+  key,
+  startMongo,
+  stopMongo,
+  type Harness,
+} from "./harness.js";
 
 beforeAll(startMongo);
 afterAll(stopMongo);
@@ -147,6 +170,76 @@ describe("equal work on the deployed path (SPEC §10.2, §10.3)", () => {
     const r = await compare(
       () => finish("taken"),
       () => finish("ghost"),
+    );
+    expect(r.ratio, JSON.stringify(r)).toBeLessThan(1 + TOLERANCE);
+  });
+});
+
+describe("equal work on the OPAQUE start routes (SPEC §11, R4 M3, D-075)", () => {
+  // Names of one length on every path. The request messages do not depend on the name, so one
+  // of each kind is reused for every run.
+  const ACTIVE = "oactive";
+  const LOCKED = "olocked";
+  const UNKNOWN = "oghost1";
+  const FREE = "ofree00";
+  let loginRequest: string;
+  let registerRequest: string;
+
+  beforeAll(async () => {
+    const setup = Buffer.from(generateOpaqueServerSetup()).toString("base64url");
+    h = await harness({ rateLimit: { ip: { capacity: 1_000_000, periodSecs: 1 } }, opaqueServerSetup: setup });
+    server = h.app.listen(0);
+    const pw = normalizePassword(PASSWORD);
+    try {
+      for (const username of [ACTIVE, LOCKED]) {
+        const reg = opaqueRegisterStart(pw);
+        const r = await h.post("/opaque/register/start", { username, request: reg.message });
+        expect(r.status).toBe(200);
+        const upload = opaqueRegisterFinish(reg, pw, REALM, username, (r.body as { response: string }).response);
+        const fin = await h.post("/opaque/register/finish", { username, email: `${username}@example.com`, upload });
+        expect(fin.status).toBe(202);
+        await h.activate(username);
+      }
+      loginRequest = opaqueLoginStart(pw).message;
+      registerRequest = opaqueRegisterStart(pw).message;
+    } finally {
+      pw.free();
+    }
+    // Locked as the router locks (SPEC §10.4): status and revision, nothing else.
+    await h.db
+      .collection("unsaid_users")
+      .updateOne({ username: LOCKED }, { $set: { status: "locked" }, $inc: { record_rev: 1 } });
+  });
+  afterAll(() => new Promise<void>((done) => server.close(() => done())));
+
+  /** One timed `opaque/login/start`; the counter is cleared first (untimed), as for `login/finish`. */
+  const loginStart = async (username: string) => {
+    await h.db.collection("unsaid_attempts").deleteMany({});
+    return timed("/opaque/login/start", { username, request: loginRequest }, 200);
+  };
+
+  it("opaque/login/start: active vs unknown user", async () => {
+    const r = await compare(
+      () => loginStart(ACTIVE),
+      () => loginStart(UNKNOWN),
+    );
+    expect(r.ratio, JSON.stringify(r)).toBeLessThan(1 + TOLERANCE);
+  });
+
+  it("opaque/login/start: active vs locked user", async () => {
+    const r = await compare(
+      () => loginStart(ACTIVE),
+      () => loginStart(LOCKED),
+    );
+    expect(r.ratio, JSON.stringify(r)).toBeLessThan(1 + TOLERANCE);
+    // The locked account stayed locked and was never unlocked by a start.
+    expect(await h.db.collection("unsaid_users").findOne({ username: LOCKED })).toMatchObject({ status: "locked" });
+  });
+
+  it("opaque/register/start: free vs taken name", async () => {
+    const r = await compare(
+      () => timed("/opaque/register/start", { username: FREE, request: registerRequest }, 200),
+      () => timed("/opaque/register/start", { username: ACTIVE, request: registerRequest }, 200),
     );
     expect(r.ratio, JSON.stringify(r)).toBeLessThan(1 + TOLERANCE);
   });
