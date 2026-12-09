@@ -268,6 +268,7 @@ export function NonceReusePanel(): ReactNode {
         public key <code>X</code> can compute the secret key: <code>x = (s₁ − s₂) / (c₁ − c₂)</code>. Here the victim's
         logins are read off the wire (as in the replay panel) and <code>X</code> comes from the breach dump.
       </p>
+      <p className="note">This logs this browser out and in as the victim, so any demo session you had is replaced.</p>
 
       {!INSECURE_DEMO_BUILT ? (
         <p className="error" data-testid="insecure-missing">

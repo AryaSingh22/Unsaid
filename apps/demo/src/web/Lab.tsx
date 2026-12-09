@@ -293,7 +293,8 @@ export function Lab(): ReactNode {
       <h1>Attack lab</h1>
       <p>
         The same login done two ways. Register a username and password on both sides, log in on both, and compare
-        what each one sends to the server.
+        what each one sends to the server. Logging in here, and the nonce-reuse and phishing panels below, replace this
+        browser's demo session with the account they log in as.
       </p>
       <p className="lab-warning" role="note" data-testid="lab-throwaway-warning">
         ⚠️ Use a made-up password, not one you use anywhere else. Every account created here can be downloaded by
