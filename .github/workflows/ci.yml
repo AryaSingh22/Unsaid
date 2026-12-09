@@ -158,7 +158,11 @@ jobs:
             exit 1
           fi
           cat check.log
+          # Every detector must fire, not only the export one (R5 M5).
           grep -qF 'export "insecureDemoRecoverKey"' check.log
+          grep -qF 'contains the marker "unsaid insecure-demo: fixed r !!"' check.log
+          grep -qF 'contains the marker "UNSAID-INSECURE-DEMO-BUILD"' check.log
+          grep -qF 'mentions "insecureDemo"' check.log
       - name: WASM size (SPEC §17 budget 300 KB gzipped)
         run: |
           size=$(gzip -9c crates/unsaid-wasm/pkg/web/unsaid_wasm_bg.wasm | wc -c)
