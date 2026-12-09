@@ -104,6 +104,7 @@ Next: <next card id>
 | S23 | Replay + breach/dictionary demos | 5 | ✅ (D-071) |
 | S24 | Nonce-reuse + phishing demos | 5 | ✅ (D-072; extension-mode half of the phishing panel → S27, owner ruling) |
 | R5 | Attack lab review | 5 | ✅ (findings in docs/reviews/R5.md; base `6b8c28f`, tags `review-R1`…`review-R4` were missing; no critical; I1 inspector omits §2.2 ⚠️, I2 no throwaway-password warning, I3 no deploy docs + prod path breaks lab, I4 insecure pkg shares the release CI artifact) |
+| R5f | Attack lab review fixes (I1–I4; trivial M1–M6; M7, M8 accepted for the MVP; M9 → S31; R4 M3 → S33a) | 5 | ✅ (D-073…D-075; owner rulings: 1 = (a) lab-only auto-activation, 2 = opt-in `UNSAID_LAB_INSECURE_DEMO=1`; fresh-clone run of docs/demo.md in WSL passed; tag `review-R1` on `7f13309`, `review-R2` on `17c9ed9`, `review-R3` on `6779f7f`, `review-R4` on `6b8c28f` and `review-R5` after merge. **← MVP complete**) |
 | S25 | Reproducible builds + SRI | 6 | ⬜ |
 | S26 | WEBCAT spike | 6 | ⬜ |
 | S27 | Extension mode (origin binding) | 6 | ⬜ |
@@ -458,6 +459,7 @@ Next: <next card id>
 - **Spec:** §12.1–12.2
 - **Read:** packages/client, demo registration page
 - **Do:** client-side HIBP range check with `Add-Padding: true`, opt-in config; NIST-style guidance messages (length, blocklisted, breached); `autocomplete` attributes; paste allowed.
+  **From R5 M9 (D-075):** keep the attack lab working once §12.1 is enforced in the client: the breach panel's victims use `sunshine` and `trustno1` (`apps/demo/src/web/wordlist.ts`, `LabAttacks.tsx` "Add victim accounts"). Either register them through a lab-only policy bypass, or let the panel show the policy refusing them on the Unsaid side while the legacy site accepts them (a lesson in itself).
 - **Done when:** tests with a mocked HIBP response; manual check in the demo.
 
 ### R7 — Circuit review (new session)
@@ -479,7 +481,8 @@ Next: <next card id>
 - **Spec:** §10.2, §9.6, §10.4
 - **Read:** tools/, packages/server router login path + stores, D-052, D-054, D-055, D-059, D-061
 - **Do:** `tools/force-reset` (list, and with `--apply` force-reset, records by mode, `kdf` and age, including wrapped records past `wrap.maxAgeDays`; counts and ids only); the unlock mail on a *correct* proof for a `locked` account (SPEC §10.2), capped per recipient like the other mail (§10.4), with equal work on the login path.
-- **Done when:** tests: the tool lists and resets the right records (dry run writes nothing); a correct proof for a locked account queues exactly one unlock mail (capped), the wire answer and timing are unchanged.
+- **Also (R4 M3, carried by R5, D-075):** timing smoke tests in `packages/server/test/timing.test.ts` for `/opaque/login/start` (active / unknown / locked) and `/opaque/register/start` (free / taken).
+- **Done when:** tests: the tool lists and resets the right records (dry run writes nothing); a correct proof for a locked account queues exactly one unlock mail (capped), the wire answer and timing are unchanged; the OPAQUE timing smoke tests pass.
 
 ### S33 — Security docs + PQ roadmap + README
 - **Spec:** §2.3, §18, §19

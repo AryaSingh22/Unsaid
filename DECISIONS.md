@@ -567,6 +567,14 @@ Consequences: checked locally with `pkg/insecure-demo` present: `pnpm --filter d
 
 ---
 
+## D-075 — R5f minor findings: M1–M6 done; M7 and M8 accepted for the MVP; M9 and R4 M3 moved to build cards
+Date: 2026-12-09 · Session: R5f · Status: accepted (demo text and CI only; no library package, wire format, transcript, primitive or crate changed)
+Context: R5 lists nine minor findings; the instruction was to fix minor ones only if trivial. R5 marks M1–M6 trivial and leaves M7/M8 optional, to be noted here if not done.
+Decision: **Done:** M1 path-aware inspector verdicts for the four OPAQUE bodies (blinded request: reveals nothing without the OPRF key; final key-exchange message: ✅ not a guessing oracle, SPEC §2.2; registration record: needs the OPRF key) and neutral login/replay wording that fits Mode 3; M2 the insecure-demo banner says first that logins on the site use the normal client, then warns operators; M3 the lab intro and the nonce and phishing panels say they replace the browser's session; M4 the nonce panel's steps throw `LabStepError` with fixed, step-specific text (login/start, not a Schnorr account, the victim's login refused with the auto-activation hint, victim missing from the dump, key recovery), shown by `describeUnsaid`; M5 the CI negative control requires all four detectors; M6 a "Terms" `<details>` on `/lab`. **Accepted for the MVP:** M7 (no per-IP limit on the lab routers, `lab_legacy_users` unbounded): the bcrypt gate caps legacy registrations at roughly 30 per second, the dump is one indexed query, and docs/demo.md's public deployment is a portfolio demo; revisit (TTL index on `created_at`, per-IP bucket) before any long-lived public deployment. M8 (the newest-20 dump window is shared by both record kinds and all visitors): on a busy deployment the attack can miss its victim; M4's message now says so and tells the visitor to run the victim step again. **Moved:** M9 (the weak victim passwords vs the §12 policy) to card S31; R4 M3 (OPAQUE timing smoke tests, carried by R5) to card S33a, since it belongs on a build card, not a fix session. D-069's `cargo audit` advisories and D-070's `pnpm audit` `mongodb` advisories still wait for the owner.
+Consequences: the R5 e2e specs cover M1 (existing assertions), M2 (banner text on `/login`) and M4's paths indirectly; M3 and M6 are text only.
+
+---
+
 ## Open questions (resolve in the session named)
 - ~~Q1 (S03): Does `precis-profiles` cover OpaqueString fully and compile to WASM?~~ Resolved in S03: yes (D-034).
 - Q2 (S12): Do kdf_v1 parameters meet ≤ 1.5 s on a mid-range Android? If not: lower, keep, or offer per-deployment config? *S12 (D-045 (6)): desktop 58 ms median; emulated 4–6× slower CPU 270–323 ms; real-device row still pending in `docs/benchmarks.md`. S21 (D-065): Mode 1 and Mode 3 37 / 35 ms desktop, 185–291 ms emulated; bcrypt wrap at cost 12 1.4–2.3 s emulated: measure it on the phone too.*
