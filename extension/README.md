@@ -78,6 +78,15 @@ the extension. If storage fails, the extension refuses the proof. Pages that kno
 OPAQUE-only can also pass `opaqueOnly: true` to `createUnsaidClient`, which applies the same rule
 to every account before the engine is asked for anything.
 
+What the pins assume (R6 M4): they help only where the page code is trustworthy but the API
+answers are not, for example a WEBCAT-verified page, whose JSON responses WEBCAT does not cover
+(D-077). Someone who can rewrite `login/start` on the same origin (a compromised server, a
+TLS-terminating proxy) can usually also rewrite the page so that it does not use the extension at
+all. And the pins cover proofs only: a page client created with `legacyLogin: true` sends the
+typed password to `/legacy/login` when `login/start` answers `legacy-bcrypt`, and the extension is
+never asked. No proof leaves the extension, but the password leaves the page. This is why
+`opaqueOnly` refuses `legacyLogin`.
+
 A pinned account that a reset turns back into a Schnorr account can no longer log in through the
 extension on that origin. Remove the extension's data (or reinstall it) to clear the pins. There
 is no UI for that yet.
