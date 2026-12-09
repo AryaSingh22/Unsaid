@@ -1,0 +1,33 @@
+{
+  "name": "@unsaid/force-reset",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Operator command: list and force a reset for @unsaid/server records on an old kdf or mode (SPEC §10.2).",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "bin": {
+    "force-reset": "./cli.mjs"
+  },
+  "exports": {
+    ".": "./force-reset.mjs"
+  },
+  "dependencies": {
+    "mongodb": "^7.10.0",
+    "unsaid-wasm": "link:../../crates/unsaid-wasm/pkg/node"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^22.20.7",
+    "@types/supertest": "^7.2.1",
+    "@unsaid/server": "workspace:*",
+    "express": "^5.3.0",
+    "mongodb-memory-server": "^11.4.0",
+    "supertest": "^7.3.2",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}
