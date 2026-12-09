@@ -33,6 +33,14 @@ test("the inspector shows the plaintext password in the legacy body and only a p
   const legacy = page.getByRole("form", { name: "Legacy login" });
   const unsaid = page.getByRole("form", { name: "Unsaid login" });
 
+  // Before any form: lab passwords are public (D-071, R5 I2).
+  const warning = page.getByTestId("lab-throwaway-warning");
+  await expect(warning).toBeVisible();
+  await expect(warning).toContainText("Use a made-up password");
+  await expect(warning).toContainText("can be downloaded by anyone visiting this demo");
+  const [warnTop, formTop] = await Promise.all([warning.boundingBox(), legacy.boundingBox()]);
+  expect(warnTop !== null && formTop !== null && warnTop.y < formTop.y).toBe(true);
+
   await submit(legacy, "Register", a);
   await expect(legacy.getByTestId("status")).toContainText("Registered.");
   await submit(legacy, "Log in", a);

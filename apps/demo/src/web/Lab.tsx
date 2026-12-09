@@ -274,6 +274,11 @@ export function Lab(): ReactNode {
         The same login done two ways. Register a username and password on both sides, log in on both, and compare
         what each one sends to the server.
       </p>
+      <p className="lab-warning" role="note" data-testid="lab-throwaway-warning">
+        ⚠️ Use a made-up password, not one you use anywhere else. Every account created here can be downloaded by
+        anyone visiting this demo (see <em>Breach + dictionary attack</em> below) and tested against guesses, and the legacy side shows the
+        password on screen.
+      </p>
       <div className="lab-columns">
         <LegacyPanel />
         <UnsaidPanel />

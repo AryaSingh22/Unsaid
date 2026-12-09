@@ -130,6 +130,15 @@ main.wide {
   font-size: 0.85rem;
 }
 
+/* Lab passwords are public (D-071, R5 I2). */
+.lab-warning {
+  padding: 0.6rem 0.9rem;
+  border: 2px solid #c77700;
+  background: #fff4e0;
+  color: #5c3700;
+  border-radius: 4px;
+}
+
 /* Attack lab panels 2 and 3 (S23). */
 .lab-panel {
   margin-top: 2rem;
