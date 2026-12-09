@@ -62,7 +62,10 @@ page ── window.postMessage ──▶ content script ── chrome.runtime po
 - **Nobody else can connect.** `externally_connectable` admits no page and no other extension.
 - **Isolation.** Each port has its own engine and tickets, so another tab or frame cannot use a
   session's held password or OPAQUE state. Closing the port (page `close()`, navigation, worker
-  restart) frees and zeroizes everything the session held. A session holds at most 8 tickets.
+  restart) frees every WASM handle the session held (zeroized). JS string copies of the password,
+  in the page, in the content script's message and in the service worker's decoded request,
+  cannot be zeroized and are left to the garbage collector (the in-page client has the same limit
+  for its own copy). A session holds at most 8 tickets.
 - **Permissions.** `storage` (for the OPAQUE pins) and content scripts on the configured origins
   only. No host permissions, no network access of its own.
 

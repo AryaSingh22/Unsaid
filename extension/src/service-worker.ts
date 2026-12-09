@@ -85,7 +85,8 @@ chrome.runtime.onConnect.addListener((port) => {
 
   port.onDisconnect.addListener(() => {
     closed = true;
-    // Wipes every password, key and OPAQUE state the page's flows still hold.
+    // Frees (and zeroizes) every WASM handle the page's flows still hold. JS string copies of the
+    // password are not reachable from here; they are left to the garbage collector.
     void queue.then(() => session?.close());
   });
 });
