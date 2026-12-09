@@ -16,6 +16,11 @@ reasonable cost. A modified client can therefore make a proof for one strong pas
 register another. The proof catches bugs in honest clients and makes the policy auditable. It
 does not make the policy tamper-proof. Linking the two is listed as research in SPEC §18.
 
+`min_len` counts code points **if `pw` is UTF-8**: the circuit counts bytes that are not UTF-8
+continuation bytes (`10xxxxxx`), and it checks neither UTF-8 validity nor OpaqueString
+normalization (R7 M6). Fifteen `0xFF` bytes pass `min_len` 15. Only a modified client can supply
+such a witness, and §12.4 already concedes that a modified client can lie.
+
 ## Inputs and constraints
 
 | Input | Visibility | Meaning |
