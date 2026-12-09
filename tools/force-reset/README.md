@@ -38,8 +38,12 @@ in flight fail (D-056).
 
 From then on, every login of that account gets the uniform 401. The owner gets back in only through
 **password reset** (SPEC §9.4), which works from any status. The new record then uses the
-current default `kdf` and `schnorr-v1`. The tool sends no mail. Tell affected users through your
-own channel, or let them find the reset link on the login page.
+current default `kdf` and `schnorr-v1`. The tool sends no mail. For a Schnorr account (wrapped
+records past their period included), the router does it at the owner's next login: a correct
+password for a locked account still gets the 401, but also queues an `unlock_account` mail with a
+reset link, at most 3 reset mails per address per hour (SPEC §10.2, D-093). OPAQUE and
+`legacy-bcrypt` accounts get no such mail. Tell those users through your own channel, or let them
+find the reset link on the login page.
 
 If a record changes between the read and the write (a login locked it, a password change or an
 upgrade replaced it), it does not match. It is counted as a conflict, it keeps its sessions, and

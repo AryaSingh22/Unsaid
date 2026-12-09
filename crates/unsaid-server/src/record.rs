@@ -280,6 +280,12 @@ impl Status {
     pub fn is_active(&self) -> Choice {
         Choice::from(u8::from(*self == Self::Active))
     }
+
+    /// `1` iff locked, as a [`Choice`] for the constant-time unlock bit of `login/finish`
+    /// (SPEC §10.2, D-093).
+    pub fn is_locked(&self) -> Choice {
+        Choice::from(u8::from(*self == Self::Locked))
+    }
 }
 
 /// A stored user record (SPEC §7) of a mode listed in the module docs.

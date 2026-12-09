@@ -353,6 +353,65 @@ fn a_wrapped_record_not_upgraded_within_the_period_needs_a_reset() {
 }
 
 #[test]
+fn a_locked_wrapped_record_past_its_period_still_gets_the_unlock_mail() {
+    // S33d (D-093): `tools/force-reset` locks wrapped records past their period (D-090). A
+    // correct proof with the old password still verifies against the wrap key, so it counts as
+    // correct for the unlock mail, whose link is the reset those owners need anyway. An expired
+    // record that is not locked mails nothing (only `locked` unlocks by mail).
+    let s = wrapped_server(config().with_wrap_max_age_secs(30 * DAY).unwrap());
+    s.clock()
+        .set(Timestamp::from_unix_seconds(T0 + 30 * DAY).unwrap());
+    let attempt = |c: &Client, password: &str| {
+        let st = s.login_start(IP, &c.start_request()).unwrap();
+        let key = wrap_key(c, password, &st);
+        s.login_finish_mail(&finish(
+            c,
+            (&key.0, &key.1),
+            &st,
+            unsaid_core::Mode::SchnorrBcryptWrapV1,
+        ))
+    };
+
+    // Expired and active: the uniform 401, no mail.
+    let out = attempt(&DAVE, DAVE_PASSWORD);
+    assert_eq!(
+        auth_fault(out.result.unwrap_err()),
+        AuthFault::ProofRejected
+    );
+    assert!(out.unlock_mail.is_none());
+
+    // Expired and locked (as force-reset leaves it): the uniform 401 and one unlock mail.
+    assert!(
+        s.users()
+            .set_status(&CAROL.username, Status::Locked)
+            .unwrap()
+    );
+    let wrong = attempt(&CAROL, DAVE_PASSWORD);
+    assert!(wrong.unlock_mail.is_none());
+    let out = attempt(&CAROL, CAROL_PASSWORD);
+    assert_eq!(
+        auth_fault(out.result.unwrap_err()),
+        AuthFault::ProofRejected
+    );
+    let mail = out.unlock_mail.expect("unlock mail");
+    assert_eq!(mail.to.as_str(), "carol@example.com");
+
+    // The link resets the account to `schnorr-v1`, which then logs in.
+    s.reset_complete(&PasswordResetCompleteRequest {
+        token: mail.token.to_base64().to_string(),
+        new: CAROL.new_payload(),
+    })
+    .unwrap();
+    let after = record(&s, &CAROL);
+    assert_eq!(
+        (after.mode, after.status, after.bcrypt),
+        (RecordMode::SchnorrV1, Status::Active, None)
+    );
+    let st = s.login_start(IP, &CAROL.start_request()).unwrap();
+    assert!(s.login_finish(&CAROL.finish_request(&st, None)).is_ok());
+}
+
+#[test]
 fn only_legacy_records_are_wrapped() {
     let s = wrapped_server(config());
     let now = Timestamp::from_unix_seconds(T0).unwrap();

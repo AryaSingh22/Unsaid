@@ -12,7 +12,9 @@
 //! `packages/server/src/router.ts` (the normative description, R2 M6). For `login/finish`:
 //! [`decode_login_finish_request`], consume the challenge,
 //! [`ServerContext::check_login_challenge`], count the attempt,
-//! [`ServerContext::verify_login_proof`], then lock or clear the counter. For `password/change`
+//! [`ServerContext::verify_login_attempt`]; on a counted rejection the unlock step (one reset
+//! entry write, SPEC §10.2, D-093) and the lock at the threshold, on success clear the counter.
+//! For `password/change`
 //! (SPEC §9.3): [`ServerContext::decode_password_change_request`] (the `new` payload first),
 //! the session, consume the challenge, [`ServerContext::check_change_challenge`], count the
 //! attempt, [`ServerContext::verify_change_proof`], lock or clear, then the compare-and-swap.
@@ -57,8 +59,8 @@ use unsaid_server::{
     VerificationTokenHash, VerifyRequest, WrapError, check_challenge, check_new_record,
     check_upgrade_record, decode_change_proof, decode_login_proof, decode_request,
     decode_reset_token, decode_upgrade_proof, decode_upgrade_token, decode_verify_token,
-    start_params, upgrade_due, verify_change_proof, verify_legacy_login, verify_login_proof,
-    verify_upgrade_proof,
+    start_params, upgrade_due, verify_change_proof, verify_legacy_login, verify_login_attempt,
+    verify_login_proof, verify_upgrade_proof,
 };
 use wasm_bindgen::prelude::wasm_bindgen;
 use zeroize::Zeroizing;
@@ -543,6 +545,35 @@ const TEMPLATE_EMAIL: &str = "unknown@unsaid.invalid";
 
 pub(crate) fn invariant() -> WasmError {
     WasmError::from(ServerError::Internal(InternalFault::Invariant))
+}
+
+/// What [`ServerContext::verify_login_attempt`] decided (SPEC §8.3, §10.2, D-093): the user on
+/// success, and the unlock bit. Free it after reading. Nothing in it is printable from JS
+/// except through its getters; never log [`LoginAttempt::unlock`].
+#[wasm_bindgen]
+pub struct LoginAttempt {
+    user_id: Option<UserId>,
+    unlock: bool,
+}
+
+#[wasm_bindgen]
+impl LoginAttempt {
+    /// `true` when the proof was **correct** for a `locked` Schnorr record: the answer is still
+    /// the uniform `401`, and the transport issues an unlock (reset) token under the reset mail
+    /// cap (SPEC §10.2). Never `true` together with a user id. A password oracle: never log it.
+    #[wasm_bindgen(getter)]
+    pub fn unlock(&self) -> bool {
+        self.unlock
+    }
+
+    /// The user id (base64url) when the proof was accepted; otherwise throws the uniform `401`
+    /// (reason `proof rejected`, as [`ServerContext::verify_login_proof`] throws).
+    #[wasm_bindgen(js_name = userIdOrThrow)]
+    pub fn user_id_or_throw(&self) -> Result<String, WasmError> {
+        self.user_id
+            .map(|id| id.to_base64())
+            .ok_or_else(|| ServerError::from(AuthFault::ProofRejected).into())
+    }
 }
 
 /// The deployment's configuration and `server_secret`, built once at startup.
@@ -1090,5 +1121,44 @@ impl ServerContext {
             now,
         )?;
         Ok(user_id.to_base64())
+    }
+
+    /// [`ServerContext::verify_login_proof`] that also yields the unlock bit (SPEC §10.2,
+    /// D-093): the same checks in the same order with the same work, but an equation that fails
+    /// is not thrown: the [`LoginAttempt`] has no user id, and its `unlock` says whether the
+    /// proof was correct for a `locked` record. Throws exactly what `verifyLoginProof` throws
+    /// before the equation (the uniform `401` for a crossed challenge, a refused client binding
+    /// or a malformed `R`/`s`, where `unlock` is false; `500` for a record that does not decode).
+    #[wasm_bindgen(js_name = verifyLoginAttempt)]
+    pub fn verify_login_attempt(
+        &self,
+        finish: &LoginFinish,
+        challenge: &StoredChallenge,
+        record: Option<String>,
+        now: f64,
+    ) -> Result<LoginAttempt, WasmError> {
+        let now = timestamp(now)?;
+        let challenge = &challenge.0;
+        recheck_challenge(
+            challenge,
+            &finish.challenge_id,
+            &finish.username,
+            ChallengePurpose::Login,
+        )?;
+        let (record, exists) = self.load_record(&finish.username, record.as_deref())?;
+        let proof = decode_login_proof(&self.config, &finish.req)?;
+        let verdict = verify_login_attempt(
+            &self.config,
+            &self.secret,
+            &finish.username,
+            challenge,
+            &proof,
+            exists.then_some(&record),
+            now,
+        )?;
+        Ok(LoginAttempt {
+            user_id: verdict.user_id(),
+            unlock: bool::from(verdict.unlock()),
+        })
     }
 }

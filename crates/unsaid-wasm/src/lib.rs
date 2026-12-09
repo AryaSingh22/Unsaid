@@ -220,6 +220,69 @@ mod tests {
     }
 
     #[test]
+    fn verify_login_attempt_yields_the_unlock_bit_only_for_a_correct_locked_proof() {
+        // S33d (SPEC §10.2, D-093).
+        let k = alice();
+        let ctx = server_ctx(false);
+        let c = challenge("login");
+        let right = finish(&login_proof(k, None), None);
+        let wrong = finish(
+            &login_proof(&key("incorrect horse battery staple"), None),
+            None,
+        );
+        let cases = [
+            (&right, Some(record(&k.public_key(), "active")), true, false),
+            (
+                &wrong,
+                Some(record(&k.public_key(), "active")),
+                false,
+                false,
+            ),
+            (&right, Some(record(&k.public_key(), "locked")), false, true),
+            (
+                &wrong,
+                Some(record(&k.public_key(), "locked")),
+                false,
+                false,
+            ),
+            (
+                &right,
+                Some(record(&k.public_key(), "pending_verification")),
+                false,
+                false,
+            ),
+            (&right, None, false, false),
+        ];
+        for (f, rec, accepted, unlock) in cases {
+            let a = ctx.verify_login_attempt(f, &c, rec.clone(), T0).unwrap();
+            assert_eq!(a.unlock(), unlock, "{rec:?}");
+            match a.user_id_or_throw() {
+                Ok(id) => {
+                    assert!(accepted);
+                    assert_eq!(id, "AAECAwQFBgcICQoLDA0ODw");
+                }
+                Err(e) => {
+                    assert!(!accepted);
+                    // The same 401 and reason that `verifyLoginProof` throws.
+                    let same = ctx.verify_login_proof(f, &c, rec, T0).unwrap_err();
+                    assert_eq!(e, same);
+                    assert_eq!(auth_status(&e), (Some(401), "invalid_credentials"));
+                }
+            }
+        }
+        // Before the equation it throws like `verifyLoginProof`: a refused binding.
+        let evil = finish(
+            &login_proof(k, Some("origin:https://evil.example")),
+            Some("origin:https://evil.example"),
+        );
+        let e = ctx
+            .verify_login_attempt(&evil, &c, Some(record(&k.public_key(), "locked")), T0)
+            .err()
+            .unwrap();
+        assert_eq!(auth_status(&e), (Some(401), "invalid_credentials"));
+    }
+
+    #[test]
     fn a_record_that_does_not_decode_or_belongs_to_another_user_is_a_500() {
         let k = alice();
         let ctx = server_ctx(false);

@@ -15,7 +15,7 @@ use unsaid_server::{
     ManualClock, NormalizedEmail, PasswordResetCompleteRequest, PasswordResetRequest, PendingReset,
     PendingUpgrade, PendingVerification, RESET_MAIL_WINDOW_SECS, RESET_MAILS_PER_WINDOW,
     RESET_TTL_SECS, RegisterOutcome, RequestFault, ResetIssue, ResetMail, Server, ServerError,
-    ServerSecret, Status, UserId, UserRecord, UserStore, VerificationTokenHash,
+    ServerSecret, Status, UnlockEntry, UserId, UserRecord, UserStore, VerificationTokenHash,
 };
 
 /// Alice after a reset: same username, new password, new salt.
@@ -384,6 +384,14 @@ impl UserStore for LockBeforeSwap {
         now: Timestamp,
     ) -> Result<ResetIssue, BackendError> {
         self.0.issue_reset(email, pending, now)
+    }
+    fn issue_unlock(
+        &self,
+        entry: UnlockEntry<'_>,
+        pending: PendingReset,
+        now: Timestamp,
+    ) -> Result<bool, BackendError> {
+        self.0.issue_unlock(entry, pending, now)
     }
     fn consume_reset(
         &self,

@@ -19,6 +19,9 @@
 //!   verification against the stored key or the dummy key `X_dummy` with equal work. Every
 //!   authentication failure is the same [`ServerError::InvalidCredentials`]. A record older
 //!   than the defaults ([`upgrade_due`]) gets an `upgrade` offer with its own challenge.
+//!   [`Server::login_finish_mail`] also yields the unlock (reset) mail when a proof was correct
+//!   for a `locked` record ([`verify_login_attempt`]'s constant-time bit), with one
+//!   [`UserStore::issue_unlock`] on every counted rejection (SPEC §10.2, D-093).
 //! - [`Server::password_change_start`] and [`Server::password_change`] (SPEC §9.3): for the
 //!   session's user (the transport authenticates the session), a `change-password` challenge;
 //!   then `new` validated first, the login checks with purpose `change-password`, the attempt
@@ -49,6 +52,7 @@
 //! - The storage-free steps of `login/finish`, `password/change`, `upgrade`, `verify` and
 //!   `password/reset/complete` are public free
 //!   functions, [`check_challenge`], [`decode_login_proof`], [`verify_login_proof`],
+//!   [`verify_login_attempt`],
 //!   [`upgrade_due`], [`check_new_record`], [`decode_change_proof`], [`verify_change_proof`],
 //!   [`check_upgrade_record`], [`decode_upgrade_proof`], [`verify_upgrade_proof`],
 //!   [`decode_verify_token`], [`decode_reset_token`], [`decode_upgrade_token`],
@@ -127,16 +131,17 @@ pub use record::{NormalizedEmail, OpaqueRecordBytes, RecordMode, Status, UserId,
 pub use reset::{RESET_MAIL_WINDOW_SECS, RESET_MAILS_PER_WINDOW, RESET_TTL_SECS, ResetMail};
 pub use secret::{SEALED_STATE_OVERHEAD, ServerSecret};
 pub use server::{
-    ChangeVerified, LegacyLoginSuccess, LoginProof, LoginSuccess, PasswordChanged, PasswordReset,
-    Registration, ResetRequested, Server, StartParams, Upgraded, Verified, check_challenge,
-    check_new_record, check_upgrade_record, decode_change_proof, decode_login_proof,
-    decode_reset_token, decode_upgrade_proof, decode_upgrade_token, decode_verify_token,
-    start_params, upgrade_due, verify_change_proof, verify_login_proof, verify_upgrade_proof,
+    ChangeVerified, LegacyLoginSuccess, LoginFinished, LoginProof, LoginSuccess, LoginVerdict,
+    PasswordChanged, PasswordReset, Registration, ResetRequested, Server, StartParams, Upgraded,
+    Verified, check_challenge, check_new_record, check_upgrade_record, decode_change_proof,
+    decode_login_proof, decode_reset_token, decode_upgrade_proof, decode_upgrade_token,
+    decode_verify_token, start_params, upgrade_due, verify_change_proof, verify_login_attempt,
+    verify_login_proof, verify_upgrade_proof,
 };
 pub use store::{
     Admission, Attempt, BackendError, Challenge, ChallengePurpose, ChallengeStore, Clock,
     PendingReset, PendingUpgrade, PendingVerification, RateLimiter, RegisterOutcome, ResetIssue,
-    UserStore,
+    UnlockEntry, UserStore,
 };
 pub use verify::{
     PENDING_TTL_SECS, REGISTRATION_MAIL_WINDOW_SECS, REGISTRATION_MAILS_PER_WINDOW,

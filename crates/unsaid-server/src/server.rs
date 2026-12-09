@@ -30,7 +30,7 @@ use crate::secret::ServerSecret;
 use crate::store::{
     Admission, Attempt, BackendError, Challenge, ChallengePurpose, ChallengeStore, Clock,
     PendingReset, PendingUpgrade, PendingVerification, RateLimiter, RegisterOutcome, ResetIssue,
-    UserStore,
+    UnlockEntry, UserStore,
 };
 use crate::verify::{PENDING_TTL_SECS, RegistrationMail, VerificationToken, VerificationTokenHash};
 use crate::wrap::BcryptStart;
@@ -91,6 +91,19 @@ impl LoginSuccess {
             upgrade: self.upgrade,
         }
     }
+}
+
+/// Result of [`Server::login_finish_mail`] (SPEC §8.3, §10.2, D-093).
+///
+/// [`LoginFinished::unlock_mail`] is for the transport's mail queue only and never changes the
+/// answer (the uniform `401`), its headers, its timing or the log line.
+#[derive(Debug)]
+pub struct LoginFinished {
+    /// What to answer.
+    pub result: Result<LoginSuccess, ServerError>,
+    /// The unlock (reset) mail to queue: only when the proof was correct for a `locked`
+    /// Schnorr record and its address was under the reset mail cap (SPEC §10.2, §10.4).
+    pub unlock_mail: Option<ResetMail>,
 }
 
 /// Result of a successful [`Server::legacy_login`] (SPEC §9.6 step 3). The transport creates the
@@ -384,23 +397,47 @@ where
         Ok(params.response(&challenge))
     }
 
-    /// `POST /login/finish` (SPEC §8.3).
+    /// `POST /login/finish` (SPEC §8.3), without the unlock mail: [`Server::login_finish_mail`]
+    /// with its [`LoginFinished::unlock_mail`] dropped. The store work is the same; use this
+    /// only where no mail is sent (tests, fuzzing).
+    ///
+    /// # Errors
+    /// As [`Server::login_finish_mail`]'s [`LoginFinished::result`].
+    pub fn login_finish(&self, req: &LoginFinishRequest) -> Result<LoginSuccess, ServerError> {
+        self.login_finish_mail(req).result
+    }
+
+    /// `POST /login/finish` (SPEC §8.3, §10.2, §10.4).
     ///
     /// Order: normalize the username (`400` on failure); decode `challenge_id`; **consume** the
     /// challenge atomically; check expiry, username and purpose; ask the rate limiter, which
     /// refuses during backoff and otherwise counts the attempt before anything is verified
-    /// (SPEC §10.4); check the client binding (SPEC §13.3); decode `R` and `s` strictly;
-    /// verify with equal work for known and unknown users ([`verify_login_proof`]). A success
-    /// clears the counter and, if the record is older than the defaults ([`upgrade_due`]),
-    /// stores an `upgrade` challenge and offers it (SPEC §9.5). A rejection that reaches the lock threshold calls
-    /// [`UserStore::lock`], for known and unknown usernames alike; a locked record then rejects
-    /// even a correct proof.
+    /// (SPEC §10.4); read the record; check the client binding (SPEC §13.3); decode `R` and `s`
+    /// strictly; verify with equal work for known and unknown users ([`verify_login_attempt`]).
+    /// A success clears the counter and, if the record is older than the defaults
+    /// ([`upgrade_due`]), stores an `upgrade` challenge and offers it (SPEC §9.5).
     ///
-    /// # Errors
-    /// `401` ([`ServerError::InvalidCredentials`]) for every authentication failure, with the
-    /// reason for logs only; `429` during backoff; `400` for a bad username; `500` for a backend
-    /// failure.
-    pub fn login_finish(&self, req: &LoginFinishRequest) -> Result<LoginSuccess, ServerError> {
+    /// Every **counted** rejection (the uniform `401` after the attempt was counted) then makes
+    /// one [`UserStore::issue_unlock`] call with a freshly drawn reset token (D-093): on the
+    /// record's address entry, issuing only when the proof was correct for a `locked` record
+    /// ([`LoginVerdict::unlock`]) and the address is under the reset mail cap; on an entry of
+    /// the username's own when there is no record. A rejection that reaches the lock threshold
+    /// then calls [`UserStore::lock`], for known and unknown usernames alike; a locked record
+    /// rejects even a correct proof.
+    pub fn login_finish_mail(&self, req: &LoginFinishRequest) -> LoginFinished {
+        let mut unlock_mail = None;
+        let result = self.login_finish_inner(req, &mut unlock_mail);
+        LoginFinished {
+            result,
+            unlock_mail,
+        }
+    }
+
+    fn login_finish_inner(
+        &self,
+        req: &LoginFinishRequest,
+        unlock_mail: &mut Option<ResetMail>,
+    ) -> Result<LoginSuccess, ServerError> {
         let username = normalize_username(&req.username).map_err(RequestFault::Username)?;
         let challenge_id = ChallengeId::from_base64(&req.challenge_id)
             .map_err(|_| AuthFault::MalformedChallengeId)?;
@@ -416,15 +453,39 @@ where
                 return Err(ServerError::RateLimited { retry_after_secs });
             }
         };
-        let result = self.finish_counted(&username, req, &challenge, now);
+        // The record first, then the proof fields (the router's order).
+        let record = self.users.find_by_username(&username)?;
+        let verdict = decode_login_proof(&self.config, req).and_then(|proof| {
+            verify_login_attempt(
+                &self.config,
+                &self.secret,
+                &username,
+                &challenge,
+                &proof,
+                record.as_ref(),
+                now,
+            )
+        });
+        // A proof that does not even decode is never correct.
+        let unlock = verdict
+            .as_ref()
+            .map_or(Choice::from(0), LoginVerdict::unlock);
+        let result = verdict.and_then(LoginVerdict::into_result);
         match &result {
             Ok(_) => self.limiter.record_success(&username)?,
-            Err(ServerError::InvalidCredentials(_)) if lock_if_rejected => {
-                self.users.lock(&username, now)?;
+            Err(ServerError::InvalidCredentials(_)) => {
+                *unlock_mail = self.unlock_step(&username, record.as_ref(), unlock, now)?;
+                if lock_if_rejected {
+                    self.users.lock(&username, now)?;
+                }
             }
             Err(_) => {}
         }
-        let (user_id, due) = result?;
+        let user_id = result?;
+        // Only reached for a real, active record whose proof verified.
+        let due = record
+            .as_ref()
+            .is_some_and(|r| upgrade_due(&self.config, r));
         let upgrade = if due {
             let c = self.issue_challenge(username, ChallengePurpose::Upgrade)?;
             Some(UpgradeOffer {
@@ -440,32 +501,37 @@ where
         Ok(LoginSuccess { user_id, upgrade })
     }
 
-    /// The part of `login/finish` after the attempt was counted: binding, strict proof
-    /// decoding, record lookup and verification. Every failure here is a counted failure.
-    /// Returns the user and whether its (verified) record is due for an upgrade.
-    fn finish_counted(
+    /// The unlock step of a counted `login/finish` rejection (SPEC §10.2, D-093): a reset token
+    /// drawn on every path, one [`UserStore::issue_unlock`], and the unlock mail when a token
+    /// was issued.
+    fn unlock_step(
         &self,
         username: &NormalizedUsername,
-        req: &LoginFinishRequest,
-        challenge: &Challenge,
+        record: Option<&UserRecord>,
+        unlock: Choice,
         now: Timestamp,
-    ) -> Result<(UserId, bool), ServerError> {
-        let proof = decode_login_proof(&self.config, req)?;
-        let record = self.users.find_by_username(username)?;
-        let user_id = verify_login_proof(
-            &self.config,
-            &self.secret,
-            username,
-            challenge,
-            &proof,
-            record.as_ref(),
-            now,
-        )?;
-        // Only reached for a real, active record whose proof verified.
-        let due = record
-            .as_ref()
-            .is_some_and(|r| upgrade_due(&self.config, r));
-        Ok((user_id, due))
+    ) -> Result<Option<ResetMail>, ServerError> {
+        let token = fresh_token()?;
+        let pending = PendingReset {
+            token_hash: token.hash(),
+            expires_at: reset_deadline(now)?,
+        };
+        let entry = match record {
+            Some(r) => UnlockEntry::Account {
+                email: &r.email,
+                issue_for: bool::from(unlock).then_some(r.user_id),
+            },
+            None => UnlockEntry::Unknown(username),
+        };
+        let issued = self.users.issue_unlock(entry, pending, now)?;
+        Ok(match record {
+            Some(r) if issued => Some(ResetMail {
+                to: r.email.clone(),
+                username: r.username.clone(),
+                token,
+            }),
+            _ => None,
+        })
     }
 
     /// `POST /password/change/start` `{}` (SPEC §9.3, OQ-8) for the session's user.
@@ -738,19 +804,10 @@ where
         let email = NormalizedEmail::parse(&req.email).ok_or(RequestFault::Email)?;
         let now = self.clock.now()?;
         // Drawn and hashed on every path (equal work); dropped (wiped) unless it is mailed.
-        let token = {
-            let mut bytes = random_bytes::<{ VerificationToken::LEN }>()?;
-            let token = VerificationToken::from_bytes(bytes);
-            bytes.zeroize();
-            token
-        };
+        let token = fresh_token()?;
         let pending = PendingReset {
             token_hash: token.hash(),
-            expires_at: now
-                .unix_seconds()
-                .checked_add(RESET_TTL_SECS)
-                .and_then(|t| Timestamp::from_unix_seconds(t).ok())
-                .ok_or(ServerError::Internal(InternalFault::Invariant))?,
+            expires_at: reset_deadline(now)?,
         };
         let mail = match self.users.issue_reset(&email, pending, now)? {
             ResetIssue::Issued { username, .. } => Some(ResetMail {
@@ -1201,7 +1258,9 @@ fn verify_swap_proof(
     record: Option<&UserRecord>,
     now: Timestamp,
 ) -> Result<ChangeVerified, ServerError> {
-    let accepted = verify_proof(
+    // The unlock bit is login-only (SPEC §10.2): change and upgrade need a session, which a
+    // locked account cannot have.
+    let (accepted, _) = verify_proof(
         config,
         secret,
         username,
@@ -1246,7 +1305,69 @@ pub fn verify_login_proof(
     record: Option<&UserRecord>,
     now: Timestamp,
 ) -> Result<UserId, ServerError> {
-    let accepted = verify_proof(
+    verify_login_attempt(config, secret, username, challenge, proof, record, now)?.into_result()
+}
+
+/// What [`verify_login_attempt`] decided about a login proof (SPEC §8.3, §10.2, D-093).
+///
+/// Its `Debug` hides the unlock bit: it tells whether a password was right for a locked
+/// account, so it is never logged.
+#[derive(Clone, Copy)]
+pub struct LoginVerdict {
+    user_id: Option<UserId>,
+    unlock: Choice,
+}
+
+impl LoginVerdict {
+    /// The user, when the proof was accepted (a real, active record whose proof verified).
+    pub const fn user_id(&self) -> Option<UserId> {
+        self.user_id
+    }
+
+    /// Set when the proof was **correct** for a real Schnorr record that is `locked` (the
+    /// answer is still the uniform `401`): `login/finish` then queues the unlock (reset) mail
+    /// (SPEC §10.2). Computed with `subtle` on every path, with no early return. Never set
+    /// together with [`LoginVerdict::user_id`]; never set for an unknown username, a pending
+    /// record, or a record without a Schnorr key (`legacy-bcrypt`, `opaque-v1`).
+    pub const fn unlock(&self) -> Choice {
+        self.unlock
+    }
+
+    /// The user id, or the uniform `401` ([`AuthFault::ProofRejected`]).
+    ///
+    /// # Errors
+    /// The uniform `401` when the proof was not accepted.
+    pub fn into_result(self) -> Result<UserId, ServerError> {
+        self.user_id.ok_or_else(|| AuthFault::ProofRejected.into())
+    }
+}
+
+impl core::fmt::Debug for LoginVerdict {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("LoginVerdict")
+            .field("user_id", &self.user_id)
+            .field("unlock", &"<redacted>")
+            .finish()
+    }
+}
+
+/// [`verify_login_proof`] that also returns the unlock bit (SPEC §10.2, D-093): the same
+/// equal-work verification, the same arguments, and a [`LoginVerdict`] instead of a `401`.
+/// Shared by [`Server::login_finish`] and the WASM helpers (D-042).
+///
+/// # Errors
+/// `500` ([`InternalFault::Invariant`]) if an internal invariant fails. A rejected proof is
+/// not an error here: the verdict has no user.
+pub fn verify_login_attempt(
+    config: &ServerConfig,
+    secret: &ServerSecret,
+    username: &NormalizedUsername,
+    challenge: &Challenge,
+    proof: &LoginProof<'_>,
+    record: Option<&UserRecord>,
+    now: Timestamp,
+) -> Result<LoginVerdict, ServerError> {
+    let (accepted, unlock) = verify_proof(
         config,
         secret,
         username,
@@ -1257,10 +1378,11 @@ pub fn verify_login_proof(
         &proof.proof,
         now,
     )?;
-    match record {
-        Some(r) if bool::from(accepted) => Ok(r.user_id),
-        _ => Err(AuthFault::ProofRejected.into()),
-    }
+    let user_id = match record {
+        Some(r) if bool::from(accepted) => Some(r.user_id),
+        _ => None,
+    };
+    Ok(LoginVerdict { user_id, unlock })
 }
 
 /// The equation step of SPEC §8.3 with the equal-work rule of §10.2, shared by every
@@ -1274,6 +1396,12 @@ pub fn verify_login_proof(
 /// `schnorr-v1` transcript, never accepted. A wrapped record is verified in the
 /// `schnorr-bcrypt-wrap-v1` transcript (SPEC §8.1) and counts as active only until its upgrade
 /// period ends at `now` (SPEC §9.6, D-055).
+///
+/// Returns `(accepted, unlock)`. `unlock` is `equation_ok & use_stored & locked`, computed on
+/// every path with the same operations (SPEC §10.2, D-093): the proof is correct for a real
+/// Schnorr record whose status is `locked`. It ignores a wrapped record's upgrade period, so a
+/// locked wrap record past it (`tools/force-reset`, D-090) still counts as correct. `accepted`
+/// and `unlock` are never both set (a record is active or locked, not both).
 #[allow(clippy::too_many_arguments)]
 fn verify_proof(
     config: &ServerConfig,
@@ -1285,7 +1413,7 @@ fn verify_proof(
     challenge: &Challenge,
     proof: &Proof,
     now: Timestamp,
-) -> Result<Choice, ServerError> {
+) -> Result<(Choice, Choice), ServerError> {
     let dummy = secret.dummy_key(username)?;
     let dummy_bytes = dummy.compress().to_bytes();
     let keyed = record.and_then(|r| {
@@ -1295,12 +1423,13 @@ fn verify_proof(
             .bcrypt
             .is_some_and(|w| w.expired(config.wrap_max_age_secs(), now));
         let usable = r.status.is_active() & Choice::from(u8::from(!expired));
-        Some((*pk.as_bytes(), usable, mode))
+        Some((*pk.as_bytes(), usable, r.status.is_locked(), mode))
     });
-    let (stored_bytes, exists, active, mode) = match keyed {
-        Some((bytes, active, mode)) => (bytes, Choice::from(1), active, mode),
+    let (stored_bytes, exists, active, locked, mode) = match keyed {
+        Some((bytes, active, locked, mode)) => (bytes, Choice::from(1), active, locked, mode),
         None => (
             dummy_bytes,
+            Choice::from(0),
             Choice::from(0),
             Choice::from(0),
             unsaid_core::Mode::SchnorrV1,
@@ -1327,7 +1456,24 @@ fn verify_proof(
     )
     .map_err(|_| ServerError::Internal(InternalFault::Invariant))?;
     let equation_ok = Choice::from(u8::from(verify(&ctx, &key, proof).is_ok()));
-    Ok(equation_ok & use_stored & active)
+    let correct = equation_ok & use_stored;
+    Ok((correct & active, correct & locked))
+}
+
+/// A fresh 32-byte token (verification, reset, unlock), the raw bytes wiped.
+fn fresh_token() -> Result<VerificationToken, BackendError> {
+    let mut bytes = random_bytes::<{ VerificationToken::LEN }>()?;
+    let token = VerificationToken::from_bytes(bytes);
+    bytes.zeroize();
+    Ok(token)
+}
+
+/// When a reset token drawn at `now` dies ([`RESET_TTL_SECS`] later).
+fn reset_deadline(now: Timestamp) -> Result<Timestamp, ServerError> {
+    now.unix_seconds()
+        .checked_add(RESET_TTL_SECS)
+        .and_then(|t| Timestamp::from_unix_seconds(t).ok())
+        .ok_or(ServerError::Internal(InternalFault::Invariant))
 }
 
 /// `N` bytes from the operating system RNG.

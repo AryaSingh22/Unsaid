@@ -5,7 +5,9 @@
 // verification link (`verify_email`), "someone tried to register with your address"
 // (`account_exists`) or "that username is not available" (`username_taken`). A
 // `password/reset/request` queues a reset link (`reset_password`) only when the address belongs
-// to an account and its hourly cap is not reached. Which mail (if any) never changes the
+// to an account and its hourly cap is not reached. A `login/finish` whose proof was correct for a
+// `locked` account queues an unlock link (`unlock_account`, a reset link under the same cap,
+// D-093). Which mail (if any) never changes the
 // response, its headers, its timing or the log line. The app renders and delivers it (SMTP, an
 // API, Mailpit in development); the router never talks to a mail server.
 
@@ -44,6 +46,23 @@ export type UnsaidMail =
        */
       link: string;
       /** RFC 3339: the link dies 15 min after the request. */
+      expiresAt: string;
+    }
+  | {
+      /**
+       * Someone signed in with the right password, but the account is `locked` (SPEC §10.2,
+       * §10.4, D-093): the sign-in still failed, and this is the way back in. The link is an
+       * ordinary reset link (same fields and rules as `reset_password`, same 3-per-hour cap per
+       * address). Schnorr accounts only (D-090).
+       */
+      kind: "unlock_account";
+      /** The account's normalized address. */
+      to: string;
+      /** The account's normalized username (also in the link: the client needs it). */
+      username: string;
+      /** `resetUrl#t=<token>&u=<username>`, as for `reset_password`. Do not log it. */
+      link: string;
+      /** RFC 3339: the link dies 15 min after the sign-in. */
       expiresAt: string;
     };
 

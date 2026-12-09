@@ -11,7 +11,7 @@ use crate::record::{NormalizedEmail, RecordMode, Status, UserId, UserRecord};
 use crate::reset::{RESET_MAIL_WINDOW_SECS, RESET_MAILS_PER_WINDOW};
 use crate::store::{
     BackendError, Challenge, ChallengeStore, Clock, PendingReset, PendingUpgrade,
-    PendingVerification, RegisterOutcome, ResetIssue, UserStore,
+    PendingVerification, RegisterOutcome, ResetIssue, UnlockEntry, UserStore,
 };
 use crate::verify::VerificationTokenHash;
 
@@ -52,6 +52,44 @@ struct ResetEntry {
     tokens: Vec<ResetToken>,
 }
 
+impl ResetEntry {
+    /// One request's write (D-052, D-093): opens a new window if the last one is over, drops
+    /// dead and expired tokens (each passed to `dropped`), issues for `issue_for` if it is
+    /// `Some` and the window is under the cap, and appends the request's token, live if issued
+    /// and dead otherwise. Returns the account it issued for.
+    fn write(
+        &mut self,
+        issue_for: Option<UserId>,
+        pending: PendingReset,
+        now: Timestamp,
+        mut dropped: impl FnMut(&VerificationTokenHash),
+    ) -> Option<UserId> {
+        let now_secs = now.unix_seconds();
+        if now_secs >= self.window_start.saturating_add(RESET_MAIL_WINDOW_SECS) {
+            self.window_start = now_secs;
+            self.sent = 0;
+        }
+        self.tokens.retain(|t| {
+            let keep = t.user_id.is_some() && now < t.expires_at;
+            if !keep {
+                dropped(&t.hash);
+            }
+            keep
+        });
+        let issued = issue_for.filter(|_| self.sent < RESET_MAILS_PER_WINDOW);
+        if issued.is_some() {
+            self.sent += 1;
+        }
+        // Every path stores its token: a live one, or a dead one (equal work, SPEC §10.3).
+        self.tokens.push(ResetToken {
+            hash: pending.token_hash,
+            expires_at: pending.expires_at,
+            user_id: issued,
+        });
+        issued
+    }
+}
+
 /// The records plus the email, id and token indexes, and the reset entries, kept in step under
 /// one mutex.
 #[derive(Debug, Default)]
@@ -62,6 +100,9 @@ struct Users {
     by_token: HashMap<VerificationTokenHash, NormalizedUsername>,
     resets: HashMap<NormalizedEmail, ResetEntry>,
     by_reset_token: HashMap<VerificationTokenHash, NormalizedEmail>,
+    /// `login/finish`'s unlock-step entries for usernames without a record (D-093). They only
+    /// ever hold dead tokens, so their tokens are not indexed.
+    unknown_unlocks: HashMap<NormalizedUsername, ResetEntry>,
 }
 
 impl Users {
@@ -323,30 +364,8 @@ impl UserStore for InMemoryUserStore {
         } = &mut *users;
         // One entry per address on every path (equal work, SPEC §10.3).
         let entry = resets.entry(email.clone()).or_default();
-        let now_secs = now.unix_seconds();
-        if now_secs >= entry.window_start.saturating_add(RESET_MAIL_WINDOW_SECS) {
-            entry.window_start = now_secs;
-            entry.sent = 0;
-        }
-        entry.tokens.retain(|t| {
-            let keep = t.user_id.is_some() && now < t.expires_at;
-            if !keep {
-                by_reset_token.remove(&t.hash);
-            }
-            keep
-        });
-        let issued = present
-            .as_ref()
-            .filter(|_| entry.sent < RESET_MAILS_PER_WINDOW)
-            .map(|(_, id)| *id);
-        if issued.is_some() {
-            entry.sent += 1;
-        }
-        // Every path stores its token: a live one, or a dead one (equal work, SPEC §10.3).
-        entry.tokens.push(ResetToken {
-            hash: pending.token_hash,
-            expires_at: pending.expires_at,
-            user_id: issued,
+        let issued = entry.write(present.as_ref().map(|(_, id)| *id), pending, now, |h| {
+            by_reset_token.remove(h);
         });
         by_reset_token.insert(pending.token_hash, email.clone());
         Ok(match (present, issued) {
@@ -354,6 +373,37 @@ impl UserStore for InMemoryUserStore {
             (Some(_), None) => ResetIssue::Capped,
             (None, _) => ResetIssue::Unknown,
         })
+    }
+
+    fn issue_unlock(
+        &self,
+        entry: UnlockEntry<'_>,
+        pending: PendingReset,
+        now: Timestamp,
+    ) -> Result<bool, BackendError> {
+        let mut users = self.users.lock().map_err(|_| BackendError::UserStore)?;
+        let Users {
+            resets,
+            by_reset_token,
+            unknown_unlocks,
+            ..
+        } = &mut *users;
+        // One entry write on every path (equal work, SPEC §10.2, D-093).
+        let issued = match entry {
+            UnlockEntry::Account { email, issue_for } => {
+                let e = resets.entry(email.clone()).or_default();
+                let issued = e.write(issue_for, pending, now, |h| {
+                    by_reset_token.remove(h);
+                });
+                by_reset_token.insert(pending.token_hash, email.clone());
+                issued
+            }
+            UnlockEntry::Unknown(username) => unknown_unlocks
+                .entry(username.clone())
+                .or_default()
+                .write(None, pending, now, |_| {}),
+        };
+        Ok(issued.is_some())
     }
 
     fn consume_reset(

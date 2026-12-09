@@ -3,7 +3,9 @@
 // taken email, free vs taken username and under vs over the mail cap for `register`, D-050,
 // D-059, and an account's address vs an
 // unknown one for `password/reset/request`, D-052) run interleaved; their medians must be within
-// 10%. OPAQUE (SPEC §11, R4 M3, D-075, S33a): `/opaque/login/start` for an active, an unknown and
+// 10%. `login/finish` also compares a correct proof for a locked account (which issues an unlock
+// token and queues the unlock mail) with a wrong one for a locked and for an active account
+// (S33d, D-093). OPAQUE (SPEC §11, R4 M3, D-075, S33a): `/opaque/login/start` for an active, an unknown and
 // a locked account (D-063: unknown and locked get opaque-ke's dummy record), and
 // `/opaque/register/start` for a free and a taken name (R4 C1, D-066: a taken name gets a fake
 // OPRF key).
@@ -172,6 +174,38 @@ describe("equal work on the deployed path (SPEC §10.2, §10.3)", () => {
       () => finish("ghost"),
     );
     expect(r.ratio, JSON.stringify(r)).toBeLessThan(1 + TOLERANCE);
+  });
+
+  it("login/finish: locked + correct vs locked + wrong vs active + wrong (S33d, D-093)", async () => {
+    // A locked account with the same name length as "taken" (untimed setup).
+    expect((await h.register("lockd")).status).toBe(202);
+    await h.activate("lockd");
+    await h.db
+      .collection("unsaid_users")
+      .updateOne({ username: "lockd" }, { $set: { status: "locked" }, $inc: { record_rev: 1 } });
+    const attempts = h.db.collection("unsaid_attempts");
+    const finish = async (username: string, password: string) => {
+      // Untimed: a new reset mail window (so the correct proof for the locked account always
+      // issues a token and queues the unlock mail), a fresh challenge, a cleared counter.
+      h.clock.t += 60 * 60 * 1000;
+      const s = await h.start(username);
+      const body = finishBody(key(password, username, s.salt, s.kdf), username, s);
+      await attempts.deleteMany({});
+      return timed("/login/finish", body, 401);
+    };
+    const unlockMails = async () => (await h.flushMail()).filter((m) => m.kind === "unlock_account").length;
+    const before = await unlockMails();
+    const lockedCorrect = () => finish("lockd", PASSWORD);
+    const vsLockedWrong = await compare(lockedCorrect, () => finish("lockd", WRONG));
+    expect(vsLockedWrong.ratio, `locked + correct vs locked + wrong: ${JSON.stringify(vsLockedWrong)}`).toBeLessThan(
+      1 + TOLERANCE,
+    );
+    const vsActiveWrong = await compare(lockedCorrect, () => finish("taken", WRONG));
+    expect(vsActiveWrong.ratio, `locked + correct vs active + wrong: ${JSON.stringify(vsActiveWrong)}`).toBeLessThan(
+      1 + TOLERANCE,
+    );
+    // Every correct locked run really took the issuing path.
+    expect((await unlockMails()) - before).toBe(2 * (WARMUP + RUNS));
   });
 });
 
