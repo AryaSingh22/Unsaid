@@ -59,6 +59,10 @@ page ── window.postMessage ──▶ content script ── chrome.runtime po
   `clientBinding: "origin:" + origin`, and **no message can name, change or remove the binding**:
   requests are decoded strictly (exact keys and types per operation, 64 KiB per string) and none
   of them has a binding field.
+- **Service-worker restarts.** Chrome may stop an idle extension service worker, and an open
+  port does not keep it alive on every version. A flow interrupted that way (between `login` with
+  `hold` and `upgrade`, or between `deriveNew` and `change`) loses its held tickets and fails with
+  `worker_error`. Nothing leaks; retry the flow (R6 M6).
 - **Nobody else can connect.** `externally_connectable` admits no page and no other extension.
 - **Isolation.** Each port has its own engine and tickets, so another tab or frame cannot use a
   session's held password or OPAQUE state. Closing the port (page `close()`, navigation, worker
