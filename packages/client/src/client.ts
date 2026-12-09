@@ -81,7 +81,10 @@ export type UnsaidRecordMode = "schnorr-v1" | "opaque-v1";
  * bugs and makes the policy auditable. It is not enforcement against a client that cheats.
  */
 export interface UnsaidPolicyConfig {
-  /** Minimum length in characters (Unicode code points), the server's `policy.minLength`. */
+  /**
+   * Minimum length in characters (Unicode code points), the server's `policy.minLength`. At 15
+   * the blocklist adds little (72 of its 100,000 entries are that long, R7 M1); it matters at 8.
+   */
   readonly minLength: number;
   /** The blocklist root, `0x` + 64 lowercase hex digits (`tools/blocklist/root.json`). */
   readonly blocklistRoot: string;

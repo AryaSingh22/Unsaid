@@ -21,6 +21,12 @@ continuation bytes (`10xxxxxx`), and it checks neither UTF-8 validity nor Opaque
 normalization (R7 M6). Fifteen `0xFF` bytes pass `min_len` 15. Only a modified client can supply
 such a witness, and §12.4 already concedes that a modified client can lie.
 
+The blocklist matters little at the default `min_len` of 15 (R7 M1, owner ruling: accepted for
+v0.1): only 72 of its 100,000 entries have 15 or more characters, so at that length the
+non-membership proof screens out 72 passwords the length check does not already reject. It earns
+its cost at `min_len` 8 (deployments with a second factor), where 39,329 entries are long enough.
+A larger corpus filtered to 8+ characters is on the roadmap (see `tools/blocklist/README.md`).
+
 ## Inputs and constraints
 
 | Input | Visibility | Meaning |

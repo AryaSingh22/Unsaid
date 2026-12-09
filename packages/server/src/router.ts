@@ -264,7 +264,9 @@ export interface UnsaidPolicyOptions {
   /**
    * Minimum length in characters (Unicode code points of the OpaqueString-normalized password,
    * as NIST SP 800-63B counts them), the proof's public `min_len`. Integer 0…256, default 15
-   * (SPEC §12.1, password as the only factor). Checked only through the proof.
+   * (SPEC §12.1, password as the only factor). Checked only through the proof. At 15 the
+   * blocklist part of the proof adds little: only 72 of the list's 100,000 entries are that long
+   * (R7 M1, `tools/blocklist/README.md`); it matters at 8.
    */
   minLength?: number;
   /**
