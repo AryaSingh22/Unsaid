@@ -118,6 +118,7 @@ Next: <next card id>
 | S32 | ProVerif model | 8 | ⬜ |
 | S33a | Operator tooling + unlock mail (R3 M3, M5) | 8 | ⬜ |
 | S33b | Client integrity hardening (R6 M1, `.wasm` fetch integrity) | 8 | ⬜ |
+| S33c | Demo policy proof end-to-end (R7 carry-forward) | 8 | ⬜ |
 | S33 | Security docs + PQ roadmap + README | 8 | ⬜ |
 | S34 | Passport strategy + React hook | 8 | ⬜ |
 | S35 | Release v0.1.0 | 8 | ⬜ |
@@ -491,6 +492,12 @@ Next: <next card id>
 - **Read:** packages/client (`extension.ts`, engine loading), extension/src/content-script.ts, docs/reproducible-builds.md, D-076, D-078, D-080
 - **Do:** (1) R6 M1: after the extension handshake, page ↔ content-script traffic moves onto a `MessageChannel` (the page sends `open` with a transferred port; the content script uses `event.ports[0]`), so password-carrying requests are no longer broadcast `window` `message` events. (2) R6 carry-forward (D-076): `@unsaid/client` fetches the `.wasm` with `fetch(url, { integrity })`, the SRI string compiled into the pinned entry script; document what that closes in `docs/reproducible-builds.md`.
 - **Done when:** client unit test: no `window` message event carries a `request` after `open`; the extension e2e still passes; the SRI e2e shows a changed `.wasm` is refused; the release double build stays identical.
+
+### S33c — Demo policy proof end-to-end (R7 carry-forward, D-083 (c)/(d), D-088)
+- **Spec:** §12.2–12.3, §9.1, §17
+- **Read:** apps/demo (server config, register page, e2e/policy.spec.ts), packages/client (`policy` option, `scripts/bundle-size.mjs`), circuits/policy-js/artifacts, tools/blocklist/README.md, D-083, D-084, D-086
+- **Do:** the demo serves `policy.json`, `tools/blocklist/out/tree.bin` and `policy.crs` from its own origin (no third-party request), its server turns on `policy.requireProof`, and the register page's client gets the matching `policy` (`minLength` 15, the committed root, the three URLs). The bundle report shows the lazily imported prover (NoirJS + bb.js) as its own chunk (esbuild `splitting`) instead of inlining it into the worker row.
+- **Done when:** Playwright: a compliant password registers with a real proof (the request carries `policy_proof`; no request reaches Aztec's CRS hosts); a short or blocklisted password is refused before anything is posted; the existing policy and lab e2e still pass; the bundle report lists main thread, worker, prover chunk and `.wasm` separately.
 
 ### S33 — Security docs + PQ roadmap + README
 - **Spec:** §2.3, §18, §19
