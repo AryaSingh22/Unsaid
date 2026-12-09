@@ -282,3 +282,16 @@ fn opaque_register_and_login_under_node() {
             .is_undefined()
     );
 }
+
+#[wasm_bindgen_test]
+fn policy_prover_bytes_are_the_opaque_string_output() {
+    // U+00A0 (no-break space) maps to U+0020; "é" stays one NFC code point (2 bytes).
+    let pw = normalize_password("pässwörd\u{a0}é".to_owned()).unwrap();
+    let bytes = pw.policy_prover_bytes().to_vec();
+    assert_eq!(bytes, "pässwörd é".as_bytes());
+    // A fresh copy each time: overwriting one does not touch the handle.
+    let first = pw.policy_prover_bytes();
+    first.fill(0, 0, first.length());
+    assert_eq!(pw.policy_prover_bytes().to_vec(), "pässwörd é".as_bytes());
+    drop(pw);
+}

@@ -77,6 +77,9 @@ importers:
       '@noir-lang/noir_js':
         specifier: 1.0.0
         version: 1.0.0
+      '@unsaid/blocklist':
+        specifier: workspace:*
+        version: link:../../tools/blocklist
     devDependencies:
       '@playwright/test':
         specifier: ^1.65.2
@@ -118,10 +121,16 @@ importers:
 
   packages/client:
     dependencies:
+      '@unsaid/policy-circuit':
+        specifier: workspace:*
+        version: link:../../circuits/policy-js
       unsaid-wasm:
         specifier: link:../../crates/unsaid-wasm/pkg/web
         version: link:../../crates/unsaid-wasm/pkg/web
     devDependencies:
+      '@types/node':
+        specifier: ^22.20.7
+        version: 22.20.7
       esbuild:
         specifier: ^0.28.2
         version: 0.28.2
@@ -137,6 +146,9 @@ importers:
 
   packages/server:
     dependencies:
+      '@unsaid/policy-circuit':
+        specifier: workspace:*
+        version: link:../../circuits/policy-js
       express:
         specifier: ^5.3.0
         version: 5.3.0

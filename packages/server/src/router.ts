@@ -9,7 +9,10 @@
 // docs point here):
 // - Every POST: Origin in `allowedOrigins` (403) → Content-Type exactly `application/json` (400)
 //   → body ≤ 64 KiB (400). After a WASM trap, every request is a 500 (D-049).
-// - `register`: per-IP bucket (429) → strict decode, normalization, KDF window (400) → a fresh
+// - `register`: per-IP bucket (429) → strict decode, normalization, KDF window (400) → with
+//   `policy.requireProof`, the policy proof: present and valid for the server's `min_len`,
+//   blocklist root and the `reg_binding` of this body (400 otherwise; SPEC §9.1, §12.3, D-083;
+//   the result depends on the request only, never on an account) → a fresh
 //   verification token on every path → one `registerPending` (one read, one two-operation write
 //   on every path; unique username and email, pending replacement; D-046, D-050) → counter reset
 //   if created → one upsert of the address's registration-mail window on every path (3 per hour,
@@ -186,6 +189,10 @@ import {
   type Upgrade,
 } from "unsaid-wasm";
 
+import { registrationBinding } from "@unsaid/policy-circuit/binding";
+import { BLOCKLIST_ROOT } from "@unsaid/policy-circuit/blocklist";
+import { PolicyVerifier } from "@unsaid/policy-circuit/verifier";
+
 import {
   coarseIp,
   defaultLog,
@@ -240,6 +247,35 @@ export interface UnsaidKdfParams {
   t: number;
   /** Parallelism. */
   p: number;
+}
+
+/**
+ * Password policy on the server (SPEC §12, D-083). The server never sees the password: it can
+ * only check a ZK policy proof (SPEC §12.3), and does so on `POST /register` when
+ * `requireProof` is on.
+ */
+export interface UnsaidPolicyOptions {
+  /**
+   * Minimum length in characters (Unicode code points of the OpaqueString-normalized password,
+   * as NIST SP 800-63B counts them), the proof's public `min_len`. Integer 0…256, default 15
+   * (SPEC §12.1, password as the only factor). Checked only through the proof.
+   */
+  minLength?: number;
+  /**
+   * Require a valid policy proof on `POST /register` (SPEC §9.1): a request without one, or with
+   * one that does not verify for `minLength`, `blocklistRoot` and this request's `reg_binding`,
+   * is `400 invalid_request`. Default `false` (a proof that is sent is then ignored).
+   *
+   * Covers `register` only. `password/change`, `password/reset/complete`, `upgrade` and the
+   * OPAQUE routes do not take a proof yet (D-083), so they set a new password without one.
+   */
+  requireProof?: boolean;
+  /**
+   * Root of the blocklist tree (`0x` + 64 hex digits), the proof's public `blocklist_root`.
+   * Default: the committed `tools/blocklist/root.json`. Clients must prove against the same
+   * tree file.
+   */
+  blocklistRoot?: string;
 }
 
 /** `onPrimaryAuthSuccess`'s answer (SPEC §10.5). */
@@ -309,6 +345,8 @@ export interface UnsaidRouterOptions {
    * returns. Generate one with `generateOpaqueServerSetup()` of `unsaid-wasm`.
    */
   opaqueServerSetup?: string | Uint8Array;
+  /** Password policy (SPEC §12, D-083). Default: no proof required. */
+  policy?: UnsaidPolicyOptions;
   /** Second-factor hook (SPEC §10.5). Default: always `"done"`. */
   onPrimaryAuthSuccess?: (user: AuthenticatedUser) => Promise<PrimaryAuthDecision>;
   /** Log sink (SPEC §10.6). Default: JSON lines on stdout. */
@@ -339,6 +377,12 @@ export interface UnsaidRouter extends Express {
   revokeAllSessions(userId: string): Promise<number>;
   /** Resolves when every queued mail has been handed to `mail.send` (tests, graceful shutdown). */
   mailIdle(): Promise<void>;
+  /**
+   * Releases what the router holds outside the event loop: the policy verifier's Barretenberg
+   * instance (`policy.requireProof`, D-083). Call it on shutdown; `register` answers 500 after it.
+   * Idempotent.
+   */
+  close(): Promise<void>;
 }
 
 /** Challenge lifetime (SPEC §8.4, `DEFAULT_CHALLENGE_TTL_SECS`). */
@@ -349,8 +393,15 @@ const PENDING_TTL_SECS = pendingTtlSecs();
 const RESET_TTL_SECS = resetTtlSecs();
 /** Upgrade token lifetime (SPEC §9.6 step 3: 15 min, D-058), from `unsaid-server`. */
 const UPGRADE_TOKEN_TTL_SECS = upgradeTokenTtlSecs();
-/** Request bodies (SPEC §8.5). `policy_proof`'s 256 KiB arrives with the circuit (Phase 7). */
+/**
+ * Request bodies (SPEC §8.5). The same 64 KiB for `register` with a `policy_proof`: the proof
+ * is 14,656 bytes (19,542 in base64url), so SPEC's 256 KiB allowance is not needed (D-083).
+ */
 const BODY_LIMIT_BYTES = 64 * 1024;
+/** BN254 scalar field modulus: `policy.blocklistRoot` must be below it. */
+const BN254_FR_MODULUS = 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001n;
+/** Default `policy.minLength` (SPEC §12.1: 15 characters when the password is the only factor). */
+const DEFAULT_MIN_LENGTH = 15;
 const DEFAULT_IP_RATE: IpRate = { capacity: 30, periodSecs: 60 };
 const DEFAULT_ABSOLUTE_SECS = 24 * 60 * 60;
 const DEFAULT_IDLE_SECS = 2 * 60 * 60;
@@ -579,7 +630,7 @@ function positiveInt(n: number, what: string, max: number): number {
 /**
  * The accepted option keys (R2 I3): TypeScript checks only object literals, so a plain-JS app, a
  * loosely typed options object or a typo would otherwise start a router that silently ignores a
- * setting (e.g. `requireOriginBindings`, or `policy` before Phase 7). Later cards that add an
+ * setting (e.g. `requireOriginBindings`, or `policy.requireProof` misspelt). Later cards that add an
  * option add it here.
  */
 const OPTION_KEYS = {
@@ -597,6 +648,7 @@ const OPTION_KEYS = {
     "wrap",
     "opaqueServerSetup",
     "sessions",
+    "policy",
     "onPrimaryAuthSuccess",
     "log",
     "now",
@@ -608,6 +660,7 @@ const OPTION_KEYS = {
   rateLimit: ["ip"],
   "rateLimit.ip": ["capacity", "periodSecs"],
   sessions: ["absoluteSecs", "idleSecs"],
+  policy: ["minLength", "requireProof", "blocklistRoot"],
 } as const satisfies Record<string, readonly string[]>;
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -635,6 +688,21 @@ function checkOptionShape(options: unknown): void {
     if (ip !== undefined) onlyKnownKeys(ip, OPTION_KEYS["rateLimit.ip"], "rateLimit.ip");
   }
   if (o["sessions"] !== undefined) onlyKnownKeys(o["sessions"], OPTION_KEYS.sessions, "sessions");
+  if (o["policy"] !== undefined) {
+    onlyKnownKeys(o["policy"], OPTION_KEYS.policy, "policy");
+    const policy = o["policy"] as Record<string, unknown>;
+    if (policy["requireProof"] !== undefined && typeof policy["requireProof"] !== "boolean") {
+      throw new TypeError("unsaidRouter: policy.requireProof must be a boolean");
+    }
+    const min = policy["minLength"];
+    if (min !== undefined && (typeof min !== "number" || !Number.isInteger(min) || min < 0 || min > 256)) {
+      throw new TypeError("unsaidRouter: policy.minLength must be an integer in 0..256");
+    }
+    const root = policy["blocklistRoot"];
+    if (root !== undefined && (typeof root !== "string" || !/^0x[0-9a-f]{64}$/.test(root))) {
+      throw new TypeError("unsaidRouter: policy.blocklistRoot must be 0x and 64 lowercase hex digits");
+    }
+  }
   if (o["legacy"] !== undefined) {
     onlyKnownKeys(o["legacy"], OPTION_KEYS.legacy, "legacy");
     const legacy = o["legacy"] as Record<string, unknown>;
@@ -716,7 +784,7 @@ interface Ctx {
  * sent, so run it under a supervisor that restarts it (systemd, a container runtime, pm2).
  *
  * Options are checked at runtime too: an unknown key (at the top level or in `rateLimit`,
- * `rateLimit.ip`, `sessions`, `kdf`, `kdf.default`, `kdf.ceiling`) or a value of the wrong type
+ * `rateLimit.ip`, `sessions`, `kdf`, `kdf.default`, `kdf.ceiling`, `policy`) or a value of the wrong type
  * throws a `TypeError`; KDF parameters outside the window throw the WASM `UnsaidError`.
  */
 export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
@@ -788,6 +856,19 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
     }
   }
   const opaqueEnabled = ctx.opaqueEnabled;
+
+  // The policy proof (SPEC §12.3, D-083): the server's own public inputs, the committed vk.
+  const minLength = options.policy?.minLength ?? DEFAULT_MIN_LENGTH;
+  const blocklistRoot = options.policy?.blocklistRoot === undefined ? BLOCKLIST_ROOT : BigInt(options.policy.blocklistRoot);
+  if (blocklistRoot >= BN254_FR_MODULUS) {
+    throw new TypeError("unsaidRouter: policy.blocklistRoot is not a BN254 field element");
+  }
+  const policyVerifier: Promise<PolicyVerifier> | undefined =
+    options.policy?.requireProof === true ? PolicyVerifier.create() : undefined;
+  // A failed start surfaces as a 500 on the first `register`, not as an unhandled rejection.
+  policyVerifier?.catch(() => undefined);
+  /** Set by `close()`: no proof is checked after it (the verifier is gone). */
+  let routerClosed = false;
 
   const nowSecs = (): number => Math.floor(now() / 1000);
 
@@ -952,10 +1033,36 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
   post("/register", "register", async (body, c, _req, res) => {
     await takeIpToken("register", c);
     const reg = JSON.parse(ctx.decodeRegisterRequest(body)) as Pick<UserRecordDoc, "username" | "email"> &
-      SchnorrCredentials;
+      SchnorrCredentials & { policy_proof?: string };
+    if (policyVerifier !== undefined) await checkPolicyProof(body, reg.policy_proof, policyVerifier);
     const credentials = { mode: "schnorr-v1", salt: reg.salt, kdf: reg.kdf, public_key: reg.public_key };
     await registerPending(c, res, reg, credentials);
   });
+
+  /**
+   * `policy.requireProof` (SPEC §9.1, §12.3, D-083): `proof` (already strict base64url, from
+   * the WASM decoder) must verify for the server's `min_len` and blocklist root and for the
+   * `reg_binding` of `body` (a strictly decoded `register` body), so it cannot be replayed onto
+   * another registration. Missing or invalid is `400 invalid_request`. Depends on the request
+   * only, never on an account.
+   */
+  async function checkPolicyProof(
+    body: Uint8Array,
+    proof: string | undefined,
+    verifier: Promise<PolicyVerifier>,
+  ): Promise<void> {
+    if (routerClosed) throw new Fault(500, "internal_error", "router closed");
+    if (proof === undefined) throw new Fault(400, "invalid_request", "policy proof missing");
+    const payload = JSON.parse(Buffer.from(body).toString("utf8")) as Record<string, unknown>;
+    const regBinding = await registrationBinding(payload);
+    if (regBinding === 0n) throw new Fault(400, "invalid_request", "policy proof rejected");
+    const ok = await (await verifier).verify(new Uint8Array(Buffer.from(proof, "base64url")), {
+      minLen: minLength,
+      blocklistRoot,
+      regBinding,
+    });
+    if (!ok) throw new Fault(400, "invalid_request", "policy proof rejected");
+  }
 
   /**
    * `register`'s path from the log reference on (SPEC §9.1, §10.3, D-050, D-059), for a validated
@@ -1667,6 +1774,15 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
   };
   app.revokeAllSessions = (userId: string): Promise<number> => sessions.revokeAllForUser(userId);
   app.mailIdle = (): Promise<void> => mails.idle();
+  let closed: Promise<void> | undefined;
+  app.close = (): Promise<void> => {
+    routerClosed = true;
+    closed ??= (async () => {
+      const verifier = await policyVerifier?.catch(() => undefined);
+      await verifier?.destroy();
+    })();
+    return closed;
+  };
 
   return app;
 }

@@ -72,6 +72,14 @@ export function merkleRoot(leaves: readonly bigint[], depth: number, nodeHash: N
   return (levels[levels.length - 1] as bigint[])[0] as bigint;
 }
 
+/**
+ * Nodes stored at `level` in the tree file (D-083): those whose subtree holds at least one of the
+ * `leafCount` real leaves, `ceil(leafCount / 2^level)`. The rest of the level is padding.
+ */
+export function storedNodeCount(leafCount: number, level: number): number {
+  return Math.ceil(leafCount / 2 ** level);
+}
+
 function checkDepth(depth: number): void {
   if (!Number.isInteger(depth) || depth < 1 || depth > 24) {
     throw new BlocklistError('depth must be an integer in 1..=24');

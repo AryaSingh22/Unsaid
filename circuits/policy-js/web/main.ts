@@ -1,6 +1,7 @@
 // Test page only: exposes the prover to Playwright. Never logs the password.
 import circuitJson from '../artifacts/policy.json' with { type: 'json' };
-import { PolicyProofError, proveLength, type CompiledCircuit } from '../src/index.js';
+import treeUrl from '../../../tools/blocklist/out/tree.bin?url';
+import { BLOCKLIST_ROOT, BlocklistTree, PolicyProofError, provePolicy, type CompiledCircuit } from '../src/index.js';
 
 /** What `window.policyLab.prove` returns to the test. */
 export interface BrowserProveResult {
@@ -22,6 +23,15 @@ declare global {
 }
 
 const circuit = circuitJson as unknown as CompiledCircuit;
+let tree: Promise<BlocklistTree> | undefined;
+
+/** Downloads the whole tree file once (D-083); nothing fetched depends on the password. */
+function loadTree(): Promise<BlocklistTree> {
+  tree ??= fetch(treeUrl)
+    .then((r) => r.arrayBuffer())
+    .then((b) => BlocklistTree.load(new Uint8Array(b), BLOCKLIST_ROOT));
+  return tree;
+}
 
 window.policyLab = {
   async prove(password, minLen, regBindingHex, threads) {
@@ -29,7 +39,8 @@ window.policyLab = {
     const base = { threads, crossOriginIsolated: self.crossOriginIsolated };
     const t0 = performance.now();
     try {
-      const p = await proveLength(circuit, pw, { minLen, regBinding: BigInt(regBindingHex) }, { threads });
+      const pub = { minLen, blocklistRoot: BLOCKLIST_ROOT, regBinding: BigInt(regBindingHex) };
+      const p = await provePolicy(circuit, await loadTree(), pw, pub, { threads });
       return { ...base, ok: true, proof: Array.from(p.proof), publicInputs: p.publicInputs, ms: performance.now() - t0 };
     } catch (e) {
       return { ...base, ok: false, reason: e instanceof PolicyProofError ? e.reason : 'error' };

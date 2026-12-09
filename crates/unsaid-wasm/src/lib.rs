@@ -316,11 +316,18 @@ mod tests {
                 r#"{{"username":"alice","email":"alice@example.com","salt":"{SALT}","kdf":{KDF},"public_key":"2LmlPKmG5p52t8nSeQK1dDIHOHwZLlzDWdvcO4eLtCY"}}"#
             )
         );
+        // A policy proof passes through, strictly decoded, for the router to verify (D-083).
+        let with_proof = body.replace(r#""username""#, r#""policy_proof":"AAAA","username""#);
+        let out = ctx.decode_register_request(with_proof.as_bytes()).unwrap();
+        assert!(out.ends_with(r#","policy_proof":"AAAA"}"#), "{out}");
         for bad in [
             body.replace("Alice@", "Alice@@"),
             body.replace(r#""m_kib":19456"#, r#""m_kib":1024"#),
             body.replace("2LmlPKmG", "AAAAAAAA"),
             body.replace(r#""username":"Alice""#, r#""username":"""#),
+            body.replace(r#""username""#, r#""policy_proof":"AAA=","username""#),
+            body.replace(r#""username""#, r#""policy_proof":null,"username""#),
+            body.replace(r#""username""#, r#""policy_proof":"","username""#),
         ] {
             let e = ctx.decode_register_request(bad.as_bytes()).unwrap_err();
             assert_eq!(auth_status(&e), (Some(400), "invalid_request"), "{bad}");

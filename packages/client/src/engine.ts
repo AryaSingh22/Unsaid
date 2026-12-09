@@ -15,6 +15,11 @@
  * (freeing it), or `discard` drops both. `discard` drops any unused ticket. No secret ever leaves
  * the engine: results are public keys, or the public proof `(R, s)`.
  *
+ * A registration with a password-policy proof (SPEC §12.3, D-083) holds its ticket: `register`
+ * with `hold` returns `X` and keeps the password; `policyProve` then hands the normalized bytes
+ * to the injected prover, which runs here too (inside the worker), and returns only the public
+ * proof; the bytes are overwritten and the password freed whatever happens.
+ *
  * OPAQUE (SPEC §11, D-063) holds its protocol state under the same ticket: `opaqueRegisterStart`
  * or `opaqueLoginStart` keeps the state next to the normalized password and returns the outgoing
  * message; `opaqueRegisterFinish` / `opaqueLoginFinish` consume the ticket (password and state
@@ -32,6 +37,7 @@
  */
 
 import type * as Wasm from "unsaid-wasm";
+import { toBase64Url } from "./wire";
 
 /** The `unsaid-wasm` exports the engine uses. The web and nodejs builds both provide them. */
 export type WasmClientApi = Pick<
@@ -142,6 +148,30 @@ export interface ProofResult {
   readonly clientBinding?: string;
 }
 
+/** The public inputs and assets of a password-policy proof (SPEC §12.3, D-083). All public. */
+export interface PolicyProveRequest {
+  /** `min_len`, in characters (Unicode code points). */
+  readonly minLen: number;
+  /** `blocklist_root`, `0x` + 64 hex digits. */
+  readonly blocklistRoot: string;
+  /** `reg_binding` of the registration body, `0x` + 64 hex digits. */
+  readonly regBinding: string;
+  /** Absolute URL of the compiled circuit (`policy.json`). */
+  readonly circuitUrl: string;
+  /** Absolute URL of the blocklist tree file (`tree.bin`), downloaded whole. */
+  readonly treeUrl: string;
+  /** bb.js threads (more than 1 needs cross-origin isolation). */
+  readonly threads?: number;
+}
+
+/**
+ * Makes a policy proof from the normalized password bytes (D-083). Runs inside the engine host
+ * (the Web Worker). Must not keep `password`: the engine overwrites it once this settles.
+ * Rejects with an {@link EngineError} (`password_too_short`, `password_blocklisted`,
+ * `policy_unavailable`) or anything else (`internal_error`).
+ */
+export type PolicyProver = (password: Uint8Array, request: PolicyProveRequest) => Promise<Uint8Array>;
+
 /** Options of {@link createEngine}. */
 export interface EngineOptions {
   /**
@@ -151,6 +181,8 @@ export interface EngineOptions {
    * which is why it is fixed when the engine is built and no request can change it.
    */
   readonly clientBinding?: string;
+  /** The password-policy prover (D-083). Absent: `policyProve` fails with `internal_error`. */
+  readonly policyProver?: PolicyProver;
 }
 
 /** The engine's operations. Every method throws {@link EngineError} on failure. */
@@ -165,8 +197,18 @@ export interface Engine {
    * field error before any request (R2 M7). Throws with `field: "email"`.
    */
   normalizeEmail(email: string): string;
-  /** Consumes `ticket`: derives the key pair for a new record and returns `X` (base64url). */
-  register(ticket: number, realm: string, salt: string, kdf: string): { readonly publicKey: string };
+  /**
+   * Derives the key pair for a new record and returns `X` (base64url). Consumes `ticket`, unless
+   * `hold` is set: then, on success, the ticket keeps the password for `policyProve` (or
+   * `discard`), and nothing else accepts it; on failure it is freed.
+   */
+  register(ticket: number, realm: string, salt: string, kdf: string, hold?: boolean): { readonly publicKey: string };
+  /**
+   * Consumes a ticket held by `register` (D-083): hands the normalized password bytes to the
+   * policy prover, then overwrites them and frees the password, whatever happens. Returns the
+   * proof, base64url. The only operation that is asynchronous.
+   */
+  policyProve(ticket: number, request: PolicyProveRequest): Promise<{ readonly proof: string }>;
   /**
    * Derives the key with the record's salt and KDF and proves (`login`). Consumes `ticket`,
    * unless `hold` is set: then, on success, the ticket keeps the password and the derived key
@@ -257,6 +299,8 @@ interface Held {
   opaqueRegistration?: Wasm.OpaqueRegistration | undefined;
   /** An OPAQUE login in progress (SPEC §11). */
   opaqueLogin?: Wasm.OpaqueLogin | undefined;
+  /** Set by a held `register`: only `policyProve` (or `discard`) may use the ticket now. */
+  awaitingProof?: true | undefined;
 }
 
 /** Frees every handle of a ticket. */
@@ -302,7 +346,8 @@ export function createEngine(wasm: WasmClientApi, options: EngineOptions = {}): 
       held.newPassword !== undefined ||
       held.oldKey !== undefined ||
       held.opaqueRegistration !== undefined ||
-      held.opaqueLogin !== undefined
+      held.opaqueLogin !== undefined ||
+      held.awaitingProof !== undefined
     ) {
       release(held);
       throw new EngineError({ code: "internal_error" });
@@ -318,7 +363,8 @@ export function createEngine(wasm: WasmClientApi, options: EngineOptions = {}): 
       held.newPassword !== undefined ||
       held.oldKey !== undefined ||
       held.opaqueRegistration !== undefined ||
-      held.opaqueLogin !== undefined
+      held.opaqueLogin !== undefined ||
+      held.awaitingProof !== undefined
     ) {
       throw new EngineError({ code: "internal_error" });
     }
@@ -381,12 +427,50 @@ export function createEngine(wasm: WasmClientApi, options: EngineOptions = {}): 
       return guard(() => wasm.normalizeEmail(email), "email");
     },
 
-    register(ticket, realm, salt, kdf) {
-      const key = derive(take(ticket), realm, salt, kdf);
+    register(ticket, realm, salt, kdf, hold = false) {
+      if (!hold) {
+        const key = derive(take(ticket), realm, salt, kdf);
+        try {
+          return { publicKey: key.publicKey };
+        } finally {
+          key.free();
+        }
+      }
+      // Keep the password for the policy proof, which needs `X` first (it binds the body, D-083).
+      const held = fresh(ticket);
+      let key: Wasm.KeyPair;
       try {
+        key = guard(() => wasm.deriveKeypair(held.password, realm, held.username, salt, kdf));
+      } catch (e) {
+        tickets.delete(ticket);
+        release(held);
+        throw e;
+      }
+      try {
+        held.awaitingProof = true;
         return { publicKey: key.publicKey };
       } finally {
         key.free();
+      }
+    },
+
+    async policyProve(ticket, request) {
+      const held = tickets.get(ticket);
+      if (held === undefined) throw new EngineError({ code: "internal_error" });
+      tickets.delete(ticket);
+      if (held.awaitingProof !== true || options.policyProver === undefined) {
+        release(held);
+        throw new EngineError({ code: "internal_error" });
+      }
+      let bytes: Uint8Array | undefined;
+      try {
+        bytes = guard(() => held.password.policyProverBytes());
+        return { proof: toBase64Url(await options.policyProver(bytes, request)) };
+      } catch (e) {
+        throw e instanceof EngineError ? e : new EngineError({ code: "internal_error" });
+      } finally {
+        bytes?.fill(0);
+        held.password.free();
       }
     },
 

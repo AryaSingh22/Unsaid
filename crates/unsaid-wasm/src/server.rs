@@ -52,12 +52,13 @@ use unsaid_server::{
     AuthFault, BcryptStart, Challenge, ChallengePurpose, InternalFault, LOCK_AFTER_FAILURES,
     LegacyLoginRequest, LoginFinishRequest, LoginStartRequest, NewRecordPayload, NormalizedEmail,
     PasswordChangeRequest, PasswordChangeStartRequest, PasswordResetCompleteRequest,
-    PasswordResetRequest, RecordMode, RegisterRequest, RequestFault, ServerConfig, ServerError,
-    ServerSecret, Status, UpgradeBody, UpgradeRequest, UserId, UserRecord, VerificationTokenHash,
-    VerifyRequest, WrapError, check_challenge, check_new_record, check_upgrade_record,
-    decode_change_proof, decode_login_proof, decode_request, decode_reset_token,
-    decode_upgrade_proof, decode_upgrade_token, decode_verify_token, start_params, upgrade_due,
-    verify_change_proof, verify_legacy_login, verify_login_proof, verify_upgrade_proof,
+    PasswordResetRequest, PolicyProof, RecordMode, RegisterRequest, RequestFault, ServerConfig,
+    ServerError, ServerSecret, Status, UpgradeBody, UpgradeRequest, UserId, UserRecord,
+    VerificationTokenHash, VerifyRequest, WrapError, check_challenge, check_new_record,
+    check_upgrade_record, decode_change_proof, decode_login_proof, decode_request,
+    decode_reset_token, decode_upgrade_proof, decode_upgrade_token, decode_verify_token,
+    start_params, upgrade_due, verify_change_proof, verify_legacy_login, verify_login_proof,
+    verify_upgrade_proof,
 };
 use wasm_bindgen::prelude::wasm_bindgen;
 use zeroize::Zeroizing;
@@ -487,6 +488,9 @@ struct RegisterOut<'a> {
     salt: Salt,
     kdf: KdfParams,
     public_key: PublicKey,
+    /// Strictly decoded, still encoded; the router verifies it when its policy asks (D-083).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    policy_proof: Option<&'a str>,
 }
 
 /// What `login/start` answers besides the challenge (SPEC §8.4).
@@ -808,9 +812,10 @@ impl ServerContext {
     }
 
     /// Validates a `register` body (UTF-8 JSON bytes): strict shape, username and email
-    /// normalization, KDF window (SPEC §8.4, §10.3). Returns the normalized
-    /// `{"username","email","salt","kdf","public_key"}` JSON for the new
-    /// `pending_verification` record. Throws `400` for any invalid request.
+    /// normalization, KDF window, `policy_proof` strict base64url if present (SPEC §8.4,
+    /// §10.3). Returns the normalized `{"username","email","salt","kdf","public_key"}` JSON for
+    /// the new `pending_verification` record, plus `"policy_proof"` (as sent) if there was one;
+    /// the router verifies it (D-083). Throws `400` for any invalid request.
     #[wasm_bindgen(js_name = decodeRegisterRequest)]
     pub fn decode_register_request(&self, body: &[u8]) -> Result<String, WasmError> {
         let req: RegisterRequest = decode_request(body)?;
@@ -828,6 +833,7 @@ impl ServerContext {
             salt: req.salt,
             kdf: req.kdf,
             public_key: req.public_key,
+            policy_proof: req.policy_proof.as_ref().map(PolicyProof::as_str),
         };
         serde_json::to_string(&out)
             .map_err(|_| WasmError::from(ServerError::Internal(InternalFault::Invariant)))

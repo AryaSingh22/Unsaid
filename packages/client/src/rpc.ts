@@ -4,7 +4,7 @@
  * Requests carry an `id`; the worker answers each with `{ id, ok: true, value }` or
  * `{ id, ok: false, error: EngineFailure }`. Only `prepare` and `prepareChange` carry
  * passwords, and `login` for a wrapped legacy record (`typed`, SPEC §9.6); every other message
- * and every answer holds public values only.
+ * and every answer holds public values only (`policyProve` answers the public proof, D-083).
  */
 
 import { UnsaidClientError } from "./errors";
@@ -14,6 +14,7 @@ import {
   type EngineFailure,
   type LoginChallenge,
   type NewRecordWire,
+  type PolicyProveRequest,
   type Prepared,
   type ProofResult,
   type UpgradeChallenge,
@@ -24,7 +25,11 @@ import {
 export interface EngineOps {
   prepare: { args: { username: string; password: string }; result: Prepared };
   normalizeEmail: { args: { email: string }; result: string };
-  register: { args: { ticket: number; realm: string; salt: string; kdf: string }; result: { publicKey: string } };
+  register: {
+    args: { ticket: number; realm: string; salt: string; kdf: string; hold?: boolean };
+    result: { publicKey: string };
+  };
+  policyProve: { args: { ticket: number; request: PolicyProveRequest }; result: { proof: string } };
   login: {
     args: { ticket: number; challenge: LoginChallenge; hold?: boolean; typed?: string };
     result: ProofResult;
@@ -94,7 +99,10 @@ function run(engine: Engine, req: Request): unknown {
     case "normalizeEmail":
       return engine.normalizeEmail(req.args.email);
     case "register":
-      return engine.register(req.args.ticket, req.args.realm, req.args.salt, req.args.kdf);
+      return engine.register(req.args.ticket, req.args.realm, req.args.salt, req.args.kdf, req.args.hold === true);
+    case "policyProve":
+      // Asynchronous: only `answerRequestAsync` (the worker) runs it.
+      throw new EngineError({ code: "internal_error" });
     case "login":
       return engine.login(req.args.ticket, req.args.challenge, req.args.hold === true, req.args.typed);
     case "upgrade":
@@ -138,9 +146,23 @@ export function answerRequest(engine: Engine, req: EngineRequest): EngineRespons
 }
 
 /**
+ * {@link answerRequest}, plus the one asynchronous operation, `policyProve` (D-083). Never
+ * rejects.
+ */
+export async function answerRequestAsync(engine: Engine, req: EngineRequest): Promise<EngineResponse> {
+  if (req.op !== "policyProve") return answerRequest(engine, req);
+  try {
+    return { id: req.id, ok: true, value: await engine.policyProve(req.args.ticket, req.args.request) };
+  } catch (e) {
+    return { id: req.id, ok: false, error: e instanceof EngineError ? e.failure : { code: "internal_error" } };
+  }
+}
+
+/**
  * Worker side: answers requests from `endpoint` with `engine` once it is ready. If the engine
  * fails to load (e.g. the `.wasm` file could not be fetched), every request answers
- * `worker_error`. Requests are handled in arrival order.
+ * `worker_error`. Requests are handled in arrival order (a `policyProve` answers when its proof
+ * is done; the client never sends another request for that ticket meanwhile).
  */
 export function serveEngine(engine: Promise<Engine>, endpoint: EngineEndpoint): void {
   const ready: Promise<Engine | undefined> = engine.catch(() => undefined);
@@ -150,9 +172,11 @@ export function serveEngine(engine: Promise<Engine>, endpoint: EngineEndpoint): 
       return; // Not ours; the main thread only sends well-formed requests.
     }
     const req = data as unknown as Request;
-    void ready.then((loaded) => {
+    void ready.then(async (loaded) => {
       const res: Response =
-        loaded === undefined ? { id: req.id, ok: false, error: { code: "worker_error" } } : answerRequest(loaded, req);
+        loaded === undefined
+          ? { id: req.id, ok: false, error: { code: "worker_error" } }
+          : await answerRequestAsync(loaded, req);
       endpoint.postMessage(res);
     });
   });

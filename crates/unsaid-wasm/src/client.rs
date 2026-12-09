@@ -85,9 +85,23 @@ fn parse_purpose(purpose: &str, new_record: Option<String>) -> Result<Purpose, W
 }
 
 /// A password after RFC 8265 OpaqueString normalization (SPEC §5): an opaque handle on the
-/// zeroized bytes. No getter; pass it to [`derive_keypair`], then call `free()`.
+/// zeroized bytes. Pass it to [`derive_keypair`], then call `free()`. The one getter,
+/// `policyProverBytes`, exists only for the password-policy prover (D-083).
 #[wasm_bindgen]
 pub struct NormalizedPassword(pub(crate) unsaid_core::NormalizedPassword);
+
+#[wasm_bindgen]
+impl NormalizedPassword {
+    /// The normalized password's UTF-8 bytes, for the password-policy prover only (SPEC §12.3,
+    /// D-083): the circuit's private input `pw` is exactly these bytes, so the prover needs
+    /// them. Copied straight from the zeroized buffer into a new JS `Uint8Array` (no copy is
+    /// left in WASM memory); the caller must overwrite it (`fill(0)`) as soon as the witness is
+    /// built, keep it inside the worker, and never log it (CLAUDE.md rule 3).
+    #[wasm_bindgen(js_name = policyProverBytes)]
+    pub fn policy_prover_bytes(&self) -> js_sys::Uint8Array {
+        js_sys::Uint8Array::from(self.0.as_bytes())
+    }
+}
 
 /// Normalizes a password (RFC 8265 OpaqueString, SPEC §5).
 ///

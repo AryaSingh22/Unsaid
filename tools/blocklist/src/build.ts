@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import { BlocklistError, fieldToBytes } from './field.js';
 import type { BlocklistHasher } from './hash.js';
-import { DEFAULT_DEPTH, merkleRoot, sortedLeaves } from './tree.js';
+import { DEFAULT_DEPTH, merkleLevels, sortedLeaves, storedNodeCount } from './tree.js';
 
 /** Result of one build. */
 export interface BlocklistBuild {
@@ -12,6 +12,8 @@ export interface BlocklistBuild {
   depth: number;
   /** Sorted leaves with both sentinels, before padding. */
   leaves: bigint[];
+  /** Every tree level, padded leaves first and `[root]` last (see `merkleLevels`). */
+  levels: bigint[][];
   /** Entries hashed (duplicates included). */
   entries: number;
   /** Distinct entry hashes (leaves without the two sentinels). */
@@ -29,14 +31,39 @@ export function buildBlocklist(
 ): BlocklistBuild {
   const hashes = entries.map((e) => hasher.passwordHash(e));
   const leaves = sortedLeaves(hashes, depth);
-  const root = merkleRoot(leaves, depth, (l, r) => hasher.nodeHash(l, r));
-  return { root, depth, leaves, entries: entries.length, uniqueHashes: leaves.length - 2 };
+  const levels = merkleLevels(leaves, depth, (l, r) => hasher.nodeHash(l, r));
+  const root = (levels[depth] as bigint[])[0] as bigint;
+  return { root, depth, leaves, levels, entries: entries.length, uniqueHashes: leaves.length - 2 };
 }
 
 /** The leaves file: each leaf as 32 bytes big-endian, in order, no padding slots. */
 export function leavesToBytes(leaves: readonly bigint[]): Uint8Array {
   const out = new Uint8Array(leaves.length * 32);
   leaves.forEach((leaf, i) => out.set(fieldToBytes(leaf), i * 32));
+  return out;
+}
+
+/**
+ * The tree file (S30, D-083): for each level `0 .. depth - 1`, leaves first, the nodes whose
+ * subtree holds at least one real leaf (`storedNodeCount`), 32 bytes big-endian each. The rest
+ * of each level is the padding value of that level, which a reader derives with 1 hash per
+ * level; the root is not stored. A client downloads the whole file, so the neighbours and paths
+ * it reads reveal nothing about its password (`circuits/policy-js` `BlocklistTree`).
+ */
+export function treeToBytes(levels: readonly (readonly bigint[])[], leafCount: number, depth: number): Uint8Array {
+  if (levels.length !== depth + 1) throw new BlocklistError('levels do not match depth');
+  let total = 0;
+  for (let d = 0; d < depth; d++) total += storedNodeCount(leafCount, d);
+  const out = new Uint8Array(total * 32);
+  let offset = 0;
+  for (let d = 0; d < depth; d++) {
+    const level = levels[d] as readonly bigint[];
+    const n = storedNodeCount(leafCount, d);
+    for (let j = 0; j < n; j++) {
+      out.set(fieldToBytes(level[j] as bigint), offset);
+      offset += 32;
+    }
+  }
   return out;
 }
 

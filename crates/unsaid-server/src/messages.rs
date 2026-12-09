@@ -30,12 +30,71 @@ pub fn decode_request<T: DeserializeOwned>(body: &[u8]) -> Result<T, ServerError
     serde_json::from_slice(body).map_err(|_| ServerError::InvalidRequest(RequestFault::Malformed))
 }
 
-/// `POST /register` `{username, email, salt, kdf, public_key}` (SPEC §8.4).
+/// Largest `policy_proof` accepted, in decoded bytes (D-083). The policy circuit's proof is
+/// 14,656 bytes; the exact size is checked by the verifier, this only bounds the decoding.
+pub const MAX_POLICY_PROOF_LEN: usize = 32 * 1024;
+
+/// A `policy_proof` (SPEC §8.4, §12.3): strict base64url without padding of 1 to
+/// [`MAX_POLICY_PROOF_LEN`] bytes. The proof is public (zero-knowledge); it is kept in its
+/// (canonical) encoded form and verified by the deployed router with bb.js, not here (D-083).
+#[derive(Clone, PartialEq, Eq)]
+pub struct PolicyProof(String);
+
+impl PolicyProof {
+    /// Checks `s` is strict base64url of 1..=[`MAX_POLICY_PROOF_LEN`] bytes.
+    ///
+    /// # Errors
+    /// [`unsaid_core::Error::InvalidLength`] for an empty or too long value,
+    /// [`unsaid_core::Error::InvalidBase64`] for anything but strict base64url.
+    pub fn from_base64(s: &str) -> Result<Self, unsaid_core::Error> {
+        if s.is_empty() || s.len() > unsaid_core::encoding::encoded_len(MAX_POLICY_PROOF_LEN) {
+            return Err(unsaid_core::Error::InvalidLength);
+        }
+        unsaid_core::encoding::decode(s)?;
+        Ok(Self(s.to_owned()))
+    }
+
+    /// The canonical base64url encoding.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for PolicyProof {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "PolicyProof({} chars)", self.0.len())
+    }
+}
+
+impl Serialize for PolicyProof {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for PolicyProof {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl de::Visitor<'_> for V {
+            type Value = PolicyProof;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a base64url policy proof")
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<PolicyProof, E> {
+                PolicyProof::from_base64(v).map_err(E::custom)
+            }
+        }
+        d.deserialize_str(V)
+    }
+}
+
+/// `POST /register` `{username, email, salt, kdf, public_key, policy_proof?}` (SPEC §8.4).
 ///
-/// `salt`, `kdf` (shape only) and `public_key` (canonical, non-identity) are decoded strictly
-/// here; [`crate::Server::register`] normalizes the username and email and applies the KDF
-/// window. `policy_proof` is not accepted until the policy circuit exists (Phase 7): a body that
-/// carries it is `400`.
+/// `salt`, `kdf` (shape only), `public_key` (canonical, non-identity) and `policy_proof`
+/// (strict base64url, bounded) are decoded strictly here; [`crate::Server::register`]
+/// normalizes the username and email and applies the KDF window. The proof itself is verified
+/// by the deployed router when its policy requires one (SPEC §9.1, D-083); this reference model
+/// has no policy option and ignores it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(remote = "Self", deny_unknown_fields)]
 pub struct RegisterRequest {
@@ -49,6 +108,13 @@ pub struct RegisterRequest {
     pub kdf: KdfParams,
     /// The new record's `X`.
     pub public_key: PublicKey,
+    /// The password-policy proof (SPEC §12.3), if any. Absent is allowed; `null` is refused.
+    #[serde(
+        default,
+        deserialize_with = "some_only",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub policy_proof: Option<PolicyProof>,
 }
 
 map_only_serde!(RegisterRequest, "a register request object");
@@ -181,8 +247,8 @@ map_only_serde!(
 
 /// The `new` payload of `password/change` (and later `upgrade`, `reset/complete`):
 /// `{salt, kdf, public_key}` (SPEC §8.4, §9.3). Every field is public and strictly decoded here;
-/// [`crate::check_new_record`] applies the KDF window. `policy_proof` is not accepted until the
-/// policy circuit exists (Phase 7): a payload that carries it is `400`, as for `register`.
+/// [`crate::check_new_record`] applies the KDF window. `policy_proof` is not accepted here yet
+/// (only `register` takes one, D-083): a payload that carries it is `400`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(remote = "Self", deny_unknown_fields)]
 pub struct NewRecordPayload {

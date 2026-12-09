@@ -16,8 +16,15 @@ type Kind = "string" | "string?" | "boolean?" | "ticket" | "challenge" | "upgrad
 const T = "ticket";
 const S = "string";
 
+/**
+ * Operations a page may ask the extension for. `policyProve` (the password-policy proof, D-083)
+ * is not one: the extension's engine has no prover, so it is refused here like an unknown op,
+ * and `register` takes no `hold` (only a policy proof needs a held registration).
+ */
+type ExtensionOp = Exclude<EngineOp, "policyProve">;
+
 /** Each operation's argument names and kinds. */
-const OPS: Readonly<Record<EngineOp, Readonly<Record<string, Kind>>>> = {
+const OPS: Readonly<Record<ExtensionOp, Readonly<Record<string, Kind>>>> = {
   prepare: { username: S, password: S },
   normalizeEmail: { email: S },
   register: { ticket: T, realm: S, salt: S, kdf: S },
@@ -107,7 +114,7 @@ export function parseRequest(raw: unknown): EngineRequest | null {
   if (Object.keys(raw).length !== 3 || requestId(raw) === null) return null;
   const op = raw["op"];
   if (typeof op !== "string" || !Object.hasOwn(OPS, op)) return null;
-  const spec = OPS[op as EngineOp];
+  const spec = OPS[op as ExtensionOp];
   const fields: Record<string, (x: unknown) => boolean> = {};
   const optional: string[] = [];
   for (const [name, kind] of Object.entries(spec)) {

@@ -298,7 +298,7 @@ Challenge: `challenge_id` 16 random bytes, `nonce` 32 random bytes, TTL **60 s**
   - `200 {"status":"ok"}` — success of login (plus `upgrade` when due), verify, change, reset complete, upgrade (OQ-9).
   - `202 {"status":"check_email"}` — register and reset request, always (OQ-9).
   - `200 {"status":"second_factor_required"}` and **no** session cookie — primary auth succeeded but the hook asked for a second factor; the second-factor ticket is specified when the hook is built (OQ-18). On `legacy/login` the body also carries the `upgrade` object (§9.6, D-058).
-  - `400 {"error":"invalid_request"}` — the request itself is malformed: unparseable JSON, wrong `Content-Type`, body over 64 KiB (256 KiB when it carries `policy_proof`), missing/extra fields, wrong types, an invalid `new` payload (bad encoding, identity `X`, `kdf` outside the window, bad or missing required policy proof), a username or email that fails normalization. It depends only on the request, so it reveals nothing about accounts. The reason is logged, never echoed (OQ-12, OQ-13).
+  - `400 {"error":"invalid_request"}` — the request itself is malformed: unparseable JSON, wrong `Content-Type`, body over 64 KiB (also when it carries `policy_proof`: the proof is 14,656 bytes, D-083), missing/extra fields, wrong types, an invalid `new` payload (bad encoding, identity `X`, `kdf` outside the window, bad or missing required policy proof), a username or email that fails normalization. It depends only on the request, so it reveals nothing about accounts. The reason is logged, never echoed (OQ-12, OQ-13).
     Exception: on proof endpoints, a well-formed body whose *proof fields* (`challenge_id`, `commitment`, `response`, `client_binding`) are bad is the uniform 401 (§10.1).
   - `401 {"error":"invalid_credentials"}` — every authentication failure (§10.1).
   - `403 {"error":"forbidden_origin"}` — CSRF Origin check (§10.5).
@@ -484,7 +484,7 @@ Interface with `put(challenge)`, `consume(challenge_id) -> Option<Challenge>` (a
 - Private inputs: `pw` (padded to 256 bytes), `len`, blocklist neighbour leaves `low`, `high`, their Merkle paths.
 - Public inputs: `min_len`, `blocklist_root`, `reg_binding`.
 - Constraints:
-  1. `len >= min_len`, bytes after `len` are zero, `len <= 256`.
+  1. the password has at least `min_len` characters (Unicode code points, as §12.1 counts them; `len` counts bytes; D-083), bytes after `len` are zero, `len <= 256`.
   2. `h = Poseidon2(pack(pw, len))` (31-byte chunks → field elements; same packing as the blocklist builder).
   3. `low < h < high`, `low` and `high` are adjacent leaves (index `i` and `i+1`) under `blocklist_root`.
   4. `reg_binding` is constrained (e.g. `assert(reg_binding != 0)`) so it cannot be optimized out.

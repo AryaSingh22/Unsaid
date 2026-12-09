@@ -7,6 +7,8 @@
   "padding": "slots leafCount .. 2^depth - 1 hold p - 1",
   "leavesFile": "out/leaves.bin (32-byte big-endian leaves, ascending, sentinels included, no padding)",
   "leavesSha256": "bd9850d71f952b3462e4723bca0f4a500eea56750d1e2c7c03637d636428b6ea",
+  "treeFile": "out/tree.bin (levels 0 .. depth-1, leaves first; per level the first ceil(leafCount / 2^level) nodes, 32-byte big-endian; the rest is padding, D-083)",
+  "treeSha256": "8f1ba1dbb2d08bfee17b369754a04ed1ae708b054ca3106d4aada9fcde96dfbb",
   "uniqueHashes": 99999,
   "source": {
     "file": "data/xato-net-10-million-passwords-100000.txt",

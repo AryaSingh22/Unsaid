@@ -15,7 +15,8 @@
  * Argon2 (SPEC §6).
  */
 
-import { EngineError, type Prepared } from "./engine";
+import { registrationBinding } from "@unsaid/policy-circuit/binding";
+import { EngineError, type PolicyProveRequest, type Prepared } from "./engine";
 import { UnsaidClientError, toErrorCode, type UnsaidErrorCode } from "./errors";
 import { WorkerEngine, type WorkerLike } from "./rpc";
 import {
@@ -63,6 +64,26 @@ export const DEFAULT_KDF: KdfParams = Object.freeze({ alg: "argon2id", m_kib: 19
 
 /** The record modes a client can register new accounts in (SPEC §3). */
 export type UnsaidRecordMode = "schnorr-v1" | "opaque-v1";
+
+/**
+ * The server's password policy, for `register`'s ZK policy proof (SPEC §12.3, D-083). The values
+ * must match the server's `policy` option, or the server refuses the proof (`invalid_request`).
+ */
+export interface UnsaidPolicyConfig {
+  /** Minimum length in characters (Unicode code points), the server's `policy.minLength`. */
+  readonly minLength: number;
+  /** The blocklist root, `0x` + 64 lowercase hex digits (`tools/blocklist/root.json`). */
+  readonly blocklistRoot: string;
+  /** URL of the compiled circuit, `policy.json` (`circuits/policy-js/artifacts`). */
+  readonly circuitUrl: string;
+  /**
+   * URL of the blocklist tree file, `tree.bin` (about 6.4 MB, `tools/blocklist`). Downloaded whole
+   * on the first proof and cached by the worker: nothing fetched depends on the password.
+   */
+  readonly treeUrl: string;
+  /** bb.js threads. Default 1; more needs a cross-origin isolated page. */
+  readonly threads?: number;
+}
 
 /** Options of {@link createUnsaidClient}. */
 export interface UnsaidClientOptions {
@@ -121,6 +142,14 @@ export interface UnsaidClientOptions {
    * can rewrite the page can also drop the option.
    */
   readonly opaqueOnly?: boolean;
+  /**
+   * The server's password policy (SPEC §12.3, D-083). With it, `register` (Schnorr mode) proves
+   * in zero knowledge that the password has at least `minLength` characters and is not on the
+   * blocklist, and sends the proof as `policy_proof`, which a server with
+   * `policy.requireProof` requires. The proof runs in the Web Worker; NoirJS and bb.js are
+   * loaded on the first proof only. Not used by OPAQUE registration, password changes or resets.
+   */
+  readonly policy?: UnsaidPolicyConfig;
 }
 
 /** Input of {@link UnsaidClient.register}. */
@@ -131,6 +160,12 @@ export interface RegisterInput {
   readonly email: string;
   /** As typed; normalized with RFC 8265 OpaqueString (SPEC §5). Never sent. */
   readonly password: string;
+  /**
+   * Send a ZK policy proof (SPEC §12.3). Default: `true` when the client has a `policy` option
+   * and registers Schnorr records. `true` without `policy`, or with `mode: "opaque-v1"`, is
+   * `invalid_config`.
+   */
+  readonly policyProof?: boolean;
 }
 
 /** Input of {@link UnsaidClient.login}. */
@@ -288,10 +323,31 @@ function checkOptions(o: UnsaidClientOptions): void {
     // OPAQUE only (D-069): new records are OPAQUE and the plaintext legacy login is off.
     (o.opaqueOnly !== true || (o.mode !== SUPPORTED_MODE && o.legacyLogin !== true)) &&
     (o.kdf === undefined ||
-      (o.kdf.alg === "argon2id" && isPositiveInt(o.kdf.m_kib) && isPositiveInt(o.kdf.t) && isPositiveInt(o.kdf.p)));
+      (o.kdf.alg === "argon2id" && isPositiveInt(o.kdf.m_kib) && isPositiveInt(o.kdf.t) && isPositiveInt(o.kdf.p))) &&
+    (o.policy === undefined || isPolicyConfig(o.policy));
   if (!ok) {
     throw new UnsaidClientError("invalid_config");
   }
+}
+
+function isPolicyConfig(p: UnsaidPolicyConfig): boolean {
+  return (
+    isObject(p) &&
+    Number.isInteger(p.minLength) &&
+    p.minLength >= 0 &&
+    p.minLength <= 256 &&
+    typeof p.blocklistRoot === "string" &&
+    /^0x[0-9a-f]{64}$/.test(p.blocklistRoot) &&
+    typeof p.circuitUrl === "string" &&
+    typeof p.treeUrl === "string" &&
+    (p.threads === undefined || (isPositiveInt(p.threads) && p.threads <= 64))
+  );
+}
+
+/** Resolves `url` against the page, so the worker (whose base URL differs) fetches the same thing. */
+function absoluteUrl(url: string): string {
+  const base = (globalThis as { location?: { href?: unknown } }).location?.href;
+  return new URL(url, typeof base === "string" ? base : undefined).href;
 }
 
 /** Maps an engine failure to a client error. `remap` renames codes that mean something else in context. */
@@ -369,6 +425,17 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
   const opaqueOnly = options.opaqueOnly === true;
   /** The mode of new records (D-063); always OPAQUE for an OPAQUE-only client. */
   const registerOpaque = options.mode === OPAQUE_MODE || opaqueOnly;
+  /** The policy proof's public inputs and asset URLs (D-083), absolute for the worker. */
+  const policy: Omit<PolicyProveRequest, "regBinding"> | undefined =
+    options.policy === undefined
+      ? undefined
+      : {
+          minLen: options.policy.minLength,
+          blocklistRoot: options.policy.blocklistRoot,
+          circuitUrl: absoluteUrl(options.policy.circuitUrl),
+          treeUrl: absoluteUrl(options.policy.treeUrl),
+          ...(options.policy.threads === undefined ? {} : { threads: options.policy.threads }),
+        };
   /** Whether a `legacy-bcrypt` answer may make us send the typed password (D-057). */
   const allowLegacyLogin = options.legacyLogin === true;
   /** The normalized username of the last successful `login` (public; for `changePassword`). */
@@ -619,20 +686,43 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
       const email = await engine.call("normalizeEmail", { email: input.email }).catch((e: unknown) => {
         throw fromEngine(e);
       });
+      const proving = input.policyProof ?? (policy !== undefined && !registerOpaque);
+      if (input.policyProof !== undefined && typeof input.policyProof !== "boolean") {
+        throw new UnsaidClientError("invalid_config");
+      }
+      if (proving && (policy === undefined || registerOpaque)) throw new UnsaidClientError("invalid_config");
       const prepared = await prepare(input.username, input.password);
       if (registerOpaque) return opaqueRegister(prepared, email);
       const salt = toBase64Url(crypto.getRandomValues(new Uint8Array(16)));
       const { publicKey } = await engine
-        .call("register", { ticket: prepared.ticket, realm, salt, kdf: kdfJson })
+        .call("register", { ticket: prepared.ticket, realm, salt, kdf: kdfJson, hold: proving })
         .catch((e: unknown) => {
           throw fromEngine(e, REGISTER_REMAP);
         });
-      const body = await post(
-        "/register",
-        { username: prepared.username, email, salt, kdf: kdfWire, public_key: publicKey },
-        202,
-      );
-      return decodeRegister(body);
+      const body: Record<string, unknown> = {
+        username: prepared.username,
+        email,
+        salt,
+        kdf: kdfWire,
+        public_key: publicKey,
+      };
+      if (proving && policy !== undefined) {
+        // `reg_binding` covers exactly the body we post, minus the proof (SPEC §12.3).
+        let request: PolicyProveRequest;
+        try {
+          const binding = await registrationBinding(body);
+          request = { ...policy, regBinding: "0x" + binding.toString(16).padStart(64, "0") };
+        } catch {
+          discard(prepared.ticket);
+          throw new UnsaidClientError("internal_error");
+        }
+        // `policyProve` consumes the ticket whatever happens.
+        const { proof } = await engine.call("policyProve", { ticket: prepared.ticket, request }).catch((e: unknown) => {
+          throw fromEngine(e);
+        });
+        body["policy_proof"] = proof;
+      }
+      return decodeRegister(await post("/register", body, 202));
     },
 
     async login(input) {
