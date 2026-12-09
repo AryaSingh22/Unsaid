@@ -13,3 +13,6 @@ export const UNSAID_BASE = "/unsaid";
 
 /** The port `pnpm --filter demo dev` listens on unless `PORT` is set. */
 export const DEFAULT_PORT = 5173;
+
+/** Where the attack lab's legacy (bcrypt, password sent) endpoints are mounted (S22). */
+export const LEGACY_BASE = "/lab/legacy";

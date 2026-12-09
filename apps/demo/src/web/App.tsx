@@ -1,5 +1,6 @@
 /**
- * The demo pages: register (Schnorr or OPAQUE), login, `/me` (with logout and password change), `/bench`, `/verify` (the landing page of
+ * The demo pages: register (Schnorr or OPAQUE), login, `/me` (with logout and password change), `/bench`, `/lab` (the
+ * attack lab, `Lab.tsx`), `/verify` (the landing page of
  * the emailed verification link, SPEC §9.1) and `/reset` (request a reset link, and its landing
  * page, SPEC §9.4); the last two are not in the nav. A tiny history-API router keeps the
  * dependency list short.
@@ -19,6 +20,7 @@ import {
 
 import { DEMO_REALM, UNSAID_BASE } from "../shared/config";
 import { Bench } from "./Bench";
+import { Lab } from "./Lab";
 
 /** Logs in (and changes the password of) Schnorr and OPAQUE accounts alike; registers Schnorr ones. */
 const unsaid = createUnsaidClient({ realm: DEMO_REALM, baseUrl: UNSAID_BASE });
@@ -537,6 +539,13 @@ function Home({ navigate }: { navigate: Navigate }): ReactNode {
         </Link>{" "}
         (KDF + proof timing).
       </p>
+      <p>
+        <Link to="/lab" path="" navigate={navigate}>
+          Attack lab
+        </Link>
+        : the same login done the legacy way (password sent, bcrypt) and the Unsaid way, with the exact request bodies of
+        both.
+      </p>
     </section>
   );
 }
@@ -547,6 +556,7 @@ const PAGES: Readonly<Record<string, (p: { navigate: Navigate }) => ReactNode>> 
   "/login": Login,
   "/me": MePage,
   "/bench": Bench,
+  "/lab": Lab,
 };
 
 /** Pages reached from links, not from the nav. */
@@ -560,7 +570,7 @@ export function App(): ReactNode {
   const [path, navigate] = usePath();
   const Page = PAGES[path] ?? HIDDEN_PAGES[path];
   return (
-    <main>
+    <main className={path === "/lab" ? "wide" : undefined}>
       <nav>
         {Object.keys(PAGES).map((to) => (
           <Link key={to} to={to} path={path} navigate={navigate}>

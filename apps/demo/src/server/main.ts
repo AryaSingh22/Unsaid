@@ -2,6 +2,7 @@
  * The demo server: one Express app on one origin that serves
  *
  * - the Unsaid endpoints (`@unsaid/server`) under `/unsaid`,
+ * - the attack lab's legacy login (bcrypt, password sent; `legacy.ts`) under `/lab/legacy`,
  * - `GET /api/me` (needs a session) and `POST /api/logout`,
  * - the React pages: through Vite's middleware in development, from `dist/` in production.
  *
@@ -46,8 +47,9 @@ import {
   type UserStore,
 } from "@unsaid/server";
 
-import { DEFAULT_PORT, DEMO_REALM, UNSAID_BASE } from "../shared/config.js";
+import { DEFAULT_PORT, DEMO_REALM, LEGACY_BASE, UNSAID_BASE } from "../shared/config.js";
 import { autoActivate } from "./auto-activate.js";
+import { legacyRouter } from "./legacy.js";
 
 const env = process.env;
 const production = env["NODE_ENV"] === "production";
@@ -104,7 +106,8 @@ function opaqueServerSetup(): string | Uint8Array {
 }
 
 const mongo = await connectMongo();
-const stores = mongoStores(mongo.client.db(env["MONGO_DB"] ?? "unsaid_demo"));
+const db = mongo.client.db(env["MONGO_DB"] ?? "unsaid_demo");
+const stores = mongoStores(db);
 await stores.ready;
 
 /** Auto-activation (D-045): on by default only where the data is thrown away anyway (R2 M3). */
@@ -213,6 +216,7 @@ app.disable("x-powered-by");
 app.set("etag", false);
 
 app.use(UNSAID_BASE, unsaid);
+app.use(LEGACY_BASE, await legacyRouter(db, origin));
 
 app.get("/api/me", requireSession(), (req: Request, res: Response) => {
   res.setHeader("Cache-Control", "no-store");
