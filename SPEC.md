@@ -56,7 +56,7 @@ Password; derived private key `x`; stored records; session tokens; server secret
 | Same, with extension mode as built (D-078) | ❌ the page, served by the server, still handles the typed password; only the engine's integrity improves (D-079) | ❌ |
 | Same, with a native client | ✅ code installed and updated through a separate channel | ✅ |
 | Phishing page where the user types the password (plain web) | ❌ | ❌ |
-| Same, with extension mode (origin bound by the browser) | ✅ proof unusable at the real site; password still exposed to the phishing page | same |
+| Same, with extension mode (origin bound by the browser) | ✅ proof unusable at the real site; no protection while the password is typed into the page (D-078): with it the phisher computes a proof with any binding | ❌ not origin-bound (D-063); a relayed OPAQUE login succeeds. Binding needs a new protocol version (§18) |
 | Online guessing | ✅ rate limiting §10.4 | ✅ |
 | Quantum attacker with a stored DB | ❌ recovers `x` directly from `X` | ❌ (see §18) |
 
@@ -642,6 +642,7 @@ One build for both sides (D-007), targets `web` (browser, `@unsaid/client`'s Wor
 
 ## 18. Roadmap / research (not v1)
 - **Post-quantum:** a quantum attacker recovers `x` from `X` directly, and OPAQUE's OPRF has no efficient PQ replacement yet. Track the hybrid PQ aPAKE work (draft-vos-cfrg-pqpake, CPaceOQUAKE+). v1 provides crypto agility (record versions, upgrade flow) so a hybrid mode can be added later. Write `docs/pq-roadmap.md` (S33).
+- **Origin binding for OPAQUE (Mode 3):** v1 OPAQUE logins carry no `client-binding` (D-063, §2.2), so a relayed OPAQUE login succeeds even with `require_origin_binding`. A v2 could bind `origin:` ‖ origin through opaque-ke's context or identifiers; that changes the transcript and needs a protocol version bump (D-079).
 - Linking policy proofs to `X` (§12.4).
 - Threshold OPAQUE (split the OPRF key across servers).
 - Auth.js provider, mobile native SDKs.

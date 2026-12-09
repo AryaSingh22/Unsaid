@@ -54,7 +54,9 @@ The table holds only for users who run the extension. WEBCAT does **not**:
 - protect against the developer or a stolen signing key. A malicious build that is signed and logged runs. Logging
   only makes it *visible* after the fact, and that needs someone to monitor the log (WEBCAT issue #222);
 - protect against phishing on a different origin. A look-alike domain is not enrolled and runs whatever it wants.
-  That is the job of extension mode and the `origin:` client binding (S27, SPEC §13.3);
+  Extension mode and the `origin:` client binding (S27, SPEC §13.3) make a relayed Schnorr *proof* useless there,
+  but not a password typed into the phishing page, and OPAQUE logins carry no binding at all. See
+  `extension/README.md` ("What extension mode does and does not solve") and SPEC §2.2 rows 7 and 9;
 - cover the API. JSON responses are data, not code, and are left out of the manifest by design;
 - stop a page that WEBCAT verified from sending data wherever its CSP allows. WEBCAT does not restrict `connect-src`,
   so the manifest CSP itself must set `connect-src 'self'`.

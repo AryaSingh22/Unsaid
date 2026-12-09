@@ -119,7 +119,7 @@ The table is copied verbatim from SPEC §2.2. The reasoning for each row follows
 | Same, with extension mode as built (D-078) | ❌ the page, served by the server, still handles the typed password; only the engine's integrity improves (D-079) | ❌ |
 | Same, with a native client | ✅ code installed and updated through a separate channel | ✅ |
 | Phishing page where the user types the password (plain web) | ❌ | ❌ |
-| Same, with extension mode (origin bound by the browser) | ✅ proof unusable at the real site; password still exposed to the phishing page | same |
+| Same, with extension mode (origin bound by the browser) | ✅ proof unusable at the real site; no protection while the password is typed into the page (D-078): with it the phisher computes a proof with any binding | ❌ not origin-bound (D-063); a relayed OPAQUE login succeeds. Binding needs a new protocol version (§18) |
 | Online guessing | ✅ rate limiting §10.4 | ✅ |
 | Quantum attacker with a stored DB | ❌ recovers `x` directly from `X` | ❌ (see §18) |
 
@@ -256,8 +256,17 @@ first receives the typed password.
   the verifier checking the binding against its accept set and never trusting the request's value.
 - **Why the password is still exposed:** if the user types the password into the phishing page itself (not into
   the extension), the phisher has the password and can run an honest client against the real site (row 8).
-  Extension mode stops relaying proofs; it does not stop the user from handing over the password.
-- **Mode 3:** "same". OPAQUE with the same channel binding gives the same property.
+  Extension mode stops relaying proofs; it does not stop the user from handing over the password. In D-078's
+  design the password is always typed into the page and passed to the extension through `window.postMessage`, so
+  in practice the ✅ protects nothing against a phisher: with the password, the phisher computes a proof with any
+  binding in its own code (the binding is not a secret). It helps only against a relay of proofs whose password
+  the relayer does not have. `requireOriginBinding` refuses only unbound proofs from a page's own client.
+- **Mode 3: ❌ not origin-bound.** No OPAQUE message carries a client binding (D-063), so a relayed OPAQUE login
+  succeeds at a server with `requireOriginBinding` on (the attack lab shows this at `/unsaid-strict`, D-078).
+  The extension adds only downgrade pins for OPAQUE accounts. Binding OPAQUE to the origin (for example through
+  opaque-ke's context or identifiers) changes the transcript and needs a new protocol version (rule 1); it is a
+  roadmap item (SPEC §18, D-079).
+- **Details:** what extension mode does and does not solve is listed in `extension/README.md`.
 
 ### Row 10: online guessing (A8)
 - **Why ✅ (both modes):** each guess needs a full `login/start` + `login/finish` round trip. SPEC §10.4 adds
