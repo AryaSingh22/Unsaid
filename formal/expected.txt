@@ -1,0 +1,37 @@
+login-open: RESULT not event(ServerAccepted(sid_1,u_5,m_5,X_9,i,n_5,R_10)) is false.
+login-open: RESULT inj-event(ServerAccepted(sid_1,u_5,m_5,X_9,i,n_5,R_10)) ==> inj-event(ClientProved(p_login,u_5,m_5,X_9,bind_origin(o_srv[]),i,n_5,R_10)) is true.
+login-open: RESULT event(ServerAccepted(s1,u1,m1,X1,i1,n1,R_10)) && event(ServerAccepted(s2,u2,m2,X2,i2,n2,R_10)) ==> s1 = s2 is true.
+login-open: RESULT not attacker(kdf(pw_alice[],realm[],alice[],salt_alice[])) is true.
+login-open: RESULT not attacker(kdf(bcrypt(pw_bob[],bsalt_bob[]),realm[],bob[],salt_bob[])) is true.
+login-open: RESULT Weak secret pw_alice is false.
+login-open: RESULT Weak secret pw_bob is false.
+login-tls: RESULT not event(ServerAccepted(sid_1,u_5,m_5,X_7,i,n_5,R_10)) is false.
+login-tls: RESULT inj-event(ServerAccepted(sid_1,u_5,m_5,X_7,i,n_5,R_10)) ==> inj-event(ClientProved(p_login,u_5,m_5,X_7,bind_origin(o_srv[]),i,n_5,R_10)) is true.
+login-tls: RESULT event(ServerAccepted(s1,u1,m1,X1,i1,n1,R_10)) && event(ServerAccepted(s2,u2,m2,X2,i2,n2,R_10)) ==> s1 = s2 is true.
+login-tls: RESULT not attacker(kdf(pw_alice[],realm[],alice[],salt_alice[])) is true.
+login-tls: RESULT not attacker(kdf(bcrypt(pw_bob[],bsalt_bob[]),realm[],bob[],salt_bob[])) is true.
+login-tls: RESULT Weak secret pw_alice is true.
+login-tls: RESULT Weak secret pw_bob is true.
+login-tls-leak: RESULT not event(ServerAccepted(sid_1,u_5,m_5,X_7,i,n_5,R_10)) is false.
+login-tls-leak: RESULT inj-event(ServerAccepted(sid_1,u_5,m_5,X_7,i,n_5,R_10)) ==> inj-event(ClientProved(p_login,u_5,m_5,X_7,bind_origin(o_srv[]),i,n_5,R_10)) is true.
+login-tls-leak: RESULT event(ServerAccepted(s1,u1,m1,X1,i1,n1,R_10)) && event(ServerAccepted(s2,u2,m2,X2,i2,n2,R_10)) ==> s1 = s2 is true.
+login-tls-leak: RESULT not attacker(kdf(pw_alice[],realm[],alice[],salt_alice[])) is true.
+login-tls-leak: RESULT not attacker(kdf(bcrypt(pw_bob[],bsalt_bob[]),realm[],bob[],salt_bob[])) is true.
+login-tls-leak: RESULT Weak secret pw_alice is false.
+login-tls-leak: RESULT Weak secret pw_bob is false.
+control-no-origin-check: RESULT not event(ServerAccepted(sid_1,u_5,m_5,X_9,i,n_5,R_10)) is false.
+control-no-origin-check: RESULT inj-event(ServerAccepted(sid_1,u_5,m_5,X_9,i,n_5,R_10)) ==> inj-event(ClientProved(p_login,u_5,m_5,X_9,bind_origin(o_srv[]),i,n_5,R_10)) is false.
+control-no-origin-check: RESULT (even event(ServerAccepted(sid_1,u_5,m_5,X_9,i,n_5,R_10)) ==> event(ClientProved(p_login,u_5,m_5,X_9,bind_origin(o_srv[]),i,n_5,R_10)) is false.)
+control-no-origin-check: RESULT event(ServerAccepted(s1,u1,m1,X1,i1,n1,R_10)) && event(ServerAccepted(s2,u2,m2,X2,i2,n2,R_10)) ==> s1 = s2 is true.
+control-no-origin-check: RESULT not attacker(kdf(pw_alice[],realm[],alice[],salt_alice[])) is true.
+control-no-origin-check: RESULT not attacker(kdf(bcrypt(pw_bob[],bsalt_bob[]),realm[],bob[],salt_bob[])) is true.
+control-no-origin-check: RESULT Weak secret pw_alice is false.
+control-no-origin-check: RESULT Weak secret pw_bob is false.
+control-static-challenge: RESULT not event(ServerAccepted(sid_1,u_5,m_5,X_9,i,n_5,R_10)) is false.
+control-static-challenge: RESULT inj-event(ServerAccepted(sid_1,u_5,m_5,X_9,i,n_5,R_10)) ==> inj-event(ClientProved(p_login,u_5,m_5,X_9,bind_origin(o_srv[]),i,n_5,R_10)) is false.
+control-static-challenge: RESULT (but event(ServerAccepted(sid_1,u_5,m_5,X_9,i,n_5,R_10)) ==> event(ClientProved(p_login,u_5,m_5,X_9,bind_origin(o_srv[]),i,n_5,R_10)) is true.)
+control-static-challenge: RESULT event(ServerAccepted(s1,u1,m1,X1,i1,n1,R_10)) && event(ServerAccepted(s2,u2,m2,X2,i2,n2,R_10)) ==> s1 = s2 is false.
+control-static-challenge: RESULT not attacker(kdf(pw_alice[],realm[],alice[],salt_alice[])) is true.
+control-static-challenge: RESULT not attacker(kdf(bcrypt(pw_bob[],bsalt_bob[]),realm[],bob[],salt_bob[])) is true.
+control-static-challenge: RESULT Weak secret pw_alice is false.
+control-static-challenge: RESULT Weak secret pw_bob is false.
