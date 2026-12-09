@@ -13,7 +13,10 @@
 
 import { isIPv4, isIPv6 } from "node:net";
 
-/** The endpoint an event belongs to; `mail` is the mail queue (D-050). */
+/**
+ * The endpoint an event belongs to; `mail` is the mail queue (D-050), `policy_verifier` the
+ * policy-proof verifier's startup (R7 M4).
+ */
 export type UnsaidLogEventType =
   | "register"
   | "verify"
@@ -33,7 +36,8 @@ export type UnsaidLogEventType =
   | "opaque_password_change"
   | "opaque_reset_start"
   | "opaque_reset_complete"
-  | "mail";
+  | "mail"
+  | "policy_verifier";
 
 /** How a request ended (the response code, or `ok` / `check_email` / `second_factor_required`). */
 export type UnsaidLogResult =

@@ -253,12 +253,20 @@ export interface UnsaidKdfParams {
  * Password policy on the server (SPEC §12, D-083). The server never sees the password: it can
  * only check a ZK policy proof (SPEC §12.3), and does so on `POST /register` when
  * `requireProof` is on.
+ *
+ * Known limitation (SPEC §12.4): the proof shows that the client knows *a* password that meets
+ * the policy, not that it is the password behind the registered key `X`. A modified client can
+ * prove a compliant throwaway password and register a weak one (`reg_binding` covers `X`, not
+ * the proven password). The proof catches honest-client bugs and makes the policy auditable; it
+ * does not enforce the policy against a client that cheats.
  */
 export interface UnsaidPolicyOptions {
   /**
    * Minimum length in characters (Unicode code points of the OpaqueString-normalized password,
    * as NIST SP 800-63B counts them), the proof's public `min_len`. Integer 0…256, default 15
-   * (SPEC §12.1, password as the only factor). Checked only through the proof.
+   * (SPEC §12.1, password as the only factor). Checked only through the proof. At 15 the
+   * blocklist part of the proof adds little: only 72 of the list's 100,000 entries are that long
+   * (R7 M1, `tools/blocklist/README.md`); it matters at 8.
    */
   minLength?: number;
   /**
@@ -267,7 +275,11 @@ export interface UnsaidPolicyOptions {
    * is `400 invalid_request`. Default `false` (a proof that is sent is then ignored).
    *
    * Covers `register` only. `password/change`, `password/reset/complete`, `upgrade` and the
-   * OPAQUE routes do not take a proof yet (D-083), so they set a new password without one.
+   * OPAQUE routes do not take a proof in v0.1 (D-083, D-085, SPEC §2.4), so they set a new
+   * password without one.
+   *
+   * Even on `register`, this checks an honest client, not a cheating one (SPEC §12.4, see
+   * {@link UnsaidPolicyOptions}).
    */
   requireProof?: boolean;
   /**
@@ -865,8 +877,6 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
   }
   const policyVerifier: Promise<PolicyVerifier> | undefined =
     options.policy?.requireProof === true ? PolicyVerifier.create() : undefined;
-  // A failed start surfaces as a 500 on the first `register`, not as an unhandled rejection.
-  policyVerifier?.catch(() => undefined);
   /** Set by `close()`: no proof is checked after it (the verifier is gone). */
   let routerClosed = false;
 
@@ -887,6 +897,13 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
 
   // Mail leaves after the response, one at a time (SPEC §10.3, D-050).
   const mails = mailQueue(send, (reason) => emit({ event: "mail", ip: undefined }, "internal_error", { reason }));
+  // A failed verifier start surfaces as a 500 on each `register`, not as an unhandled rejection,
+  // and is logged once with the error's class only (R7 M4): never its message, which could carry
+  // a path or library detail.
+  policyVerifier?.catch((err: unknown) => {
+    const kind = err instanceof Error && /^[A-Za-z]{1,64}$/.test(err.name) ? err.name : "unknown";
+    emit({ event: "policy_verifier", ip: undefined }, "internal_error", { reason: `policy verifier failed to start: ${kind}` });
+  });
 
   const fail = (res: Response, c: Ctx, e: unknown): void => {
     const f = classify(e);

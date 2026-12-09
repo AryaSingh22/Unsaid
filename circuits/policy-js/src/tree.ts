@@ -117,7 +117,9 @@ export class BlocklistTree {
 
   /**
    * The neighbours of hash `h` and their paths, or `null` if `h` is a leaf (the password is on
-   * the blocklist). Throws `BlocklistTreeError` if the file does not lead to `root`.
+   * the blocklist). Throws `BlocklistTreeError` if the file does not lead to `root`: the paths
+   * are checked for the neighbours and, before answering "on the list", for the matching leaf
+   * (R7 M2), so a stale or hostile file cannot make the client refuse a password.
    */
   witnessForHash(h: bigint): BlocklistWitness | null {
     // First slot whose leaf is >= h. Leaf 0 is 0 and the last real leaf is p − 1.
@@ -129,7 +131,12 @@ export class BlocklistTree {
       else hi = mid;
     }
     const at = this.node(0, lo);
-    if (at === h || lo === 0) return null;
+    if (at === h || lo === 0) {
+      if (this.rootFrom(at, lo, this.path(lo)) !== this.root) {
+        throw new BlocklistTreeError('tree file does not match the expected blocklist root');
+      }
+      return null;
+    }
     const lowIndex = lo - 1;
     const witness: BlocklistWitness = {
       low: this.node(0, lowIndex),

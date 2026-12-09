@@ -194,12 +194,83 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # Policy circuit (S28–S30, R7 I3, D-087): what the server enforces is the committed policy.vk /
+  # policy.json, root.json and policy.crs, so CI ties them to the reviewed main.nr and builder.
+  # nargo 1.0.0 and bb 6.0.0 come from their release tarballs, pinned by SHA-256 (D-081). The CRS is
+  # vendored (D-086): bb write_vk reads it through --crs_path, bb.js through skipSrsInit, so no step
+  # here or in the node job downloads one.
+  circuits:
+    name: Circuits (nargo test, artifacts, blocklist root, browser proof)
+    runs-on: ubuntu-latest
+    env:
+      NARGO_URL: https://github.com/noir-lang/noir/releases/download/v1.0.0/noir-x86_64-unknown-linux-gnu.tar.gz
+      NARGO_TGZ_SHA256: a62f5b44a6db8ca8f0c20f841aa788ea56776e5aaf2ebd672c02dcf397901264
+      BB_URL: https://registry.npmjs.org/@aztec-foundation/bb-linux-x64/-/bb-linux-x64-6.0.0.tgz
+      BB_TGZ_SHA256: 3e59ce03cad823ff5ba22ef0742557110d666c4d13770583cc4c97ef1052efcf
+    steps:
+      - uses: actions/checkout@v5
+      # The blocklist's normalize step is a Rust bin (unsaid_core::normalize_password, D-082).
+      - name: Install pinned toolchain
+        run: rustup toolchain install
+      - name: Install nargo 1.0.0 and bb 6.0.0 (pinned tarballs)
+        run: |
+          mkdir -p "$HOME/.local/bin" "$RUNNER_TEMP/tc"
+          cd "$RUNNER_TEMP/tc"
+          curl -sSL --fail -o noir.tgz "$NARGO_URL"
+          curl -sSL --fail -o bb.tgz "$BB_URL"
+          echo "$NARGO_TGZ_SHA256  noir.tgz" | sha256sum -c -
+          echo "$BB_TGZ_SHA256  bb.tgz" | sha256sum -c -
+          tar xzf noir.tgz -C "$HOME/.local/bin" ./nargo
+          tar xzf bb.tgz package/bin/bb && mv package/bin/bb "$HOME/.local/bin/bb"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Toolchain versions
+        run: nargo --version && bb --version
+      - uses: pnpm/action-setup@v4 # version from package.json "packageManager"
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: nargo fmt + test (blocklist_hash, policy)
+        run: |
+          for c in circuits/blocklist_hash circuits/policy; do
+            (cd "$c" && nargo fmt --check && nargo test)
+          done
+      # The committed compiled circuit and VK (D-081) and the cross-check program (D-082) match the source.
+      - name: Committed circuit artifacts are up to date
+        run: |
+          bash circuits/policy-js/scripts/build-artifacts.sh --check
+          bash tools/blocklist/scripts/build-artifacts.sh --check
+      # Rebuilds the list in a temp dir; fails unless root.json (root, counts, leaves and tree SHA-256)
+      # is byte-identical (D-082, D-083) ...
+      - name: Blocklist root reproduces (@unsaid/blocklist check)
+        run: pnpm --filter @unsaid/blocklist check
+      # ... then builds out/tree.bin for the TypeScript suites; root.json must not change.
+      - name: Build tree.bin
+        run: |
+          pnpm --filter @unsaid/blocklist build-list
+          git diff --exit-code -- tools/blocklist/root.json
+      - name: Install Chromium
+        run: pnpm --filter @unsaid/policy-circuit exec playwright install --with-deps chromium
+      # S28 Done when: Chromium proves, the Node verifier checks; no request reaches the CRS hosts.
+      - name: Browser proof verified in Node (Playwright)
+        run: pnpm --filter @unsaid/policy-circuit e2e
+      - name: Upload tree.bin (for the node job)
+        uses: actions/upload-artifact@v4
+        with:
+          name: blocklist-tree
+          path: tools/blocklist/out/tree.bin
+          if-no-files-found: error
+          retention-days: 1
+
   node:
     name: TypeScript (test)
     runs-on: ubuntu-latest
     # The client and server packages link crates/unsaid-wasm/pkg/{web,node} (gitignored), built by
-    # the wasm job. @unsaid/server's tests start MongoDB through mongodb-memory-server (S11).
-    needs: wasm
+    # the wasm job. @unsaid/server's tests start MongoDB through mongodb-memory-server (S11). The
+    # policy suites (server, client, policy-circuit) read tools/blocklist/out/tree.bin (gitignored),
+    # built by the circuits job (R7 I3).
+    needs: [wasm, circuits]
     steps:
       - uses: actions/checkout@v5
       - name: Download wasm-pack output
@@ -207,6 +278,15 @@ jobs:
         with:
           name: unsaid-wasm-pkg
           path: crates/unsaid-wasm/pkg/
+      - name: Download tree.bin
+        uses: actions/download-artifact@v4
+        with:
+          name: blocklist-tree
+          path: tools/blocklist/out/
+      - name: tree.bin matches root.json
+        run: |
+          want=$(node -p 'require("./tools/blocklist/root.json").treeSha256')
+          echo "$want  tools/blocklist/out/tree.bin" | sha256sum -c -
       - uses: pnpm/action-setup@v4 # version from package.json "packageManager"
       - uses: actions/setup-node@v5
         with:

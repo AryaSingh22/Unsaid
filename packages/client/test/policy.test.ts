@@ -15,17 +15,25 @@ import { FakeWorker, MockServer, REALM, wasm } from "./harness";
 
 const CIRCUIT = fileURLToPath(new URL("../../../circuits/policy-js/artifacts/policy.json", import.meta.url));
 const TREE = fileURLToPath(new URL("../../../tools/blocklist/out/tree.bin", import.meta.url));
+const CRS = fileURLToPath(new URL("../../../circuits/policy-js/artifacts/policy.crs", import.meta.url));
 const ROOT_HEX = "0x" + BLOCKLIST_ROOT.toString(16).padStart(64, "0");
 const POLICY: UnsaidPolicyConfig = {
   minLength: 15,
   blocklistRoot: ROOT_HEX,
   circuitUrl: "https://example.com/assets/policy.json",
   treeUrl: "https://example.com/assets/tree.bin",
+  crsUrl: "https://example.com/assets/policy.crs",
 };
 
-/** Serves the two assets from the repository, as the worker's `fetch` would. */
+/** Serves the three assets from the repository, as the worker's `fetch` would. */
 const files = (url: string): Promise<Uint8Array> => {
-  const path = url.endsWith("/policy.json") ? CIRCUIT : url.endsWith("/tree.bin") ? TREE : undefined;
+  const path = url.endsWith("/policy.json")
+    ? CIRCUIT
+    : url.endsWith("/tree.bin")
+      ? TREE
+      : url.endsWith("/policy.crs")
+        ? CRS
+        : undefined;
   if (path === undefined) return Promise.reject(new Error("404"));
   return Promise.resolve(new Uint8Array(readFileSync(path)));
 };
@@ -134,6 +142,19 @@ describe("register with a policy proof", () => {
     expect(a.worker.engine.held + b.worker.engine.held).toBe(0);
   });
 
+  it("a CRS file that is not the pinned one is policy_unavailable (D-086)", { timeout: 60_000 }, async () => {
+    const tampered = async (url: string): Promise<Uint8Array> => {
+      const bytes = await files(url);
+      if (url.endsWith("/policy.crs")) bytes[7] = (bytes[7] ?? 0) ^ 1;
+      return bytes;
+    };
+    const c = setup(createPolicyProver(tampered));
+    const e = await rejection(c.client.register({ username: "dave", email: "d@example.com", password: "correct horse battery staple" }));
+    expect(e.code).toBe("policy_unavailable");
+    expect(c.server.bodies("/register")).toHaveLength(0);
+    expect(c.worker.engine.held).toBe(0);
+  });
+
   it("policyProof: false sends no proof; true without a policy is invalid_config", async () => {
     const { server, client } = setup();
     await client.register({ username: "erin", email: "e@example.com", password: "correct horse battery staple", policyProof: false });
@@ -154,6 +175,7 @@ describe("register with a policy proof", () => {
       { ...POLICY, blocklistRoot: ROOT_HEX.toUpperCase() },
       { ...POLICY, threads: 0 },
       { ...POLICY, treeUrl: 1 },
+      { ...POLICY, crsUrl: undefined },
     ]) {
       expect(() => createUnsaidClient({ realm: REALM, policy: policy as UnsaidPolicyConfig }), JSON.stringify(policy)).toThrow(
         UnsaidClientError,
@@ -171,7 +193,7 @@ describe("register with a policy proof", () => {
 
   it("the engine refuses policyProve without a held register, and a held ticket elsewhere", async () => {
     const engine = createEngine(wasm, { policyProver: prover });
-    const req = { minLen: 15, blocklistRoot: ROOT_HEX, regBinding: "0x" + "1".padStart(64, "0"), circuitUrl: "", treeUrl: "" };
+    const req = { minLen: 15, blocklistRoot: ROOT_HEX, regBinding: "0x" + "1".padStart(64, "0"), circuitUrl: "", treeUrl: "", crsUrl: "" };
     const t1 = engine.prepare("gina", "correct horse battery staple").ticket;
     await expect(engine.policyProve(t1, req)).rejects.toMatchObject({ failure: { code: "internal_error" } });
     expect(engine.held).toBe(0);

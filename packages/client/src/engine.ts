@@ -166,6 +166,8 @@ export interface PolicyProveRequest {
   readonly circuitUrl: string;
   /** Absolute URL of the blocklist tree file (`tree.bin`), downloaded whole. */
   readonly treeUrl: string;
+  /** Absolute URL of the pinned CRS (`policy.crs`), checked against its SHA-256 (D-086). */
+  readonly crsUrl: string;
   /** bb.js threads (more than 1 needs cross-origin isolation). */
   readonly threads?: number;
 }

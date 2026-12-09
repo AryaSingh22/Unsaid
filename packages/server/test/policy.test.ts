@@ -5,15 +5,19 @@
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   BLOCKLIST_ROOT,
   BlocklistTree,
   PolicyProofError,
   loadPolicyCircuit,
+  loadPolicyCrs,
+  PolicyCrsError,
+  PolicyVerifier,
   provePolicy,
   registrationBinding,
   type CompiledCircuit,
+  type PolicyCrs,
 } from "@unsaid/policy-circuit/node";
 
 import { unsaidRouter, type UnsaidRouterOptions } from "../src/index.js";
@@ -37,7 +41,11 @@ const MIN_LENGTH = 15;
 const enc = new TextEncoder();
 
 let circuit: CompiledCircuit;
+let crs: PolicyCrs;
 let tree: BlocklistTree;
+/** Requests to Aztec's CRS hosts during the suite: none, the CRS is vendored (R7 I4, D-086). */
+const cdnRequests: string[] = [];
+const realFetch = globalThis.fetch;
 /** Routers started by a test; closed after it (each holds a Barretenberg instance, D-083). */
 let routers: Harness[] = [];
 
@@ -50,7 +58,17 @@ async function harness(opts: Partial<UnsaidRouterOptions> = {}): Promise<Harness
 beforeAll(async () => {
   await startMongo();
   if (!existsSync(TREE_FILE)) throw new Error("tools/blocklist/out/tree.bin missing: run `pnpm --filter @unsaid/blocklist build-list`");
+  // The CDN is blocked for the whole suite: proving and verifying must not need it.
+  globalThis.fetch = (input: string | URL | Request, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (/^https?:\/\/crs\.aztec-(cdn\.foundation|labs\.com)\//.test(url)) {
+      cdnRequests.push(url);
+      return Promise.reject(new Error("CRS CDN blocked in this suite"));
+    }
+    return realFetch(input, init);
+  };
   circuit = await loadPolicyCircuit();
+  crs = await loadPolicyCrs();
   tree = await BlocklistTree.load(new Uint8Array(readFileSync(TREE_FILE)), BLOCKLIST_ROOT);
 });
 afterEach(async () => {
@@ -64,6 +82,8 @@ afterEach(async () => {
   routers = [];
 });
 afterAll(async () => {
+  globalThis.fetch = realFetch;
+  expect(cdnRequests).toEqual([]);
   tree.destroy();
   await stopMongo();
 });
@@ -88,7 +108,7 @@ async function withProof(b: Record<string, unknown>, password = PASSWORD, minLen
     tree,
     enc.encode(password),
     { minLen, blocklistRoot: BLOCKLIST_ROOT, regBinding },
-    { threads: 1 },
+    { crs, threads: 1 },
   );
   return { ...b, policy_proof: Buffer.from(proof).toString("base64url") };
 }
@@ -156,6 +176,27 @@ describe("register with policy.requireProof (SPEC §9.1, §12.3)", () => {
     await h.unsaid.close();
     expect((await h.post("/register", good)).status).toBe(500);
     expect(await h.db.collection("unsaid_users").countDocuments()).toBe(0);
+  });
+
+  it("a verifier that fails to start is logged once (class only) and every register is a 500 (R7 M4)", { timeout: 120_000 }, async () => {
+    const good = await withProof(body("judy"));
+    const spy = vi.spyOn(PolicyVerifier, "create").mockRejectedValue(new PolicyCrsError("SHA-256 does not match the pin"));
+    try {
+      const h = await harness({ policy: { requireProof: true, minLength: MIN_LENGTH } });
+      expect((await h.post("/register", good)).status).toBe(500);
+      expect((await h.post("/register", good)).status).toBe(500);
+      const starts = h.logs.filter((e) => e.event === "policy_verifier");
+      expect(starts).toHaveLength(1);
+      expect(starts[0]).toMatchObject({
+        result: "internal_error",
+        ip: "unknown",
+        reason: "policy verifier failed to start: PolicyCrsError",
+      });
+      expect(JSON.stringify(h.logs)).not.toContain("SHA-256");
+      expect(await h.db.collection("unsaid_users").countDocuments()).toBe(0);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("a blocklisted or short password cannot produce a proof at all", async () => {

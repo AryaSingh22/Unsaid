@@ -76,3 +76,19 @@ test('a file of impossible size is refused', async () => {
   await assert.rejects(BlocklistTree.load(bytes.subarray(0, 31), BLOCKLIST_ROOT), BlocklistTreeError);
   await assert.rejects(BlocklistTree.load(new Uint8Array(0), BLOCKLIST_ROOT), BlocklistTreeError);
 });
+
+test('a tree file with an injected leaf equal to the hash is refused, not reported as blocklisted (R7 M2)', async () => {
+  const pw = enc.encode('correct horse battery staple');
+  const h = tree.passwordHash(pw);
+  const w = tree.witnessFor(pw);
+  assert.ok(w !== null);
+  // Overwrite the `high` leaf (slot lowIndex + 1, level 0 starts the file) with h: still sorted.
+  const forged = bytes.slice();
+  forged.set(Buffer.from(h.toString(16).padStart(64, '0'), 'hex'), (w.lowIndex + 1) * 32);
+  const bad = await BlocklistTree.load(forged, BLOCKLIST_ROOT);
+  try {
+    assert.throws(() => bad.witnessForHash(h), BlocklistTreeError);
+  } finally {
+    bad.destroy();
+  }
+});

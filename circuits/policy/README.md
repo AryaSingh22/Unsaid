@@ -16,6 +16,17 @@ reasonable cost. A modified client can therefore make a proof for one strong pas
 register another. The proof catches bugs in honest clients and makes the policy auditable. It
 does not make the policy tamper-proof. Linking the two is listed as research in SPEC §18.
 
+`min_len` counts code points **if `pw` is UTF-8**: the circuit counts bytes that are not UTF-8
+continuation bytes (`10xxxxxx`), and it checks neither UTF-8 validity nor OpaqueString
+normalization (R7 M6). Fifteen `0xFF` bytes pass `min_len` 15. Only a modified client can supply
+such a witness, and §12.4 already concedes that a modified client can lie.
+
+The blocklist matters little at the default `min_len` of 15 (R7 M1, owner ruling: accepted for
+v0.1): only 72 of its 100,000 entries have 15 or more characters, so at that length the
+non-membership proof screens out 72 passwords the length check does not already reject. It earns
+its cost at `min_len` 8 (deployments with a second factor), where 39,329 entries are long enough.
+A larger corpus filtered to 8+ characters is on the roadmap (see `tools/blocklist/README.md`).
+
 ## Inputs and constraints
 
 | Input | Visibility | Meaning |
@@ -89,9 +100,15 @@ pnpm --filter @unsaid/policy-circuit test
 pnpm --filter @unsaid/policy-circuit e2e
 ```
 
-The first proof on a machine downloads the Barretenberg CRS from `crs.aztec-cdn.foundation`.
-Node caches it in `~/.bb-crs`; the browser caches it in IndexedDB. `pnpm -r test` therefore
-needs network access the first time.
+**CRS (R7 I4, D-086).** The proof's structured reference string is vendored and hash-pinned:
+`circuits/policy-js/artifacts/policy.crs` (G2 ‖ the first 2^14 Ignition G1 points, uncompressed,
+1,048,704 bytes, SHA-256 `df8a55e0…1f2c7b`). Prover and verifier start Barretenberg with
+`skipSrsInit` on an explicit WASM backend and load that file after `PolicyCrs.load` checks its
+size, its G2 point (`[x]₂`, also checked against Barretenberg's Solidity template in
+`test/crs.test.ts`), its first point (the generator) and its SHA-256. Nothing is downloaded from
+Aztec's CDN and no `~/.bb-crs` / `$CRS_PATH` cache is read, in Node or in the browser; clients serve
+the file from their own origin (`policy.crsUrl`). Rebuild or check it with
+`pnpm --filter @unsaid/policy-circuit crs [--check]` (needs the network, or `--from ~/.bb-crs`).
 
 ## Size and proving time (S30)
 
@@ -107,5 +124,10 @@ server, witness generation (NoirJS) and proving:
 | 1 | 23.5 s | 3.65 s |
 | 4 | 12.6 s | 1.47 s |
 
-S28's length-only circuit took 1.41–1.45 s warm. Cold time depends mostly on the network (the
-CRS comes from Aztec's CDN, D-081).
+S28's length-only circuit took 1.41–1.45 s warm. Cold time depended mostly on the network (the
+CRS came from Aztec's CDN, D-081).
+
+R7f (2026-12-10, same machine, `pnpm --filter @unsaid/policy-circuit e2e`, the page's own
+`policy.json` and pinned `policy.crs`, the tree from the dev server): 1 thread cold 2.3–2.8 s,
+warm 1.43–1.49 s; 4 threads cold 1.8–1.9 s, warm 0.91–1.00 s. Cold dropped because the 1 MB
+same-origin CRS replaces the CDN download of a 2^19-point CRS plus the Grumpkin CRS.

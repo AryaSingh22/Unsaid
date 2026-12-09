@@ -12,7 +12,9 @@ import { DEMO_REALM, LEGACY_BASE, UNSAID_BASE } from "../shared/config";
  * The lab's clients deliberately have no `passwordCheck` (R5 M9, D-084): the register page refuses
  * passwords under 15 characters (SPEC §12.1), but the breach panel needs weak victims on the
  * Unsaid side too, to show what a dump does to them. The check runs in the browser, so any client
- * can skip it; only the ZK policy proof (`policy.requireProof`, SPEC §12.3) lets a server insist.
+ * can skip it. The ZK policy proof (`policy.requireProof`, SPEC §12.3) does not change that: a
+ * modified client can prove a different, compliant password than the one behind `X` (SPEC §12.4).
+ * The proof catches honest-client bugs and makes the policy auditable, not tamper-proof.
  */
 
 /** The lab's Unsaid client: registers Schnorr accounts, logs in any kind. */

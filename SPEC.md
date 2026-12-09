@@ -77,6 +77,7 @@ Plain-language list; S33 reproduces it for users and operators.
 - **Wrap mode makes old bcrypt hashes login-equivalent** (§9.6). Any surviving copy of a wrapped account's old hash logs in directly. Use the lazy path unless old copies can be ruled out.
 - **The lazy bcrypt migration sends the password once** (§9.6), over TLS, on each account's first login after import. A client with `legacyLogin` on trusts the server's mode answer: whoever answers `login/start` (a compromised server, an active TLS-terminating proxy) can make it send the password. Keep the option off (the default) outside a migration window; the extension (§13.3) never turns it on (D-057).
 - **Policy proofs do not prove that the policy-compliant password is the one behind `X`** (§12.4). A modified client can lie.
+- **`requireProof` checks registration only** (D-085): password change, reset and OPAQUE registration set passwords without a policy proof, so an account registered with a proof can change to a weak password at once. The upgrade out of wrap/legacy never enforces the policy (§9.6).
 - **Lockout can be abused**: anyone who knows a username can, over about nine hours of backoff, lock the account; the owner unlocks it by password reset (§10.4).
 - **Sessions are bearer tokens**: whoever steals the session cookie is logged in until it expires or is revoked. Unsaid protects the password, not the session.
 - **Plain-web code delivery and phishing** (§2.3) and **quantum attackers** (§18) as stated above.
@@ -330,7 +331,8 @@ Dev/demo uses a local mail catcher (Mailpit, `docker-compose.yml`). Links carry 
 
 ### 9.3 Password change
 Authenticated session required. One request:
-`POST /password/change {challenge_id, commitment, response, client_binding?, new: {salt, kdf, public_key, policy_proof?}}`
+`POST /password/change {challenge_id, commitment, response, client_binding?, new: {salt, kdf, public_key}}`
+- v0.1: `new` carries no `policy_proof` (refused as an extra field, `400`), so a password change is not checked against the policy (§2.4, D-085). A proof on change would need its own `reg_binding` (§18).
 - Proof uses `purpose = change-password` with a fresh challenge from `POST /password/change/start`. That request has an empty body `{}` (session required); its response has the login-start shape `{challenge_id, nonce, salt, kdf, mode, expires_at, bcrypt?}` for the session's user (OQ-8).
 - `client_binding` follows §13.3, as for login (OQ-19).
 - Server verifies the proof against the current record and swaps the record in a single atomic update (compare-and-swap on `record_rev`, read when the proof was verified). A lost compare-and-swap is `409 conflict` (§8.5, OQ-20).
@@ -340,7 +342,7 @@ Authenticated session required. One request:
 ### 9.4 Password reset
 1. `POST /password/reset/request {email}` → always `202`.
 2. Server creates a 32-byte random token, stores **SHA-256(token)**, TTL 15 min, single use, emails the link. The token goes in the URL fragment and is posted by the landing page, as for verification (§9.1). The fragment also carries the account's normalized username, `https://app/reset#t=<token>&u=<username>`, because the client needs it to derive the new key (§6) and no reset response names it (D-052). At most 3 reset mails per address per hour (§10.4); every path does the same store work (§10.3). Using one link ends every other link of the address.
-3. `POST /password/reset/complete {token, new: {...registration payload}}` → validates `new` (invalid → `400`, token **not** consumed), then atomically consumes the token, replaces the record (compare-and-swap on `record_rev`; lost → `409`), revokes all sessions.
+3. `POST /password/reset/complete {token, new: {salt, kdf, public_key}}` (no `policy_proof` in v0.1, §2.4, D-085) → validates `new` (invalid → `400`, token **not** consumed), then atomically consumes the token, replaces the record (compare-and-swap on `record_rev`; lost → `409`), revokes all sessions.
    - Token malformed, unknown, used or expired → `401 invalid_credentials` (OQ-21).
    - Reset is the "email flow" that unlocks accounts (§10.4): it sets `status = active` (clearing `locked` and `pending_verification`, §9.1), resets the failure counter, sets `mode = "schnorr-v1"` (`opaque-v1` through `/opaque/password/reset/complete`, §11, D-064), deletes any `legacy_hash`/`bcrypt` fields, and does **not** log the user in (OQ-22).
    - For a `pending_verification` or `locked` account a reset request sends a token as for an active one (OQ-16).
@@ -490,7 +492,7 @@ Interface with `put(challenge)`, `consume(challenge_id) -> Option<Challenge>` (a
   4. `reg_binding` is constrained (e.g. `assert(reg_binding != 0)`) so it cannot be optimized out.
 - `reg_binding = Field(SHA-256(JCS(registration payload without the proof))[0..31])`, where JCS is the JSON Canonicalization Scheme, RFC 8785 (M6) — ties the proof to this registration so it cannot be replayed.
 - Blocklist: built by `tools/blocklist` from a public common-password list with a permissive license (verify license in S29), normalized with OpaqueString, hashed with the same Poseidon2 packing, sorted, with sentinels `0` and `p−1`, Merkle tree of fixed depth (default 17).
-- Verification on the server with NoirJS / bb.js.
+- Verification on the server with NoirJS / bb.js, on `POST /register` when the operator turns it on (`requireProof`). v0.1 checks no other route (§2.4, D-085).
 
 ### 12.4 Known limitation (must be documented)
 The proof shows "the client knows *a* password that satisfies the policy". It does **not** prove that this password is the one behind `X`, because Argon2id cannot be proven in a circuit at reasonable cost. A modified client can therefore lie; the proof protects against honest-client bugs and makes policy *auditable*, not tamper-proof. Linking the two is listed as research in §18.
@@ -644,6 +646,7 @@ One build for both sides (D-007), targets `web` (browser, `@unsaid/client`'s Wor
 - **Post-quantum:** a quantum attacker recovers `x` from `X` directly, and OPAQUE's OPRF has no efficient PQ replacement yet. Track the hybrid PQ aPAKE work (draft-vos-cfrg-pqpake, CPaceOQUAKE+). v1 provides crypto agility (record versions, upgrade flow) so a hybrid mode can be added later. Write `docs/pq-roadmap.md` (S33).
 - **Origin binding for OPAQUE (Mode 3):** v1 OPAQUE logins carry no `client-binding` (D-063, §2.2), so a relayed OPAQUE login succeeds even with `require_origin_binding`. A v2 could bind `origin:` ‖ origin through opaque-ke's context or identifiers; that changes the transcript and needs a protocol version bump (D-079).
 - Linking policy proofs to `X` (§12.4).
+- Policy proofs beyond registration (D-085): a `reg_binding` for each `new` payload (`password/change` bound to at least `{purpose, username, new}` and the `challenge_id`, reset, OPAQUE registration's `upload`) and `requireProof` on those routes. Upgrade keeps its exception (§9.6).
 - Threshold OPAQUE (split the OPRF key across servers).
 - Auth.js provider, mobile native SDKs.
 

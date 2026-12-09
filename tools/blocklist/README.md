@@ -34,6 +34,16 @@ Builds the common-password blocklist that `circuits/policy` proves non-membershi
 Current build: 100,000 lines → 99,999 entries (one line is empty) → 99,999 distinct hashes →
 100,001 leaves. Root `0x0ae78f30e198419334fdaf612a71287f4ea56dbb810d4f602d3bf5f7150c25e7`.
 
+**Relevance by policy length (R7 M1, accepted for v0.1).** The list is a top-100k of common
+passwords, and common passwords are short: only **72** entries have 15 or more characters, while
+39,329 have 8 or more. At the default `min_len` of 15 (password as the only factor) the length
+check already rejects almost everything on the list, and the proof (about 8,900 of the circuit's
+14,039 gates, plus the 6.4 MB `tree.bin` download) screens out 72 further passwords. At `min_len` 8
+(a deployment with a second factor) it screens out tens of thousands. SPEC §12.1's "blocklist
+screening is mandatory" is met in letter at 15 and in spirit at 8. Roadmap: rebuild from a larger
+corpus filtered to entries of 8 or more code points; a million-scale list still fits depth 20, at
+the cost of a new root, a new VK (and CRS size, D-086) and a D-entry.
+
 ## Commands
 
 ```bash
