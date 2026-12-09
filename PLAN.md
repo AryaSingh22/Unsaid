@@ -108,7 +108,8 @@ Next: <next card id>
 | S25 | Reproducible builds + SRI | 6 | ✅ (D-076; local double build identical, CI job runs on first push) |
 | S26 | WEBCAT spike | 6 | ✅ (D-077; outcome: plan doc `docs/code-integrity.md`, no manifest; enrollment needs an owner domain + Sigsum keys, test network only, Firefox only) |
 | S27 | Extension mode (origin binding) | 6 | ✅ (D-078; R4 M4 `opaqueOnly` + extension OPAQUE pins; OPAQUE logins are not origin-bound (no binding in OPAQUE, D-063), stated in extension/README.md and the lab; `docs/` not updated, for R6/S33) |
-| R6 | Code-integrity review | 6 | ⬜ |
+| R6 | Code-integrity review | 6 | ✅ (findings in docs/reviews/R6.md; base `5dc1b07`, tags `review-R1`…`review-R5` were missing; no critical: page JS cannot influence the binding; I1/I2 SPEC §2.2 + threat model rows 7 and 9 overclaim extension mode and OPAQUE binding, I3 S25 CI double build never run (nothing pushed since S00a), I4 extension bundle not reproducible/hashed; local double build identical, 19 files) |
+| R6f | Code-integrity review fixes | 6 | ⬜ |
 | S28 | Noir setup + length circuit | 7 | ⬜ |
 | S29 | Blocklist builder | 7 | ⬜ |
 | S30 | Non-membership circuit + integration | 7 | ⬜ |
