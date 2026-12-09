@@ -121,6 +121,24 @@ pub enum ResetIssue {
     Unknown,
 }
 
+/// Which reset entry [`UserStore::issue_unlock`] writes (SPEC §10.2, D-093). No `Debug`: the
+/// `issue_for` of an account entry is the unlock bit, which is never logged.
+#[derive(Clone, Copy)]
+pub enum UnlockEntry<'a> {
+    /// The username has a record (any status, any mode): the reset entry of its address, the
+    /// one [`UserStore::issue_reset`] keeps, so the unlock mail shares the reset mail cap.
+    Account {
+        /// The record's address.
+        email: &'a NormalizedEmail,
+        /// `Some(user_id)` when the proof was correct for this `locked` record: issue a token
+        /// for the account if the address is under the cap. `None`: issue nothing.
+        issue_for: Option<UserId>,
+    },
+    /// The username has no record: an entry keyed by the username, kept apart from the address
+    /// entries, that never issues.
+    Unknown(&'a NormalizedUsername),
+}
+
 /// User records, keyed by normalized username, with a unique normalized email (SPEC §7, §9.1).
 pub trait UserStore {
     /// The record for `username`, if any.
@@ -231,6 +249,23 @@ pub trait UserStore {
         pending: PendingReset,
         now: Timestamp,
     ) -> Result<ResetIssue, BackendError>;
+
+    /// The unlock step of `login/finish` (SPEC §10.2, §10.4, D-093), one call on **every**
+    /// counted `401`, so a guesser cannot tell the cases apart by store work. One atomic write
+    /// of `entry`'s reset entry with [`UserStore::issue_reset`]'s rules 1–3: open a window if
+    /// due, drop dead and expired tokens, then store `pending` live for `issue_for` and count it
+    /// if it is `Some` and fewer than [`crate::RESET_MAILS_PER_WINDOW`] tokens were issued in
+    /// the window, otherwise store it dead. Returns whether a token was issued (mail the
+    /// unlock link). The record was already read by `login/finish`: no second read.
+    ///
+    /// # Errors
+    /// [`BackendError`].
+    fn issue_unlock(
+        &self,
+        entry: UnlockEntry<'_>,
+        pending: PendingReset,
+        now: Timestamp,
+    ) -> Result<bool, BackendError>;
 
     /// Consumes a reset token (SPEC §9.4), one atomic step: if a token with `token_hash` is live
     /// at `now` and bound to an account, removes it **and every other token of the same address** (a completed reset

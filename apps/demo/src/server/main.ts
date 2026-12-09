@@ -208,6 +208,18 @@ function render(mail: UnsaidMail): { subject: string; text: string } {
           "If it was not you, ignore this mail: your password stays as it is.",
         ].join("\n"),
       };
+    case "unlock_account":
+      return {
+        subject: "Your Unsaid demo account is locked",
+        text: [
+          `Someone signed in to the account "${mail.username}" with the right password, but the account is locked after too many failed attempts, so the sign-in failed.`,
+          "",
+          `If it was you, open this link before ${mail.expiresAt} and choose a new password to unlock it:`,
+          mail.link,
+          "",
+          "If it was not you, someone knows your password: open the link and choose a new one.",
+        ].join("\n"),
+      };
   }
 }
 

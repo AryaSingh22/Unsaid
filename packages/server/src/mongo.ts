@@ -4,7 +4,8 @@
 // Every state change that must be atomic is one single-document operation: `findOneAndDelete`
 // for challenges (an OPAQUE login's secret state rides on its challenge and is deleted with it,
 // D-063), an aggregation-pipeline `findOneAndUpdate` for the account counter, the IP
-// buckets and an address's reset entry (`issueReset`), a filtered `updateOne` for `lock`, for
+// buckets and an address's reset entry (`issueReset`, and `login/finish`'s unlock step
+// `issueUnlock`, D-093), a filtered `updateOne` for `lock`, for
 // the password-change and reset compare-and-swaps (`swapCredentials`, `resetCredentials`,
 // filtered on `record_rev`), for storing an upgrade token (`setUpgradeToken`) and for the legacy
 // upgrade, which consumes the token, swaps the record and deletes the bcrypt hash in the same
@@ -422,10 +423,7 @@ class MongoUserStore implements UserStore {
 
   /**
    * One read of the record holding `email` and one upsert of the address's reset entry, on every
-   * path (SPEC §10.3, D-052). The upsert is one pipeline update: open a new window if the last
-   * one is over, drop dead and expired tokens, issue if an account is present and under the cap,
-   * and append the request's token, live if issued and dead (`user_id: null`) otherwise, so
-   * every path writes the same shape.
+   * path (SPEC §10.3, D-052).
    */
   async issueReset(email: string, token: ResetToken, now: string): Promise<ResetIssue> {
     await this.ready;
@@ -437,10 +435,29 @@ class MongoUserStore implements UserStore {
     // A pending record past its deadline counts as absent, before the TTL monitor deletes it.
     const present =
       row !== null && !(row.status === PENDING && row.pending_expires_at instanceof Date && row.pending_expires_at <= at);
-    const stored = (userId: string | null): ResetTokenRow => ({
+    const issued = await this.writeResetEntry(email, present && row !== null ? row.user_id : null, token, at);
+    if (issued && row !== null) return { kind: "issued", username: row.username, userId: row.user_id };
+    return present ? { kind: "capped" } : { kind: "unknown" };
+  }
+
+  /** One upsert of the reset entry `key`, no record read (SPEC §10.2, D-093). */
+  async issueUnlock(key: string, userId: string | null, token: ResetToken, now: string): Promise<boolean> {
+    await this.ready;
+    return this.writeResetEntry(key, userId, token, new Date(now));
+  }
+
+  /**
+   * The one write of `issueReset` and `issueUnlock` (D-052, D-093): one pipeline upsert of the
+   * entry `key` that opens a new window if the last one is over, drops dead and expired tokens,
+   * issues for `userId` if it is non-null and the window is under the cap, and appends the
+   * request's token, live if issued and dead (`user_id: null`) otherwise, so every path writes
+   * the same shape. Resolves whether it issued.
+   */
+  private async writeResetEntry(key: string, userId: string | null, token: ResetToken, at: Date): Promise<boolean> {
+    const stored = (owner: string | null): ResetTokenRow => ({
       hash: token.tokenHash,
       expires_at: new Date(token.expiresAt),
-      user_id: userId,
+      user_id: owner,
     });
     const pipeline = [
       // A missing `window_start` is null, which sorts before every date: a fresh window.
@@ -457,14 +474,14 @@ class MongoUserStore implements UserStore {
           },
         },
       },
-      { $set: { issued: { $and: [{ $literal: present }, { $lt: ["$sent", RESET_CAP] }] } } },
+      { $set: { issued: { $and: [{ $literal: userId !== null }, { $lt: ["$sent", RESET_CAP] }] } } },
       {
         $set: {
           sent: { $cond: ["$issued", { $add: ["$sent", 1] }, "$sent"] },
           tokens: {
             $concatArrays: [
               "$tokens",
-              [{ $cond: ["$issued", { $literal: stored(row?.user_id ?? null) }, { $literal: stored(null) }] }],
+              [{ $cond: ["$issued", { $literal: stored(userId) }, { $literal: stored(null) }] }],
             ],
           },
         },
@@ -473,15 +490,14 @@ class MongoUserStore implements UserStore {
       { $unset: "fresh" },
     ];
     const entry = await upsertRetry(() =>
-      this.resets.findOneAndUpdate({ _id: email }, pipeline, {
+      this.resets.findOneAndUpdate({ _id: key }, pipeline, {
         upsert: true,
         returnDocument: "after",
         projection: { issued: 1 },
       }),
     );
     if (entry === null) throw new Error("reset store returned no document");
-    if (entry.issued && row !== null) return { kind: "issued", username: row.username, userId: row.user_id };
-    return present ? { kind: "capped" } : { kind: "unknown" };
+    return entry.issued;
   }
 
   async consumeReset(tokenHash: string, now: string): Promise<string | null> {

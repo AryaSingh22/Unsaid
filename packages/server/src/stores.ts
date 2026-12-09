@@ -159,6 +159,20 @@ export interface UserStore {
    */
   issueReset(email: string, token: ResetToken, now: string): Promise<ResetIssue>;
   /**
+   * The unlock step of `login/finish` (SPEC §10.2, §10.4, D-093), with the rules of
+   * `unsaid-server`'s `UserStore::issue_unlock`: one call on **every** counted 401, so the cases
+   * cannot be told apart by store work. One write of the reset entry `key` with `issueReset`'s
+   * window, cap and dead-token rules and no record read (the router already read it): if
+   * `userId` is non-null (the proof was correct for that `locked` account) and fewer than
+   * `resetMailsPerWindow()` tokens were issued in the window, store `token` for `userId` and
+   * resolve `true` (queue the unlock mail); otherwise store it dead and resolve `false`.
+   *
+   * `key` is the record's address (so the unlock mail shares the address's reset cap), or, for
+   * a username without a record, `unknown/<logUserRef>`, which contains no `@` and so is never
+   * an address.
+   */
+  issueUnlock(key: string, userId: string | null, token: ResetToken, now: string): Promise<boolean>;
+  /**
    * One atomic step (SPEC §9.4): if a token with `tokenHash` is live at `now` (RFC 3339) and
    * bound to an account, removes it **and every other token of its address**, and resolves the
    * `user_id` it was issued for; otherwise changes nothing and resolves `null`.

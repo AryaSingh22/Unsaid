@@ -29,7 +29,12 @@
 //   atomically (401) → expiry, username and purpose (401) → count the attempt before verifying
 //   (429 during backoff, D-041) → load the record → client binding, strict `R`/`s`, equal-work
 //   verification (401; a wrapped record past `wrap.maxAgeDays` fails like an inactive one, here
-//   and on `password/change` and `upgrade`, SPEC §9.6) → on a counted 401 at the threshold, lock
+//   and on `password/change` and `upgrade`, SPEC §9.6) → on **every** counted 401, the unlock
+//   step: a fresh reset token and one `issueUnlock` upsert (the record's address entry, or
+//   `unknown/<user_ref>` without a record), which issues only when the proof was correct for a
+//   `locked` Schnorr record and the address is under the reset cap (3 per hour, shared with
+//   `password/reset/request`), and then queues the `unlock_account` mail (SPEC §10.2, D-093;
+//   the answer, headers and log line never change) → on a counted 401 at the threshold, lock
 //   the record → on success, clear
 //   the counter, ask `onPrimaryAuthSuccess` → if `done` and the verified record is older than
 //   the defaults (`upgradeParams`, SPEC §9.5), store an `upgrade` challenge for its username →
@@ -1166,20 +1171,33 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
       let userId: string;
       let verifiedJson: string;
       let verifiedRev: number;
+      let record: UserRecordDoc | null = null;
+      // The unlock bit (SPEC §10.2, D-093): the proof was correct for a `locked` record. A
+      // password oracle: never logged, only handed to the store as data.
+      let unlock = false;
       try {
         // One stringify and one record parse on both paths (R2 I1).
-        const record = await users.findByUsername(username);
+        record = await users.findByUsername(username);
         const json = JSON.stringify(record);
-        userId = ctx.verifyLoginProof(finish, challenge, record === null ? undefined : json, nowSecs());
-        // `verifyLoginProof` never accepts a missing record.
+        const verdict = ctx.verifyLoginAttempt(finish, challenge, record === null ? undefined : json, nowSecs());
+        try {
+          unlock = verdict.unlock;
+          userId = verdict.userIdOrThrow();
+        } finally {
+          verdict.free();
+        }
+        // `verifyLoginAttempt` never accepts a missing record.
         if (record === null) throw new Fault(500, "internal_error", "verified without a record");
         verifiedJson = json;
         // The session below is bound to this revision (R3 I1).
         verifiedRev = record.record_rev;
       } catch (e) {
-        // A counted rejection at the threshold locks the record, known name or not (D-041).
-        if (attempt.lockIfRejected && classify(e).status === 401) {
-          await users.lock(username, rfc3339(nowSecs()));
+        if (classify(e).status === 401) {
+          // Every counted rejection makes the same one reset-entry write (D-093); only a correct
+          // proof for a locked record, under the address's cap, issues a token and a mail.
+          await unlockStep(c, username, record, unlock);
+          // A counted rejection at the threshold locks the record, known name or not (D-041).
+          if (attempt.lockIfRejected) await users.lock(username, rfc3339(nowSecs()));
         }
         throw e;
       }
@@ -1709,6 +1727,31 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
         reset.free();
       }
     });
+  }
+
+  /**
+   * `login/finish`'s unlock step (SPEC §10.2, §10.4, D-093), run on every counted 401: a fresh
+   * reset token on every path, then one `issueUnlock` on the record's address entry (issuing for
+   * the account only when `unlock` is set and the address is under the reset cap) or, without a
+   * record, on the username's own entry (`unknown/<user_ref>`, never an address). An issued token
+   * queues the `unlock_account` mail. Nothing here changes the answer, its headers or the log.
+   */
+  async function unlockStep(c: Ctx, username: string, record: UserRecordDoc | null, unlock: boolean): Promise<void> {
+    const t = nowSecs();
+    const expiresAt = rfc3339(t + RESET_TTL_SECS);
+    const token = newVerificationToken();
+    const key = record === null ? `unknown/${c.userRef ?? ctx.logUserRef(username)}` : record.email;
+    const owner = record !== null && unlock ? record.user_id : null;
+    const issued = await users.issueUnlock(key, owner, { tokenHash: token.hash, expiresAt }, rfc3339(t));
+    if (issued && record !== null) {
+      mails.push({
+        kind: "unlock_account",
+        to: record.email,
+        username: record.username,
+        link: `${resetUrl}#${resetFragment(token.value, record.username)}`,
+        expiresAt,
+      });
+    }
   }
 
   // POST /password/reset/request (SPEC §8.4, §9.4, §10.3, §10.4): always 202 check_email; the

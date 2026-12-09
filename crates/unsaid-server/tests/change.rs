@@ -15,7 +15,8 @@ use unsaid_server::{
     AuthFault, BackendError, InMemoryChallengeStore, InMemoryRateLimiter, InMemoryUserStore,
     LoginStartResponse, ManualClock, NormalizedEmail, PasswordChangeStartRequest, PendingReset,
     PendingUpgrade, PendingVerification, RegisterOutcome, RequestFault, ResetIssue, Server,
-    ServerError, ServerSecret, Status, UserId, UserRecord, UserStore, VerificationTokenHash,
+    ServerError, ServerSecret, Status, UnlockEntry, UserId, UserRecord, UserStore,
+    VerificationTokenHash,
 };
 
 /// Alice after a change: same username, new password, new salt.
@@ -317,6 +318,15 @@ impl UserStore for RacingStore {
         now: Timestamp,
     ) -> Result<ResetIssue, BackendError> {
         self.inner.issue_reset(email, pending, now)
+    }
+
+    fn issue_unlock(
+        &self,
+        entry: UnlockEntry<'_>,
+        pending: PendingReset,
+        now: Timestamp,
+    ) -> Result<bool, BackendError> {
+        self.inner.issue_unlock(entry, pending, now)
     }
 
     fn consume_reset(
