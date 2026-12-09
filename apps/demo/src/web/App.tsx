@@ -25,6 +25,7 @@ import {
   type UnsaidClient,
   type UnsaidClientOptions,
 } from "@unsaid/client";
+import { unsaidWasm } from "virtual:unsaid-wasm-pin";
 
 import { DEMO_REALM, UNSAID_BASE } from "../shared/config";
 import { Bench } from "./Bench";
@@ -35,13 +36,17 @@ import { Lab } from "./Lab";
 /** SPEC §12.1: the password is the only factor in this demo, so at least 15 characters. */
 const MIN_LENGTH = 15;
 
-/** The demo's client options; `hibp` turns on the opt-in Have I Been Pwned check (SPEC §12.2). */
+/**
+ * The demo's client options; `hibp` turns on the opt-in Have I Been Pwned check (SPEC §12.2).
+ * `wasm` pins the `.wasm` the worker loads to the hash compiled into this script (D-091).
+ */
 function options(mode: "schnorr-v1" | "opaque-v1", hibp: boolean): UnsaidClientOptions {
   return {
     realm: DEMO_REALM,
     baseUrl: UNSAID_BASE,
     mode,
     passwordCheck: { minLength: MIN_LENGTH, breached: hibp },
+    wasm: unsaidWasm,
   };
 }
 

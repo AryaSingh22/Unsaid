@@ -23,7 +23,7 @@ import { registrationBinding } from "@unsaid/policy-circuit/binding";
 import { EngineError, type PasswordScreen, type PolicyProveRequest, type Prepared } from "./engine";
 import { UnsaidClientError, toErrorCode, type UnsaidErrorCode } from "./errors";
 import type { PasswordIssue } from "./guidance";
-import { WorkerEngine, type WorkerLike } from "./rpc";
+import { isSriHash, WorkerEngine, type LoadWasmMessage, type WasmSource, type WorkerLike } from "./rpc";
 import {
   LEGACY_MODE,
   OPAQUE_MODE,
@@ -177,8 +177,23 @@ export interface UnsaidClientOptions {
   /**
    * Creates the Web Worker that runs Argon2 and the proof. Default: this package's own
    * `worker.ts` as a module worker. Override it only to load the worker from another URL.
+   * Cannot be combined with `wasm`: a custom worker loads its own engine.
    */
   readonly worker?: () => WorkerLike;
+  /**
+   * Pins the `unsaid-wasm` `.wasm` the default worker loads (S33b, D-091): `url` (resolved
+   * against the page) and `integrity`, one SRI hash (`sha384-…`; `sha256-` and `sha512-` are
+   * accepted). The worker fetches it with `fetch(url, { integrity })`, so the browser refuses
+   * any other bytes, and every operation then fails with `worker_error`. Without this option the
+   * worker loads the `.wasm` from the URL its bundler gave it, unchecked.
+   *
+   * Put both values into the page's entry script at build time (hash the `.wasm` the build
+   * ships), and pin that script with an SRI attribute in the HTML: then the HTML's hashes cover
+   * the entry script, the entry script's covers the `.wasm`. What this does not cover: the
+   * worker script itself is still loaded by URL, unpinned, and a changed worker can ignore the
+   * option; and whoever serves the HTML can change every hash (`docs/reproducible-builds.md`).
+   */
+  readonly wasm?: { readonly url: string; readonly integrity: string };
   /**
    * Allow the lazy bcrypt migration's one-time legacy login (SPEC §9.6, D-057). Default `false`.
    *
@@ -389,12 +404,34 @@ export interface UnsaidClient {
   close(): void;
 }
 
-function defaultWorker(): WorkerLike {
+/**
+ * Starts this package's own worker. Its first message says how to load the `.wasm` (D-091), so it
+ * is queued before any engine request.
+ */
+function defaultWorker(wasm: WasmSource | null): WorkerLike {
   if (typeof Worker === "undefined") {
     throw new UnsaidClientError("worker_error");
   }
   // Written inline so bundlers (Vite, webpack 5, Parcel) emit the worker as its own chunk.
-  return new Worker(new URL("./worker.ts", import.meta.url), { type: "module", name: "unsaid" });
+  const worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module", name: "unsaid" });
+  const load: LoadWasmMessage = { loadWasm: wasm };
+  worker.postMessage(load);
+  return worker;
+}
+
+/** The `wasm` option, checked and with an absolute URL; `undefined` if it is not valid. */
+function wasmSource(w: unknown): WasmSource | undefined {
+  if (!isObject(w) || Object.keys(w).length !== 2 || typeof w["url"] !== "string" || !isSriHash(w["integrity"])) {
+    return undefined;
+  }
+  let url: URL;
+  try {
+    url = new URL(absoluteUrl(w["url"]));
+  } catch {
+    return undefined;
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return undefined;
+  return { url: url.href, integrity: w["integrity"] };
 }
 
 function isPositiveInt(n: unknown): n is number {
@@ -413,6 +450,8 @@ function checkOptions(o: UnsaidClientOptions): void {
     (o.opaqueOnly !== true || (o.mode !== SUPPORTED_MODE && o.legacyLogin !== true)) &&
     (o.kdf === undefined ||
       (o.kdf.alg === "argon2id" && isPositiveInt(o.kdf.m_kib) && isPositiveInt(o.kdf.t) && isPositiveInt(o.kdf.p))) &&
+    // A custom worker loads its own engine, so the pin could not be honoured (D-091).
+    (o.wasm === undefined || (o.worker === undefined && wasmSource(o.wasm) !== undefined)) &&
     (o.policy === undefined || isPolicyConfig(o.policy)) &&
     (o.passwordCheck === undefined || isPasswordCheckConfig(o.passwordCheck));
   if (!ok) {
@@ -523,7 +562,14 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
   const kdfJson = JSON.stringify(kdfWire);
   const credentials = options.credentials ?? "same-origin";
   const doFetch = options.fetch ?? ((input: string, init: RequestInit) => globalThis.fetch(input, init));
-  const engine = new WorkerEngine(options.worker ?? defaultWorker);
+  /** The pinned `.wasm` (D-091); `checkOptions` has already refused an invalid one. */
+  let wasm: WasmSource | null = null;
+  if (options.wasm !== undefined) {
+    const source = wasmSource(options.wasm);
+    if (source === undefined) throw new UnsaidClientError("invalid_config");
+    wasm = source;
+  }
+  const engine = new WorkerEngine(options.worker ?? (() => defaultWorker(wasm)));
   /** Refuse every account mode but `opaque-v1` (R4 M4, D-069). */
   const opaqueOnly = options.opaqueOnly === true;
   /** The mode of new records (D-063); always OPAQUE for an OPAQUE-only client. */

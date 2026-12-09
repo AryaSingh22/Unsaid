@@ -519,7 +519,7 @@ Evaluate WEBCAT (signed manifest verified by a browser extension before code run
   - absent or `b"web-unbound"`, and only when `require_origin_binding = false`.
   Any other value → the uniform 401 (§10.1), before the transcript is built. A proof bound to another origin is therefore rejected whatever `require_origin_binding` says.
 - The same rule applies to every proof-carrying request (login, change-password, upgrade).
-- Extension (Manifest V3) bundles the same WASM SDK; the page talks to it through `window.postMessage` → content script → service worker with strict origin checks.
+- Extension (Manifest V3) bundles the same WASM SDK; the page talks to it through `window.postMessage` → content script → service worker with strict origin checks. `window.postMessage` carries only the handshake; the session's requests and answers then run on a `MessagePort` the handshake transfers (D-091).
 
 ---
 

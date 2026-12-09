@@ -25,6 +25,8 @@ if (!["1", "0", undefined].includes(process.env["UNSAID_LAB_INSECURE_DEMO"])) {
  * that already has an `integrity`, or an `index.html` with nothing to pin stops the build.
  * The Web Workers and the `.wasm` are loaded from inside the pinned entry script, which SRI
  * attributes cannot reach; their hashes are in the release manifest (tools/hash-bundles.mjs).
+ * The `unsaid-wasm` `.wasm` is pinned from the entry script instead (`wasmPin` below, D-091);
+ * the workers are not.
  */
 function subresourceIntegrity(): Plugin {
   let outDir = "";
@@ -67,10 +69,43 @@ function subresourceIntegrity(): Plugin {
   };
 }
 
-const insecureGlobOff = fileURLToPath(new URL("./src/web/insecure-glob.off.ts", import.meta.url));
+/** The virtual module that gives the demo's clients their `.wasm` pin (S33b, D-091). */
+const WASM_PIN_ID = "virtual:unsaid-wasm-pin";
+const WASM_SPECIFIER = "unsaid-wasm/unsaid_wasm_bg.wasm";
+
+/**
+ * `import { unsaidWasm } from "virtual:unsaid-wasm-pin"` gives `{ url, integrity }` for
+ * `@unsaid/client`'s `wasm` option: the URL Vite serves the `unsaid-wasm` `.wasm` at, and the
+ * sha384 SRI hash of that same file, computed when the module is built. The module ends up in
+ * the entry script, which `index.html` pins with SRI, so the HTML's hashes cover the entry
+ * script and the entry script's covers the `.wasm`. The client fetches it with
+ * `fetch(url, { integrity })`, and the browser refuses any other bytes.
+ */
+function wasmPin(): Plugin {
+  return {
+    name: "unsaid:wasm-pin",
+    resolveId(id) {
+      return id === WASM_PIN_ID ? `\0${WASM_PIN_ID}` : undefined;
+    },
+    async load(id) {
+      if (id !== `\0${WASM_PIN_ID}`) return undefined;
+      const resolved = await this.resolve(WASM_SPECIFIER, resolve(repoRoot, "apps/demo/index.html"));
+      if (resolved === null || resolved.external) throw new Error(`wasm pin: cannot resolve ${WASM_SPECIFIER}`);
+      const file = resolved.id.replace(/[?#].*$/, "");
+      this.addWatchFile(file);
+      const integrity = `sha384-${createHash("sha384").update(readFileSync(file)).digest("base64")}`;
+      return [
+        `import url from ${JSON.stringify(`${WASM_SPECIFIER}?url`)};`,
+        `export const unsaidWasm = Object.freeze({ url, integrity: ${JSON.stringify(integrity)} });`,
+      ].join("\n");
+    },
+  };
+}
+
+const insecureGlobOff =fileURLToPath(new URL("./src/web/insecure-glob.off.ts", import.meta.url));
 
 export default defineConfig({
-  plugins: [react(), subresourceIntegrity()],
+  plugins: [react(), wasmPin(), subresourceIntegrity()],
   resolve: {
     alias: insecureDemo ? [] : [{ find: /^\.\/insecure-glob$/, replacement: insecureGlobOff }],
   },

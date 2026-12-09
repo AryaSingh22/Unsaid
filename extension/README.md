@@ -43,14 +43,19 @@ extension only runs the engine. The client sends the extension's binding as `cli
 ## How the origin is obtained
 
 ```
-page ── window.postMessage ──▶ content script ── chrome.runtime port ──▶ service worker
-        (same window, own origin)               (one port per session)    engine per port
+page ── "open" + MessagePort (window) ──▶ content script ── chrome.runtime port ──▶ service worker
+page ◀═════ requests / answers (MessagePort) ═════▶          (one port per session)    engine per port
 ```
 
-- **Page → content script.** The content script accepts only messages from its own window
-  (`event.source === window`) and its own origin, on the `unsaid-extension/v1` channel, with a
-  32-hex-digit session id. It answers with `targetOrigin` set to that origin. Each frame has its
-  own content script and talks only to its own window.
+- **Page → content script.** The page opens a session by posting `open` on `window` with one
+  transferred `MessagePort`. The content script accepts it only from its own window
+  (`event.source === window`) and its own origin, on the `unsaid-extension/v2` channel, with
+  exactly one port. Every request and answer after that goes over the port, never as a `window`
+  `message` event (R6 M1, D-091), so passwords are not broadcast to every listener in the page.
+  Each frame has its own content script and talks only to its own window. This keeps passwords
+  out of reach of scripts and other extensions that merely listen to `window` messages. It does
+  not stop code that runs in the page and targets Unsaid: such code can take the port from the
+  `open` event or call the client directly (XSS on the real origin is out of scope).
 - **Content script → service worker.** One port per page session. The service worker takes the
   origin from `port.sender.origin`, which the browser fills in. It requires a sender from this
   extension's own content script in a tab and frame, a serialized `http(s)` origin
@@ -103,7 +108,7 @@ is no UI for that yet.
 | | Extension mode |
 |---|---|
 | A proof made on a phishing page and relayed to the real site | ✅ refused: it is bound to the phishing origin, and the server rebuilds the transcript with its own `expectedOrigin` (the attack lab's phishing panel shows this) |
-| A password typed into a phishing page | ❌ still exposed (SPEC §2.2). The page passes the password to the extension through `window.postMessage`, so any page the user types it into has it. With the password, an attacker can compute a proof with **any** binding in their own code: the binding is not a secret |
+| A password typed into a phishing page | ❌ still exposed (SPEC §2.2). The page passes the password to the extension (over a `MessagePort` since S33b), so any page the user types it into has it. With the password, an attacker can compute a proof with **any** binding in their own code: the binding is not a secret |
 | `requireOriginBinding: true` | Refuses `web-unbound` proofs from a page's own client copy. It does not stop someone who has the password (see above) |
 | OPAQUE logins | ❌ **not origin-bound.** OPAQUE messages carry no client binding (D-063), so a relayed OPAQUE login succeeds and `requireOriginBinding` does not apply to it. The extension adds only the downgrade pins for OPAQUE accounts. Binding OPAQUE to the origin needs a protocol change (a new version, not done here) |
 | A malicious page script on the real origin (XSS) | ❌ It runs on the right origin, so its proofs carry the right binding |
