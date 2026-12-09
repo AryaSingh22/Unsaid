@@ -13,13 +13,14 @@
  * by "Forget". Use a throwaway lab password.
  *
  * The second half of SPEC §14 panel 5, the same attack against extension mode (the origin bound by
- * the browser, SPEC §13.3), needs the extension and `requireOriginBinding`, which come in S27. Until
- * then the panel says what extension mode will and will not change, worded after SPEC §2.2.
+ * the browser, SPEC §13.3), is `LabExtensionMode.tsx` (S27): with the Unsaid extension installed it
+ * shows the binding mismatch; without it, how to install it and what it would change (SPEC §2.2).
  */
 
 import { useState, type FormEvent, type ReactNode } from "react";
 
 import { describeUnsaid, legacyPost, StatusLine, unsaid, type Status } from "./lab-common";
+import { ExtensionModeHalf } from "./LabExtensionMode";
 
 /** The attacker's lookalike address. */
 export const PHISHING_URL = "https://unsaid-dem0-login.example/login";
@@ -150,17 +151,7 @@ export function PhishingPanel(): ReactNode {
             <strong>{PHISHING_ADVICE}</strong>
           </p>
         </div>
-        <div className="lab-side" data-testid="phish-extension">
-          <h3>Same, with extension mode: comes with S27</h3>
-          <p className="note">
-            In extension mode the browser extension, not the page, puts the page's origin into the proof (the
-            <code> client-binding</code> of SPEC §8.1, §13.3). A proof made on the phishing page is bound to the phishing
-            origin, so the real site rejects it: ✅ proof unusable at the real site; password still exposed to the phishing
-            page (SPEC §2.2). The binding stops the page from relaying its proof, not from keeping the password, which works
-            at the real site like any password. This half of the panel will show the binding mismatch once the extension is
-            built (S27).
-          </p>
-        </div>
+        <ExtensionModeHalf />
       </div>
     </section>
   );

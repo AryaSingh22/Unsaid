@@ -1,10 +1,13 @@
 /**
  * The demo server: one Express app on one origin that serves
  *
- * - the Unsaid endpoints (`@unsaid/server`) under `/unsaid`,
+ * - the Unsaid endpoints (`@unsaid/server`) under `/unsaid`, and a second copy over the same
+ *   database under `/unsaid-strict` with `requireOriginBinding: true` (SPEC §13.3, S27): the
+ *   attack lab's extension-mode half of the phishing panel logs in there,
  * - the attack lab's legacy login (bcrypt, password sent; `legacy.ts`) under `/lab/legacy`,
  * - the attack lab's "dump DB" of the lab's own records (`breach.ts`) under `/lab/breach`,
  * - `GET /api/me` (needs a session) and `POST /api/logout`,
+ * - `GET /lab/config`: the real origin and the lab's phishing origin (below, or `null`),
  * - the React pages: through Vite's middleware in development, from `dist/` in production.
  *
  * Page, API and WASM share one origin, so the router's `Origin` check (SPEC §10.5) and the
@@ -32,6 +35,10 @@
  *   HTTP send API; open the UI to click the verification or reset link. Without it mail is
  *   dropped and only its kind is printed: links carry tokens and are never logged (CLAUDE.md
  *   rule 3).
+ * - `UNSAID_LAB_PHISH_PORT`: a second port, on `127.0.0.1`, that serves the same pages under
+ *   another origin (`http://127.0.0.1:<port>`): the attack lab's "phishing site" for extension
+ *   mode (S27, D-078). Its POSTs to the Unsaid routers fail the `Origin` check like any foreign
+ *   site's. Default `PORT + 1` in development; off in production unless set (`0` turns it off).
  */
 
 import { randomBytes } from "node:crypto";
@@ -49,7 +56,7 @@ import {
   type UserStore,
 } from "@unsaid/server";
 
-import { BREACH_BASE, DEFAULT_PORT, DEMO_REALM, LEGACY_BASE, UNSAID_BASE } from "../shared/config.js";
+import { BREACH_BASE, DEFAULT_PORT, DEMO_REALM, LEGACY_BASE, UNSAID_BASE, UNSAID_STRICT_BASE } from "../shared/config.js";
 import { autoActivate, autoActivatePolicy } from "./auto-activate.js";
 import { breachRouter } from "./breach.js";
 import { legacyRouter } from "./legacy.js";
@@ -59,10 +66,15 @@ const production = env["NODE_ENV"] === "production";
 const port = Number(env["PORT"] ?? DEFAULT_PORT);
 const host = env["HOST"] ?? "localhost";
 const origin = env["UNSAID_ORIGIN"] ?? `http://localhost:${port}`;
+const phishPort = Number(env["UNSAID_LAB_PHISH_PORT"] ?? (production ? 0 : port + 1));
+const phishOrigin = phishPort === 0 ? null : `http://127.0.0.1:${phishPort}`;
 const appRoot = fileURLToPath(new URL("../../", import.meta.url));
 
 if (!Number.isSafeInteger(port) || port <= 0 || port > 65535) {
   throw new Error("PORT must be a TCP port number");
+}
+if (!Number.isSafeInteger(phishPort) || phishPort < 0 || phishPort > 65535 || phishPort === port) {
+  throw new Error("UNSAID_LAB_PHISH_PORT must be 0 or a TCP port other than PORT");
 }
 
 /** Connects to `MONGO_URL`, or starts an in-memory MongoDB. Returns the client and a stop hook. */
@@ -195,7 +207,7 @@ async function sendMail(mail: UnsaidMail): Promise<void> {
 
 const secret = serverSecret();
 const opaqueSetup = opaqueServerSetup();
-const unsaid = unsaidRouter({
+const routerOptions = {
   realm: DEMO_REALM,
   expectedOrigin: origin,
   serverSecret: secret,
@@ -203,7 +215,14 @@ const unsaid = unsaidRouter({
   mail: { verifyUrl: `${origin}/verify`, resetUrl: `${origin}/reset`, send: sendMail },
   // Mode 3 next to Mode 1 (SPEC §3, §11): the register page picks the mode of a new account.
   opaqueServerSetup: opaqueSetup,
-});
+};
+const unsaid = unsaidRouter(routerOptions);
+/**
+ * The same deployment (same database, secret and OPAQUE setup), refusing `web-unbound` proofs
+ * (SPEC §13.3): only a proof bound to `origin:<origin>` logs in a Schnorr account here. Both
+ * routers share one session store, so a session from either works on `/api/me` and logout.
+ */
+const unsaidStrict = unsaidRouter({ ...routerOptions, requireOriginBinding: true });
 if (secret instanceof Uint8Array) secret.fill(0);
 if (opaqueSetup instanceof Uint8Array) opaqueSetup.fill(0);
 
@@ -212,10 +231,16 @@ app.disable("x-powered-by");
 app.set("etag", false);
 
 app.use(UNSAID_BASE, unsaid);
+app.use(UNSAID_STRICT_BASE, unsaidStrict);
 app.use(LEGACY_BASE, await legacyRouter(db, origin));
 app.use(BREACH_BASE, breachRouter(db, origin));
 
-app.get("/api/me", requireSession(), (req: Request, res: Response) => {
+app.get("/lab/config", (_req: Request, res: Response) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ realOrigin: origin, phishOrigin });
+});
+
+app.get("/api/me", requireSession(unsaid), (req: Request, res: Response) => {
   res.setHeader("Cache-Control", "no-store");
   res.json({ userId: req.unsaidSession?.userId });
 });
@@ -232,6 +257,8 @@ app.post("/api/logout", async (req: Request, res: Response) => {
 });
 
 const server = createHttpServer(app);
+/** The lab's "phishing site": the same app under another origin (S27). */
+const phishServer = phishOrigin === null ? null : createHttpServer(app);
 
 if (production) {
   const dist = `${appRoot}dist`;
@@ -260,9 +287,15 @@ server.listen(port, host, () => {
   process.stdout.write(`demo: listening on ${origin} (${production ? "production" : "development"})\n`);
 });
 
+phishServer?.listen(phishPort, "127.0.0.1", () => {
+  process.stdout.write(`demo: attack-lab phishing origin on ${phishOrigin ?? ""}\n`);
+});
+
 async function shutdown(): Promise<void> {
   server.close();
+  phishServer?.close();
   await unsaid.mailIdle();
+  await unsaidStrict.mailIdle();
   await mongo.stop();
   process.exit(0);
 }

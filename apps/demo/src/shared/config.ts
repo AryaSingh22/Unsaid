@@ -11,6 +11,12 @@ export const DEMO_REALM = "demo.unsaid.localhost";
 /** Where the Unsaid endpoints are mounted. */
 export const UNSAID_BASE = "/unsaid";
 
+/**
+ * The same Unsaid deployment with `requireOriginBinding: true` (SPEC §13.3, S27): it refuses
+ * `web-unbound` proofs, so only a proof the extension bound to this origin logs in a Schnorr account.
+ */
+export const UNSAID_STRICT_BASE = "/unsaid-strict";
+
 /** The port `pnpm --filter demo dev` listens on unless `PORT` is set. */
 export const DEFAULT_PORT = 5173;
 

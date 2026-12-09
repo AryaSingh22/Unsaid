@@ -6,7 +6,8 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
  *   recovers x from them and logs in as the victim (same `/api/me` user id); the red banner is up;
  * - the release client never repeats R;
  * - a password typed into the fake page is captured and logs in at the real site, on both sides;
- *   the text follows SPEC §2.2 / §2.3, and the extension-mode half points to S27.
+ *   the text follows SPEC §2.2 / §2.3; without the extension loaded, the extension-mode half says
+ *   how to install it (the binding mismatch itself is `extension.spec.ts`, S27).
  *
  * Needs `crates/unsaid-wasm/pkg/insecure-demo` (scripts/build-insecure-demo.sh; CI's wasm job
  * builds it into its own artifact) and the opt-in `UNSAID_LAB_INSECURE_DEMO=1`, which
@@ -117,6 +118,6 @@ test("phishing: a password typed into the fake page logs in at the real site, on
   await expect(panel.getByTestId("phish-extension")).toContainText(
     "✅ proof unusable at the real site; password still exposed to the phishing page",
   );
-  await expect(panel.getByTestId("phish-extension")).toContainText("S27");
+  await expect(panel.getByTestId("ext-missing")).toContainText("Extension not detected");
   await test.info().attach("phishing-panel", { body: await panel.screenshot(), contentType: "image/png" });
 });

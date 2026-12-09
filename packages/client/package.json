@@ -6,7 +6,9 @@
   "license": "MIT OR Apache-2.0",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./extension": "./src/extension.ts",
+    "./host": "./src/host.ts"
   },
   "scripts": {
     "test": "vitest run",

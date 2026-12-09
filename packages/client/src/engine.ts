@@ -124,13 +124,9 @@ export interface UpgradeChallenge {
 }
 
 /** The result of `upgrade`: the new record's `X'` and the old key's `upgrade` proof. */
-export interface UpgradeResult {
+export interface UpgradeResult extends ProofResult {
   /** `X'`, base64url. */
   readonly publicKey: string;
-  /** `R`, base64url. */
-  readonly commitment: string;
-  /** `s`, base64url. */
-  readonly response: string;
 }
 
 /** The public proof `(R, s)` (SPEC §8.4). */
@@ -139,6 +135,22 @@ export interface ProofResult {
   readonly commitment: string;
   /** `s`, base64url. */
   readonly response: string;
+  /**
+   * The `client-binding` the proof was made with (SPEC §8.1, §13.3), for the request's
+   * `client_binding` field. Absent for `web-unbound` (plain web: the field is omitted).
+   */
+  readonly clientBinding?: string;
+}
+
+/** Options of {@link createEngine}. */
+export interface EngineOptions {
+  /**
+   * The `client-binding` of every proof (SPEC §13.3), e.g. `"origin:https://example.com"`.
+   * Absent: `web-unbound`. Set only by an engine host that obtained the origin **from the
+   * browser** (the extension's service worker, from `sender.origin`); never from page input,
+   * which is why it is fixed when the engine is built and no request can change it.
+   */
+  readonly clientBinding?: string;
 }
 
 /** The engine's operations. Every method throws {@link EngineError} on failure. */
@@ -226,6 +238,10 @@ export interface Engine {
   ): { readonly finalization: string; readonly upload: string };
   /** Frees `ticket` if it is still held. Idempotent. */
   discard(ticket: number): void;
+  /** Frees every held ticket (an engine host whose client went away, e.g. a closed extension port). */
+  discardAll(): void;
+  /** Whether `ticket` is still held. */
+  holds(ticket: number): boolean;
   /** How many tickets are held (for tests: must be 0 after every flow). */
   readonly held: number;
 }
@@ -266,9 +282,12 @@ function guard<T>(fn: () => T, field?: EngineField): T {
 }
 
 /** Builds an engine over the bindings. */
-export function createEngine(wasm: WasmClientApi): Engine {
+export function createEngine(wasm: WasmClientApi, options: EngineOptions = {}): Engine {
   const tickets = new Map<number, Held>();
   let nextTicket = 1;
+  /** The fixed `client-binding` (`undefined` = `web-unbound`), and what results report of it. */
+  const binding = options.clientBinding;
+  const bindingOut: { readonly clientBinding?: string } = binding === undefined ? {} : { clientBinding: binding };
 
   /** Removes and returns a ticket; the caller must free its password. A change ticket whose
    * new password was never used, or a held login ticket, is not a valid input to
@@ -343,7 +362,7 @@ export function createEngine(wasm: WasmClientApi): Engine {
       key.free();
     }
     try {
-      return { commitment: proof.commitment, response: proof.response };
+      return { commitment: proof.commitment, response: proof.response, ...bindingOut };
     } finally {
       proof.free();
     }
@@ -381,7 +400,7 @@ export function createEngine(wasm: WasmClientApi): Engine {
         throw new EngineError({ code: "internal_error" });
       }
       const run = (k: Wasm.KeyPair): Wasm.Proof =>
-        wasm.prove(k, "login", undefined, c.realm, held.username, c.mode, undefined, c.challengeId, c.nonce);
+        wasm.prove(k, "login", undefined, c.realm, held.username, c.mode, binding, c.challengeId, c.nonce);
       /** The key the record holds: from the normalized password, or (wrap) from bcrypt of the typed one. */
       const deriveOld = (): Wasm.KeyPair =>
         typed !== undefined && bcrypt !== undefined
@@ -404,7 +423,7 @@ export function createEngine(wasm: WasmClientApi): Engine {
         key = deriveOld();
         const k = key;
         proof = guard(() => run(k));
-        const out = { commitment: proof.commitment, response: proof.response };
+        const out = { commitment: proof.commitment, response: proof.response, ...bindingOut };
         tickets.set(ticket, { username: held.username, password: held.password, oldKey: key });
         return out;
       } catch (e) {
@@ -438,7 +457,7 @@ export function createEngine(wasm: WasmClientApi): Engine {
       // The exact `{salt, kdf, public_key}` the request carries (SPEC §8.1 ACTION).
       const record = `{"salt":${JSON.stringify(salt)},"kdf":${kdf},"public_key":${JSON.stringify(publicKey)}}`;
       const proof = proveWith(oldKey, (k) =>
-        wasm.prove(k, "upgrade", record, c.realm, held.username, c.mode, undefined, c.challengeId, c.nonce),
+        wasm.prove(k, "upgrade", record, c.realm, held.username, c.mode, binding, c.challengeId, c.nonce),
       );
       return { publicKey, ...proof };
     },
@@ -484,7 +503,7 @@ export function createEngine(wasm: WasmClientApi): Engine {
       // The exact `{salt, kdf, public_key}` the request carries (SPEC §8.1 ACTION).
       const record = `{"salt":${JSON.stringify(next.salt)},"kdf":${next.kdf},"public_key":${JSON.stringify(next.publicKey)}}`;
       return proveWith(key, (k) =>
-        wasm.prove(k, "change-password", record, c.realm, held.username, c.mode, undefined, c.challengeId, c.nonce),
+        wasm.prove(k, "change-password", record, c.realm, held.username, c.mode, binding, c.challengeId, c.nonce),
       );
     },
 
@@ -588,6 +607,15 @@ export function createEngine(wasm: WasmClientApi): Engine {
         tickets.delete(ticket);
         release(held);
       }
+    },
+
+    discardAll() {
+      for (const held of tickets.values()) release(held);
+      tickets.clear();
+    },
+
+    holds(ticket) {
+      return tickets.has(ticket);
     },
 
     get held() {

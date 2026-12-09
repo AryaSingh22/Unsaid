@@ -1,0 +1,23 @@
+{
+  "name": "@unsaid/extension",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Unsaid browser extension (Manifest V3): binds Schnorr proofs to the page's origin as the browser reports it (SPEC §13.3).",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@unsaid/client": "workspace:*",
+    "unsaid-wasm": "link:../crates/unsaid-wasm/pkg/web"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2",
+    "unsaid-wasm-node": "link:../crates/unsaid-wasm/pkg/node",
+    "vitest": "^5.1.2"
+  }
+}

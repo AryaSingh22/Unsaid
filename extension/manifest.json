@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "Unsaid: origin-bound login",
+  "version": "0.0.0",
+  "description": "Puts the page's origin, as the browser reports it, into Unsaid login proofs, so a proof made on a phishing page is refused by the real site.",
+  "minimum_chrome_version": "116",
+  "background": { "service_worker": "service-worker.js", "type": "module" },
+  "content_scripts": [
+    {
+      "matches": [],
+      "js": ["content-script.js"],
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ],
+  "permissions": ["storage"],
+  "content_security_policy": { "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'" },
+  "externally_connectable": { "ids": [] }
+}

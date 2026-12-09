@@ -261,6 +261,10 @@ jobs:
           rm -rf apps/demo/dist
       - name: Install Chromium
         run: pnpm --filter demo exec playwright install --with-deps chromium
+      # Extension mode (S27, D-078): e2e/extension.spec.ts loads extension/dist into Chromium. The
+      # build refuses a WASM that fails tools/check-release-wasm.mjs (CLAUDE.md rule 7).
+      - name: Build the extension
+        run: pnpm --filter @unsaid/extension build
       - name: Playwright
         run: pnpm --filter demo exec playwright test
       # SPEC §13.1 (S25, D-076): the production build's SRI attributes, enforced by Chromium.

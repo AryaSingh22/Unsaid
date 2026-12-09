@@ -10,6 +10,8 @@
  * // On the page the reset mail links to (`…/reset#t=<token>&u=<username>`):
  * const link = parseResetLink(location.hash);
  * if (link !== null) await unsaid.completeReset({ ...link, newPassword });
+ * // Extension mode (SPEC §13.3): the Unsaid extension binds proofs to this page's origin.
+ * if ((await detectUnsaidExtension()) !== null) createUnsaidClient({ realm, worker: extensionWorker });
  * ```
  */
 
@@ -33,6 +35,12 @@ export {
   type UnsaidErrorCode,
   type UnsaidErrorField,
 } from "./errors";
+export {
+  detectUnsaidExtension,
+  extensionWorker,
+  type ExtensionWorker,
+  type ExtensionWorkerOptions,
+} from "./extension";
 export type { WorkerLike } from "./rpc";
 export { parseResetLink } from "./wire";
 export type {
