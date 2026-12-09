@@ -3,6 +3,7 @@
  *
  * - the Unsaid endpoints (`@unsaid/server`) under `/unsaid`,
  * - the attack lab's legacy login (bcrypt, password sent; `legacy.ts`) under `/lab/legacy`,
+ * - the attack lab's "dump DB" of the lab's own records (`breach.ts`) under `/lab/breach`,
  * - `GET /api/me` (needs a session) and `POST /api/logout`,
  * - the React pages: through Vite's middleware in development, from `dist/` in production.
  *
@@ -47,8 +48,9 @@ import {
   type UserStore,
 } from "@unsaid/server";
 
-import { DEFAULT_PORT, DEMO_REALM, LEGACY_BASE, UNSAID_BASE } from "../shared/config.js";
+import { BREACH_BASE, DEFAULT_PORT, DEMO_REALM, LEGACY_BASE, UNSAID_BASE } from "../shared/config.js";
 import { autoActivate } from "./auto-activate.js";
+import { breachRouter } from "./breach.js";
 import { legacyRouter } from "./legacy.js";
 
 const env = process.env;
@@ -217,6 +219,7 @@ app.set("etag", false);
 
 app.use(UNSAID_BASE, unsaid);
 app.use(LEGACY_BASE, await legacyRouter(db, origin));
+app.use(BREACH_BASE, breachRouter(db, origin));
 
 app.get("/api/me", requireSession(), (req: Request, res: Response) => {
   res.setHeader("Cache-Control", "no-store");

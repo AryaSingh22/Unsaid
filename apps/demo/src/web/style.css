@@ -126,3 +126,28 @@ main.wide {
   margin: 0;
   font-size: 0.85rem;
 }
+
+/* Attack lab panels 2 and 3 (S23). */
+.lab-panel {
+  margin-top: 2rem;
+}
+.lab-panel > .buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0.75rem 0;
+}
+.breach-table {
+  width: 100%;
+  font-size: 0.9rem;
+}
+.breach-table :is(td, th):nth-child(2),
+.breach-table :is(td, th):last-child {
+  text-align: left;
+}
+.breach-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
+  gap: 1rem;
+  align-items: start;
+}

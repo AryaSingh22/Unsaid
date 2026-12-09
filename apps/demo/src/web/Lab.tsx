@@ -1,38 +1,23 @@
 /**
- * `/lab`: the attack lab shell (SPEC §14, S22). Two logins side by side: a "legacy" site (bcrypt
- * on the server, the password sent in the request body) and Unsaid (a Schnorr proof, Mode 1).
- * Below them, the network inspector (panel 1) shows every register and login request body of
- * both, exactly as sent (`wire-tap.ts`). The later panels (replay, breach, nonce reuse, phishing)
- * come in S23 and S24.
+ * `/lab`: the attack lab (SPEC §14, S22, S23). Two logins side by side: a "legacy" site (bcrypt
+ * on the server, the password sent in the request body) and Unsaid (a Schnorr proof, Mode 1, or
+ * OPAQUE, Mode 3, picked at registration). Below them, the network inspector (panel 1) shows every
+ * register and login request body of both, exactly as sent (`wire-tap.ts`); then the replay
+ * (panel 2) and breach + dictionary attack (panel 3) panels (`LabAttacks.tsx`). Nonce reuse and
+ * phishing (panels 4, 5) come in S24.
  *
  * As on the other pages, passwords are read from the form on submit and never put in React state.
  * The legacy body in the inspector does show the password: that is what the panel demonstrates.
  */
 
 import { useEffect, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
-import { createUnsaidClient, isUnsaidClientError } from "@unsaid/client";
 
-import { DEMO_REALM, LEGACY_BASE, UNSAID_BASE } from "../shared/config";
+import { BreachPanel, ReplayPanel } from "./LabAttacks";
+import { clientFor, describeUnsaid, labEmail, legacyPost, StatusLine, type Action, type LabMode, type Status } from "./lab-common";
 import { clearWire, setTapEnabled, subscribeWire, wireRecords, type WireRecord, type WireSide } from "./wire-tap";
 
-/** The lab's Unsaid client: registers Schnorr accounts, logs in any kind. */
-const unsaid = createUnsaidClient({ realm: DEMO_REALM, baseUrl: UNSAID_BASE });
-
-type Status = { kind: "idle" } | { kind: "busy"; text: string } | { kind: "ok"; text: string } | { kind: "error"; text: string };
-
-type Action = "register" | "login";
-
-function StatusLine({ status }: { status: Status }): ReactNode {
-  if (status.kind === "idle") return null;
-  return (
-    <p role="status" data-testid="status" className={status.kind === "busy" ? "note" : status.kind}>
-      {status.text}
-    </p>
-  );
-}
-
-/** Reads the username and password of a submitted lab form, and which button submitted it. */
-function submitted(e: FormEvent<HTMLFormElement>): { action: Action; username: string; password: string } {
+/** Reads the username, password and mode of a submitted lab form, and which button submitted it. */
+function submitted(e: FormEvent<HTMLFormElement>): { action: Action; username: string; password: string; mode: LabMode } {
   const data = new FormData(e.currentTarget);
   const submitter = (e.nativeEvent as SubmitEvent).submitter;
   const text = (name: string): string => {
@@ -43,35 +28,8 @@ function submitted(e: FormEvent<HTMLFormElement>): { action: Action; username: s
     action: submitter instanceof HTMLButtonElement && submitter.value === "register" ? "register" : "login",
     username: text("username"),
     password: text("password"),
+    mode: text("mode") === "opaque-v1" ? "opaque-v1" : "schnorr-v1",
   };
-}
-
-/** A user-facing message for a failed Unsaid call. Never includes input values. */
-function describeUnsaid(e: unknown): string {
-  if (!isUnsaidClientError(e)) return "Something went wrong.";
-  switch (e.code) {
-    case "invalid_credentials":
-      return "Wrong username or password.";
-    case "rate_limited":
-      return "Too many attempts. Try again later.";
-    case "network_error":
-      return "Could not reach the server.";
-    default:
-      return `Failed: ${e.code}`;
-  }
-}
-
-/** POSTs `{username, password}` to the legacy site, as a typical login form does. */
-async function legacyPost(action: Action, username: string, password: string): Promise<number> {
-  const res = await fetch(`${LEGACY_BASE}/${action}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ username, password }),
-    credentials: "same-origin",
-    cache: "no-store",
-    redirect: "error",
-  });
-  return res.status;
 }
 
 function legacyMessage(action: Action, status: number): Status {
@@ -99,6 +57,8 @@ function LoginForm(props: {
   label: string;
   status: Status;
   onSubmit: (e: FormEvent<HTMLFormElement>) => Promise<void>;
+  /** Extra fields after the password (the Unsaid side's mode). */
+  children?: ReactNode;
 }): ReactNode {
   return (
     <form aria-label={props.label} onSubmit={(e) => void props.onSubmit(e)}>
@@ -110,6 +70,7 @@ function LoginForm(props: {
         Password
         <input name="password" type="password" autoComplete="off" required />
       </label>
+      {props.children}
       <div className="buttons">
         <button type="submit" value="register" disabled={props.status.kind === "busy"}>
           Register
@@ -146,21 +107,17 @@ function LegacyPanel(): ReactNode {
   );
 }
 
-/** A throwaway address for a lab registration: the lab asks only for a name and a password. */
-function labEmail(): string {
-  const id = crypto.getRandomValues(new Uint8Array(6)).reduce((s, b) => s + b.toString(16).padStart(2, "0"), "");
-  return `lab-${id}@example.com`;
-}
-
 function UnsaidPanel(): ReactNode {
   const [status, setStatus] = useState<Status>({ kind: "idle" });
   const onSubmit = async (e: FormEvent<HTMLFormElement>): Promise<void> => {
     e.preventDefault();
-    const { action, username, password } = submitted(e);
+    const { action, username, password, mode } = submitted(e);
+    // Either client logs in either kind of account; the mode only picks what `register` creates.
+    const client = clientFor(mode);
     const pending =
       action === "register"
-        ? unsaid.register({ username, email: labEmail(), password }).then(() => "registered" as const)
-        : unsaid.login({ username, password }).then((r) => r.status);
+        ? client.register({ username, email: labEmail(), password }).then(() => "registered" as const)
+        : client.login({ username, password }).then((r) => r.status);
     e.currentTarget.reset();
     setStatus({
       kind: "busy",
@@ -172,7 +129,7 @@ function UnsaidPanel(): ReactNode {
         result === "registered"
           ? {
               kind: "ok",
-              text: "Registered. The server stored a public key. (Activated at once only with the throwaway in-memory database.)",
+              text: `Registered. The server stored ${mode === "opaque-v1" ? "an OPAQUE record" : "a public key"}. (Activated at once only with the throwaway in-memory database.)`,
             }
           : result === "ok"
             ? { kind: "ok", text: "Logged in. The server checked a proof and never saw the password." }
@@ -185,8 +142,18 @@ function UnsaidPanel(): ReactNode {
   return (
     <div className="lab-side unsaid" data-testid="lab-unsaid">
       <h2>Unsaid</h2>
-      <p className="note">A zero-knowledge proof (Schnorr, Mode 1). The password stays in the browser.</p>
-      <LoginForm label="Unsaid login" status={status} onSubmit={onSubmit} />
+      <p className="note">
+        A zero-knowledge proof (Schnorr, Mode 1) or OPAQUE (Mode 3). The password stays in the browser.
+      </p>
+      <LoginForm label="Unsaid login" status={status} onSubmit={onSubmit}>
+        <label>
+          Mode (for Register)
+          <select name="mode" defaultValue="schnorr-v1">
+            <option value="schnorr-v1">Schnorr proof (Mode 1)</option>
+            <option value="opaque-v1">OPAQUE (Mode 3)</option>
+          </select>
+        </label>
+      </LoginForm>
     </div>
   );
 }
@@ -298,6 +265,8 @@ export function Lab(): ReactNode {
         <UnsaidPanel />
       </div>
       <Inspector />
+      <ReplayPanel />
+      <BreachPanel />
     </section>
   );
 }
