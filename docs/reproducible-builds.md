@@ -43,6 +43,16 @@ must still agree.
 CI (`reproducible` job) builds twice on fresh runners, from checkouts at different paths and with
 different `CARGO_HOME`s, and fails if any hash differs.
 
+## What a matching hash does and does not prove
+
+A hash that matches the published one shows that the build is **deterministic**: this commit,
+built with these tool versions, gives these bytes. It does not show that the tools are genuine.
+wasm-pack downloads the `wasm-bindgen` CLI and the `wasm-opt` binary at build time;
+`release-build.sh` pins their *versions*, not their *hashes*, so a tampered download would be
+reproduced identically by every build that fetches the same file. Node is pinned to its major
+version only (D-076). A matching hash therefore means "built from this source by these tools",
+and the tools are trusted as downloaded (R6 M7).
+
 ## SRI in the demo
 
 The production `index.html` carries `integrity="sha384-…"` on its script and stylesheet (Vite
