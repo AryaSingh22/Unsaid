@@ -30,6 +30,13 @@ serde_json = "1"
 # Wipes the owned password and server-secret buffers that cross the JS boundary (rule 4).
 zeroize = "1.8"
 
+[features]
+# ATTACK LAB ONLY (SPEC §14 panel 4, D-072): unsaid-core's fixed nonce, plus the
+# `insecureDemoRecoverKey` and `insecureDemoWarning` exports. unsaid-core refuses it without debug
+# assertions and without RUSTFLAGS="--cfg unsaid_insecure_demo"; CI fails if a release build
+# exports it (tools/check-release-wasm.mjs, CLAUDE.md rule 7). Build: scripts/build-insecure-demo.sh.
+insecure-demo = ["unsaid-core/insecure-demo"]
+
 [dev-dependencies]
 # Runs tests/node.rs under Node (`wasm-pack test --node`). Test-only (D-042).
 wasm-bindgen-test = "0.3"

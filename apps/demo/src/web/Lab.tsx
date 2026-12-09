@@ -3,8 +3,9 @@
  * on the server, the password sent in the request body) and Unsaid (a Schnorr proof, Mode 1, or
  * OPAQUE, Mode 3, picked at registration). Below them, the network inspector (panel 1) shows every
  * register and login request body of both, exactly as sent (`wire-tap.ts`); then the replay
- * (panel 2) and breach + dictionary attack (panel 3) panels (`LabAttacks.tsx`). Nonce reuse and
- * phishing (panels 4, 5) come in S24.
+ * (panel 2) and breach + dictionary attack (panel 3) panels (`LabAttacks.tsx`), nonce reuse
+ * (panel 4, `LabNonceReuse.tsx`, with the `insecure-demo` build) and phishing (panel 5,
+ * `LabPhishing.tsx`), S24.
  *
  * As on the other pages, passwords are read from the form on submit and never put in React state.
  * The legacy body in the inspector does show the password: that is what the panel demonstrates.
@@ -13,6 +14,8 @@
 import { useEffect, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
 
 import { BreachPanel, ReplayPanel } from "./LabAttacks";
+import { NonceReusePanel } from "./LabNonceReuse";
+import { PhishingPanel } from "./LabPhishing";
 import { clientFor, describeUnsaid, labEmail, legacyPost, StatusLine, type Action, type LabMode, type Status } from "./lab-common";
 import { clearWire, setTapEnabled, subscribeWire, wireRecords, type WireRecord, type WireSide } from "./wire-tap";
 
@@ -267,6 +270,8 @@ export function Lab(): ReactNode {
       <Inspector />
       <ReplayPanel />
       <BreachPanel />
+      <NonceReusePanel />
+      <PhishingPanel />
     </section>
   );
 }

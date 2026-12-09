@@ -69,7 +69,15 @@ pub(crate) fn prove_with_rng<R: RngCore + CryptoRng>(
 ) -> Proof {
     let t = statement_transcript(&ctx.fields(pk));
     let x = sk.as_scalar();
+    #[cfg(not(feature = "insecure-demo"))]
     let r = hedged_nonce(&t, x, rng);
+    // Attack lab only (SPEC §14 panel 4, D-072): the same `r` for every proof, so two proofs
+    // reveal `x`. lib.rs refuses this feature in release builds (CLAUDE.md rule 7).
+    #[cfg(feature = "insecure-demo")]
+    let r = {
+        let _ = rng;
+        crate::insecure_demo::fixed_nonce()
+    };
     let commitment = Commitment::from_nonzero_nonce(&r);
     let c = challenge(t, &commitment);
     let mut cx = c * x;
@@ -93,6 +101,13 @@ pub(crate) fn prove_with_rng<R: RngCore + CryptoRng>(
 /// `Scalar::random` is inlined as what it is in curve25519-dalek 4 (64 bytes from the RNG, reduced
 /// wide), so the 64-byte buffer, which is as sensitive as `r`, can be zeroized (R1 M1). The
 /// output is byte-identical; the test vectors check it.
+#[cfg_attr(
+    feature = "insecure-demo",
+    expect(
+        dead_code,
+        reason = "replaced by the fixed nonce of the attack lab build (D-072)"
+    )
+)]
 fn hedged_nonce<R: RngCore + CryptoRng>(
     t: &Transcript,
     x: &Scalar,

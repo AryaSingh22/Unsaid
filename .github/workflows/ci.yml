@@ -47,33 +47,48 @@ jobs:
         run: |
           cargo clippy -p unsaid-core --all-targets --features deterministic-rng --locked -- -D warnings
           cargo test -p unsaid-core --features deterministic-rng --locked
-      # CLAUDE.md rule 7: the test-only feature must not compile into a release build (D-038).
-      # Each probe must fail, and fail because of the guard (not a network or unrelated error).
-      - name: deterministic-rng is refused in release builds
+      # The attack lab's nonce-reuse feature (SPEC §14 panel 4, D-072) has its own opt-in cfg.
+      # Only the `insecure_demo` tests run: the rest of the suite checks the hedged nonce, which
+      # this feature replaces on purpose.
+      - name: cargo clippy + test (insecure-demo)
+        env:
+          RUSTFLAGS: -D warnings --cfg unsaid_insecure_demo
+        run: |
+          cargo clippy -p unsaid-core -p unsaid-wasm --all-targets --features unsaid-wasm/insecure-demo --locked -- -D warnings
+          cargo test -p unsaid-core --features insecure-demo --lib --locked insecure_demo
+          cargo test -p unsaid-wasm --features insecure-demo --lib --locked insecure_demo
+      # CLAUDE.md rule 7: neither the test-only feature (D-038) nor the attack lab's insecure-demo
+      # feature (D-072) may compile into a release build. Each probe must fail, and fail because
+      # of the guard (not a network or unrelated error).
+      - name: deterministic-rng and insecure-demo are refused in release builds
         run: |
           probe() {
-            local expected="$1"; shift
-            if cargo build -p unsaid-core --release --features deterministic-rng --locked "$@" > probe.log 2>&1; then
+            local pkg="$1" feature="$2" expected="$3"; shift 3
+            if cargo build -p "$pkg" --release --features "$feature" --locked "$@" > probe.log 2>&1; then
               cat probe.log
-              echo "::error::deterministic-rng compiled in a release build ($*)"
+              echo "::error::$feature compiled in a release build of $pkg ($*)"
               exit 1
             fi
             if ! grep -qF "$expected" probe.log; then
               cat probe.log
-              echo "::error::release probe failed for another reason ($*)"
+              echo "::error::release probe of $pkg/$feature failed for another reason ($*)"
               exit 1
             fi
           }
-          probe "cannot be built without debug assertions"
+          probe unsaid-core deterministic-rng "cannot be built without debug assertions"
           # A release profile with debug assertions on must still be refused (no --cfg opt-in).
-          probe "needs RUSTFLAGS=\"--cfg unsaid_test_vectors\"" --config profile.release.debug-assertions=true
-      # No workspace member may enable the test-only feature outside dev-dependencies.
-      - name: deterministic-rng is not enabled by any normal or build dependency
+          probe unsaid-core deterministic-rng "needs RUSTFLAGS=\"--cfg unsaid_test_vectors\"" --config profile.release.debug-assertions=true
+          probe unsaid-core insecure-demo "reuses Schnorr nonces and cannot be built without debug assertions"
+          probe unsaid-core insecure-demo "needs RUSTFLAGS=\"--cfg unsaid_insecure_demo\"" --config profile.release.debug-assertions=true
+          # The bindings' feature (what the lab's WASM build turns on) hits the same guard.
+          probe unsaid-wasm insecure-demo "reuses Schnorr nonces and cannot be built without debug assertions"
+      # No workspace member may enable either feature outside dev-dependencies.
+      - name: deterministic-rng and insecure-demo are not enabled by any normal or build dependency
         run: |
           cargo tree --workspace --locked -e normal,build -f '{p} {f}' > tree.txt
-          if grep -q deterministic-rng tree.txt; then
-            grep deterministic-rng tree.txt
-            echo "::error::a workspace member enables deterministic-rng outside dev-dependencies"
+          if grep -Eq 'deterministic-rng|insecure-demo' tree.txt; then
+            grep -E 'deterministic-rng|insecure-demo' tree.txt
+            echo "::error::a workspace member enables deterministic-rng or insecure-demo outside dev-dependencies"
             exit 1
           fi
       - name: cargo fmt (fuzz)
@@ -131,6 +146,22 @@ jobs:
           wasm-pack build crates/unsaid-wasm --target nodejs --out-dir pkg/node -- --locked
       - name: Cross-check (web build proves, nodejs build verifies)
         run: node crates/unsaid-wasm/scripts/cross_check.mjs
+      # CLAUDE.md rule 7 (D-072): the release builds must not contain the attack lab's
+      # insecure-demo feature (exports, marker string, fixed nonce, glue).
+      - name: Release WASM lacks insecure-demo
+        run: node tools/check-release-wasm.mjs crates/unsaid-wasm/pkg/web crates/unsaid-wasm/pkg/node
+      # The attack lab's nonce-reuse build (SPEC §14 panel 4), for the e2e job. It doubles as the
+      # check's negative control: the check must fail on it, and fail for the feature's exports.
+      - name: Build the attack lab's insecure-demo WASM (not a release artifact)
+        run: bash crates/unsaid-wasm/scripts/build-insecure-demo.sh --locked
+      - name: The release check detects insecure-demo
+        run: |
+          if node tools/check-release-wasm.mjs crates/unsaid-wasm/pkg/insecure-demo 2> check.log; then
+            echo "::error::tools/check-release-wasm.mjs passed an insecure-demo build"
+            exit 1
+          fi
+          cat check.log
+          grep -qF 'export "insecureDemoRecoverKey"' check.log
       - name: WASM size (SPEC §17 budget 300 KB gzipped)
         run: |
           size=$(gzip -9c crates/unsaid-wasm/pkg/web/unsaid_wasm_bg.wasm | wc -c)

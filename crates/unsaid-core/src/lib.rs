@@ -23,6 +23,10 @@
 //! Test only: the `deterministic` module (feature `deterministic-rng`) generates and checks the
 //! SPEC §16 vectors (`test-vectors/v1.json`). It cannot be compiled without debug assertions,
 //! nor without `--cfg unsaid_test_vectors` (D-037, D-038).
+//!
+//! Attack lab only: the `insecure_demo` module (feature `insecure-demo`, SPEC §14 panel 4) makes
+//! [`prove`] reuse one fixed nonce and recovers `x` from two such proofs. It cannot be compiled
+//! without debug assertions, nor without `--cfg unsaid_insecure_demo` (D-072).
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 // Rule 5 (CLAUDE.md): no panics on untrusted input. Tests may unwrap.
@@ -48,6 +52,16 @@ compile_error!(
     "the `deterministic-rng` feature is test-only and needs RUSTFLAGS=\"--cfg unsaid_test_vectors\" (D-038)"
 );
 
+// CLAUDE.md rule 7, same two guards for the attack lab's nonce-reuse feature (SPEC §14, D-072).
+#[cfg(all(feature = "insecure-demo", not(debug_assertions)))]
+compile_error!(
+    "the `insecure-demo` feature reuses Schnorr nonces and cannot be built without debug assertions"
+);
+#[cfg(all(feature = "insecure-demo", not(unsaid_insecure_demo)))]
+compile_error!(
+    "the `insecure-demo` feature needs RUSTFLAGS=\"--cfg unsaid_insecure_demo\" (D-072)"
+);
+
 mod bcrypt;
 #[cfg(feature = "deterministic-rng")]
 pub mod deterministic;
@@ -55,6 +69,8 @@ pub mod encoding;
 mod error;
 mod fixed;
 mod group;
+#[cfg(feature = "insecure-demo")]
+pub mod insecure_demo;
 mod kdf;
 mod kdf_params;
 mod normalize;

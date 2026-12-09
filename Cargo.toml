@@ -35,3 +35,12 @@ opt-level = 3
 # the Schnorr verification about 90x slower (2.56 ms instead of 29 us).
 [profile.bench]
 opt-level = 3
+
+# The attack lab's `insecure-demo` WASM only (SPEC §14 panel 4, D-072): built from the dev profile,
+# so debug assertions stay on (unsaid-core refuses `insecure-demo` without them), but optimized,
+# so Argon2id runs at a usable speed in the browser. Only crates/unsaid-wasm/scripts/
+# build-insecure-demo.sh uses it.
+[profile.insecure-demo]
+inherits = "dev"
+opt-level = 3
+debug = false

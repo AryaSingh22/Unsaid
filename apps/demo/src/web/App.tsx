@@ -20,6 +20,7 @@ import {
 
 import { DEMO_REALM, UNSAID_BASE } from "../shared/config";
 import { Bench } from "./Bench";
+import { InsecureDemoBanner } from "./insecure-wasm";
 import { Lab } from "./Lab";
 
 /** Logs in (and changes the password of) Schnorr and OPAQUE accounts alike; registers Schnorr ones. */
@@ -571,6 +572,7 @@ export function App(): ReactNode {
   const Page = PAGES[path] ?? HIDDEN_PAGES[path];
   return (
     <main className={path === "/lab" ? "wide" : undefined}>
+      <InsecureDemoBanner />
       <nav>
         {Object.keys(PAGES).map((to) => (
           <Link key={to} to={to} path={path} navigate={navigate}>
