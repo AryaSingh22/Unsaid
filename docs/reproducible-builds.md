@@ -44,5 +44,7 @@ refused.
 What SRI does **not** cover: the Web Workers and the `.wasm` are loaded by URL from inside the
 pinned entry script, so the browser does not check them against a hash (they are in the published
 manifest). And whoever serves `index.html` can change the hashes with it: SRI protects against a
-changed CDN, cache or asset host, not against the origin itself. That is what WEBCAT (S26) and
-the browser extension (S27) are for.
+changed CDN, cache or asset host, not against the origin itself. That is what WEBCAT (S26)
+addresses, for Firefox users with the WEBCAT extension on an enrolled domain (`docs/code-integrity.md`).
+Extension mode (S27) does not: the page that receives the password is still served by the origin
+(`extension/README.md`, SPEC §2.2).

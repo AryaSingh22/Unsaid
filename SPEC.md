@@ -52,7 +52,9 @@ Password; derived private key `x`; stored records; session tokens; server secret
 | DB **and** server secrets breached | ⚠️ offline guessing | ⚠️ offline guessing (no precomputation) |
 | Malicious server *at login time*, honest client code | ✅ learns nothing about password¹ | ✅ |
 | Malicious server that can **change the client code** (plain web) | ❌ can ship code that steals the password | ❌ |
-| Same, with WEBCAT / extension / native client | ✅ (code tampering detectable/blocked) | ✅ |
+| Same, with WEBCAT (Firefox + WEBCAT extension, enrolled domain) | ⚠️ tampering detectable / blocked for those users only; nothing changes for others (D-077) | ⚠️ same |
+| Same, with extension mode as built (D-078) | ❌ the page, served by the server, still handles the typed password; only the engine's integrity improves (D-079) | ❌ |
+| Same, with a native client | ✅ code installed and updated through a separate channel | ✅ |
 | Phishing page where the user types the password (plain web) | ❌ | ❌ |
 | Same, with extension mode (origin bound by the browser) | ✅ proof unusable at the real site; password still exposed to the phishing page | same |
 | Online guessing | ✅ rate limiting §10.4 | ✅ |
