@@ -5,6 +5,9 @@
  * const unsaid = createUnsaidClient({ baseUrl: "/unsaid", realm: "example.com" });
  * await unsaid.register({ username, email, password });
  * await unsaid.login({ username, password });
+ * // Client-side checks of new passwords (SPEC §12.1–12.2): length, opt-in Have I Been Pwned.
+ * const checked = createUnsaidClient({ realm, passwordCheck: { minLength: 15, breached: true } });
+ * const { issues } = await checked.checkPassword(candidate); // passwordGuidance(issues[0], …)
  * await unsaid.changePassword({ oldPassword, newPassword });
  * await unsaid.requestReset({ email });
  * // On the page the reset mail links to (`…/reset#t=<token>&u=<username>`):
@@ -18,14 +21,17 @@
 export {
   createUnsaidClient,
   DEFAULT_KDF,
+  HIBP_RANGE_URL,
   type ChangePasswordInput,
   type CompleteResetInput,
   type KdfParams,
   type LoginInput,
+  type PasswordCheckResult,
   type RegisterInput,
   type RequestResetInput,
   type UnsaidClient,
   type UnsaidClientOptions,
+  type UnsaidPasswordCheckConfig,
   type UnsaidPolicyConfig,
   type UnsaidRecordMode,
 } from "./client";
@@ -36,6 +42,12 @@ export {
   type UnsaidErrorCode,
   type UnsaidErrorField,
 } from "./errors";
+export {
+  passwordGuidance,
+  passwordIssueOf,
+  type PasswordGuidanceOptions,
+  type PasswordIssue,
+} from "./guidance";
 export {
   detectUnsaidExtension,
   extensionWorker,

@@ -7,15 +7,23 @@
  *
  * Passwords are read from the form on submit and never put in React state; the form is reset
  * right after `@unsaid/client` has taken them (it hands them to its Web Worker at once).
+ *
+ * New passwords follow SPEC §12.1 (S31, D-084): at least {@link MIN_LENGTH} characters, no
+ * composition rules, paste and password managers allowed (`autocomplete="new-password"`), and an
+ * opt-in Have I Been Pwned check. A new-password field is checked when it loses focus (read from
+ * the DOM, not React state) and again by the client on submit; refusals show NIST-style guidance.
  */
 
-import { useCallback, useEffect, useState, type FormEvent, type MouseEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from "react";
 import {
   createUnsaidClient,
   isUnsaidClientError,
   parseResetLink,
+  passwordGuidance,
+  passwordIssueOf,
   type ResetLink,
   type UnsaidClient,
+  type UnsaidClientOptions,
 } from "@unsaid/client";
 
 import { DEMO_REALM, UNSAID_BASE } from "../shared/config";
@@ -24,14 +32,114 @@ import { InsecureDemoBanner } from "./insecure-wasm";
 import { PhishFrame } from "./LabExtensionMode";
 import { Lab } from "./Lab";
 
-/** Logs in (and changes the password of) Schnorr and OPAQUE accounts alike; registers Schnorr ones. */
-const unsaid = createUnsaidClient({ realm: DEMO_REALM, baseUrl: UNSAID_BASE });
-/** Registers (and resets to) OPAQUE accounts (SPEC §11, Mode 3). */
-const unsaidOpaque = createUnsaidClient({ realm: DEMO_REALM, baseUrl: UNSAID_BASE, mode: "opaque-v1" });
+/** SPEC §12.1: the password is the only factor in this demo, so at least 15 characters. */
+const MIN_LENGTH = 15;
 
-/** The client whose `mode` creates records of the form's chosen kind. */
-function clientFor(mode: string): UnsaidClient {
-  return mode === "opaque-v1" ? unsaidOpaque : unsaid;
+/** The demo's client options; `hibp` turns on the opt-in Have I Been Pwned check (SPEC §12.2). */
+function options(mode: "schnorr-v1" | "opaque-v1", hibp: boolean): UnsaidClientOptions {
+  return {
+    realm: DEMO_REALM,
+    baseUrl: UNSAID_BASE,
+    mode,
+    passwordCheck: { minLength: MIN_LENGTH, breached: hibp },
+  };
+}
+
+/** Logs in (and changes the password of) Schnorr and OPAQUE accounts alike; registers Schnorr ones. */
+const unsaid = createUnsaidClient(options("schnorr-v1", false));
+/** Registers (and resets to) OPAQUE accounts (SPEC §11, Mode 3). */
+const unsaidOpaque = createUnsaidClient(options("opaque-v1", false));
+/** The same two with the breach check on; each starts its worker only when first used. */
+const unsaidHibp = createUnsaidClient(options("schnorr-v1", true));
+const unsaidOpaqueHibp = createUnsaidClient(options("opaque-v1", true));
+
+/** The client whose `mode` creates records of the form's chosen kind, with or without the breach check. */
+function clientFor(mode: string, hibp = false): UnsaidClient {
+  if (mode === "opaque-v1") return hibp ? unsaidOpaqueHibp : unsaidOpaque;
+  return hibp ? unsaidHibp : unsaid;
+}
+
+/** Whether the form's "Have I Been Pwned" box is ticked. */
+function hibpOf(form: HTMLFormElement | null): boolean {
+  return form !== null && new FormData(form).get("hibp") === "on";
+}
+
+/**
+ * A new-password field (SPEC §12.1): paste and autofill allowed, `autocomplete="new-password"`,
+ * the policy said up front, and a check when the field loses focus. The value is read from the
+ * element and handed to the client (its worker), never kept in React state; only the verdict is.
+ */
+function NewPasswordField(props: { name: string; label: string; client: (form: HTMLFormElement | null) => UnsaidClient }): ReactNode {
+  const [advice, setAdvice] = useState<string | null>(null);
+  const ref = useRef<HTMLInputElement>(null);
+  const hintId = `${props.name}-hint`;
+  // The advice is about the value that was in the field: drop it when the form is reset (on submit).
+  useEffect(() => {
+    const form = ref.current?.form;
+    if (form === null || form === undefined) return;
+    const clear = (): void => setAdvice(null);
+    form.addEventListener("reset", clear);
+    return () => form.removeEventListener("reset", clear);
+  }, []);
+  const onBlur = async (input: HTMLInputElement): Promise<void> => {
+    if (input.value === "") {
+      setAdvice(null);
+      return;
+    }
+    try {
+      const result = await props.client(input.form).checkPassword(input.value);
+      // Submitted (and reset) meanwhile: the submit's own status speaks for this value.
+      if (input.value === "") return;
+      const [issue] = result.issues;
+      setAdvice(issue === undefined ? null : passwordGuidance(issue, { minLength: MIN_LENGTH }));
+    } catch (err) {
+      setAdvice(describe(err));
+    }
+  };
+  return (
+    <>
+      <label>
+        {props.label}
+        <input
+          name={props.name}
+          type="password"
+          autoComplete="new-password"
+          required
+          aria-describedby={hintId}
+          ref={ref}
+          onInput={() => setAdvice(null)}
+          onBlur={(e) => void onBlur(e.currentTarget)}
+        />
+      </label>
+      <p id={hintId} className="note">
+        At least {MIN_LENGTH} characters. A few unrelated words make a good password; no digits, symbols or capitals
+        required. Paste and password managers welcome.
+      </p>
+      {advice !== null && (
+        <p className="error" data-testid={`${props.name}-advice`} aria-live="polite">
+          {advice}
+        </p>
+      )}
+    </>
+  );
+}
+
+/**
+ * The opt-in breach check (SPEC §12.2), as a form field. The label avoids the word "password" so
+ * that `getByLabel("Password")` keeps naming the password field alone.
+ */
+function HibpField(): ReactNode {
+  return (
+    <>
+      <label className="check">
+        <input type="checkbox" name="hibp" aria-describedby="hibp-note" /> Also check Have I Been Pwned
+      </label>
+      <p id="hibp-note" className="note">
+        Optional. Sends only the first 5 hex digits of the SHA-1 hash to the Pwned Passwords range API (with padding);
+        the match happens in this browser.
+      </p>
+    </>
+  );
 }
 
 /** The record kinds a new account (or a reset) can have, as a form field. */
@@ -101,6 +209,12 @@ function describe(e: unknown): string {
       return "Could not reach the server.";
     case "worker_error":
       return "Could not start the crypto worker.";
+    case "password_too_short":
+    case "password_blocklisted":
+    case "password_breached": {
+      const issue = passwordIssueOf(e);
+      return issue === undefined ? `Failed: ${e.code}` : passwordGuidance(issue, { minLength: MIN_LENGTH });
+    }
     default:
       return `Failed: ${e.code}`;
   }
@@ -129,7 +243,7 @@ function Register({ navigate }: { navigate: Navigate }): ReactNode {
   const onSubmit = async (e: FormEvent<HTMLFormElement>): Promise<void> => {
     e.preventDefault();
     const form = e.currentTarget;
-    const pending = clientFor(field(form, "mode")).register({
+    const pending = clientFor(field(form, "mode"), hibpOf(form)).register({
       username: field(form, "username"),
       email: field(form, "email"),
       password: field(form, "password"),
@@ -159,11 +273,13 @@ function Register({ navigate }: { navigate: Navigate }): ReactNode {
           Email
           <input name="email" type="email" autoComplete="email" required />
         </label>
-        <label>
-          Password
-          <input name="password" type="password" autoComplete="new-password" required />
-        </label>
+        <NewPasswordField
+          name="password"
+          label="Password"
+          client={(form) => clientFor(form === null ? "" : field(form, "mode"), hibpOf(form))}
+        />
         <ModeField />
+        <HibpField />
         <button type="submit" disabled={status.kind === "busy"}>
           Register
         </button>
@@ -329,7 +445,7 @@ function Reset({ navigate }: { navigate: Navigate }): ReactNode {
     if (link === null) return;
     const form = e.currentTarget;
     // A reset writes a new record: the chosen mode picks its kind (D-064).
-    const pending = clientFor(field(form, "mode")).completeReset({ ...link, newPassword: field(form, "password") });
+    const pending = clientFor(field(form, "mode"), hibpOf(form)).completeReset({ ...link, newPassword: field(form, "password") });
     form.reset();
     setStatus({ kind: "busy", text: "Deriving your new key (Argon2id in a Web Worker)…" });
     try {
@@ -367,11 +483,13 @@ function Reset({ navigate }: { navigate: Navigate }): ReactNode {
           <p>
             New password for <strong>{link.username}</strong>
           </p>
-          <label>
-            New password
-            <input name="password" type="password" autoComplete="new-password" required />
-          </label>
+          <NewPasswordField
+            name="password"
+            label="New password"
+            client={(form) => clientFor(form === null ? "" : field(form, "mode"), hibpOf(form))}
+          />
           <ModeField />
+          <HibpField />
           <button type="submit" disabled={status.kind === "busy" || status.kind === "ok"}>
             Set the new password
           </button>
@@ -400,7 +518,7 @@ function ChangePassword(): ReactNode {
   const onSubmit = async (e: FormEvent<HTMLFormElement>): Promise<void> => {
     e.preventDefault();
     const form = e.currentTarget;
-    const pending = unsaid.changePassword({
+    const pending = clientFor("", hibpOf(form)).changePassword({
       username: field(form, "username"),
       oldPassword: field(form, "old"),
       newPassword: field(form, "new"),
@@ -429,10 +547,8 @@ function ChangePassword(): ReactNode {
         Current password
         <input name="old" type="password" autoComplete="current-password" required />
       </label>
-      <label>
-        New password
-        <input name="new" type="password" autoComplete="new-password" required />
-      </label>
+      <NewPasswordField name="new" label="New password" client={(form) => clientFor("", hibpOf(form))} />
+      <HibpField />
       <button type="submit" disabled={status.kind === "busy"}>
         Change password
       </button>

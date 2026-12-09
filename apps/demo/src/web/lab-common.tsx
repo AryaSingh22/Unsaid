@@ -8,6 +8,13 @@ import { createUnsaidClient, isUnsaidClientError, type UnsaidClient } from "@uns
 
 import { DEMO_REALM, LEGACY_BASE, UNSAID_BASE } from "../shared/config";
 
+/*
+ * The lab's clients deliberately have no `passwordCheck` (R5 M9, D-084): the register page refuses
+ * passwords under 15 characters (SPEC §12.1), but the breach panel needs weak victims on the
+ * Unsaid side too, to show what a dump does to them. The check runs in the browser, so any client
+ * can skip it; only the ZK policy proof (`policy.requireProof`, SPEC §12.3) lets a server insist.
+ */
+
 /** The lab's Unsaid client: registers Schnorr accounts, logs in any kind. */
 export const unsaid = createUnsaidClient({ realm: DEMO_REALM, baseUrl: UNSAID_BASE });
 

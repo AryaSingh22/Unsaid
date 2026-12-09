@@ -11,6 +11,10 @@
  *   (`crack.worker.ts`). Expected (SPEC §14): weak passwords fall for bcrypt and Schnorr at similar
  *   rates; OPAQUE records cannot be attacked without `ServerSetup`.
  *
+ * The victims bypass the register page's password policy (SPEC §12.1, R5 M9, D-084): the lab's
+ * clients have no `passwordCheck`, and the panel says so, since weak passwords that got in anyway
+ * (accounts older than the policy, a client that skipped the check) are what a breach exposes.
+ *
  * Every explanation is worded after SPEC §2.2. Victim passwords are never put in React state; the
  * strong one is random, used once and dropped. Cracked passwords are shown: that is the panel's
  * point, and they come from the public wordlist.
@@ -350,6 +354,12 @@ export function BreachPanel(): ReactNode {
         <code>ServerSetup</code>; they are kept outside the database). The cracker then tries a wordlist of{" "}
         {WORDLIST.length} common passwords against every record, in a Web Worker in this page. Only accounts made in this
         lab are dumped.
+      </p>
+      <p className="note" data-testid="breach-policy-note">
+        The register page would refuse the weak victims&apos; passwords: they are under 15 characters and on
+        common-password blocklists (SPEC §12.1). The lab registers them anyway, because that check runs in the browser and any client can
+        skip it, as accounts created before a policy existed did. Only the ZK policy proof lets a server insist on the
+        policy without seeing the password. A breach is where such passwords hurt.
       </p>
 
       <div className="buttons">
