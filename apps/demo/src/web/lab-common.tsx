@@ -5,6 +5,7 @@
 
 import type { ReactNode } from "react";
 import { createUnsaidClient, isUnsaidClientError, type UnsaidClient } from "@unsaid/client";
+import { unsaidWasm } from "virtual:unsaid-wasm-pin";
 
 import { DEMO_REALM, LEGACY_BASE, UNSAID_BASE } from "../shared/config";
 
@@ -18,10 +19,15 @@ import { DEMO_REALM, LEGACY_BASE, UNSAID_BASE } from "../shared/config";
  */
 
 /** The lab's Unsaid client: registers Schnorr accounts, logs in any kind. */
-export const unsaid = createUnsaidClient({ realm: DEMO_REALM, baseUrl: UNSAID_BASE });
+export const unsaid = createUnsaidClient({ realm: DEMO_REALM, baseUrl: UNSAID_BASE, wasm: unsaidWasm });
 
 /** Registers OPAQUE accounts (SPEC §11, Mode 3). */
-export const unsaidOpaque = createUnsaidClient({ realm: DEMO_REALM, baseUrl: UNSAID_BASE, mode: "opaque-v1" });
+export const unsaidOpaque = createUnsaidClient({
+  realm: DEMO_REALM,
+  baseUrl: UNSAID_BASE,
+  mode: "opaque-v1",
+  wasm: unsaidWasm,
+});
 
 /** The kinds of Unsaid account the lab registers. */
 export type LabMode = "schnorr-v1" | "opaque-v1";

@@ -100,6 +100,81 @@ function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
+/**
+ * Where the default worker fetches the `unsaid-wasm` `.wasm`, and the Subresource Integrity hash
+ * it must match (S33b, D-091; the `wasm` client option).
+ */
+export interface WasmSource {
+  /** Absolute URL of the `.wasm`. */
+  readonly url: string;
+  /** One SRI hash, `sha256-…`, `sha384-…` or `sha512-…` (base64). */
+  readonly integrity: string;
+}
+
+/**
+ * The main thread's first message to the default worker, before any engine request:
+ * `{loadWasm: {url, integrity}}` pins the `.wasm`, `{loadWasm: null}` loads it unpinned.
+ */
+export interface LoadWasmMessage {
+  readonly loadWasm: WasmSource | null;
+}
+
+/** Lengths of the base64 digest of each SRI algorithm the `wasm` option accepts. */
+const SRI_DIGEST_LENGTH: Readonly<Record<string, number>> = { sha256: 44, sha384: 64, sha512: 88 };
+
+/** Whether `s` is exactly one well-formed SRI hash (`sha384-` + 64 base64 characters, …). */
+export function isSriHash(s: unknown): s is string {
+  if (typeof s !== "string") return false;
+  const m = /^(sha256|sha384|sha512)-([A-Za-z0-9+/]+={0,2})$/.exec(s);
+  return m !== null && m[2]?.length === SRI_DIGEST_LENGTH[m[1] ?? ""];
+}
+
+function isWasmSource(v: unknown): v is WasmSource {
+  if (!isObject(v) || Object.keys(v).length !== 2 || typeof v["url"] !== "string" || !isSriHash(v["integrity"])) {
+    return false;
+  }
+  try {
+    const url = new URL(v["url"]);
+    return url.protocol === "https:" || url.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Worker side: how to load the `.wasm`, decided by the first message `endpoint` receives.
+ * `{loadWasm: {url, integrity}}` resolves with that source. `{loadWasm: null}`, or an engine
+ * request arriving first (a worker started by a custom `worker` factory, which sends no
+ * `loadWasm`), resolves `null`: load it the default way, unpinned. A malformed `loadWasm`
+ * rejects, so the engine never loads and every request answers `worker_error` (fail closed).
+ */
+export function wasmSourceFrom(endpoint: EngineEndpoint): Promise<WasmSource | null> {
+  return new Promise((resolve, reject) => {
+    let decided = false;
+    endpoint.addEventListener("message", (event) => {
+      if (decided) return;
+      decided = true;
+      const data: unknown = event.data;
+      if (!isObject(data) || !Object.hasOwn(data, "loadWasm")) return resolve(null);
+      const source = data["loadWasm"];
+      if (Object.keys(data).length !== 1) return reject(new Error("worker_error"));
+      if (source === null) return resolve(null);
+      return isWasmSource(source) ? resolve({ url: source.url, integrity: source.integrity }) : reject(new Error("worker_error"));
+    });
+  });
+}
+
+/**
+ * Fetches the pinned `.wasm`: `fetch(url, { integrity })`, so the browser refuses any other bytes
+ * (the promise rejects and the engine does not load). Same-origin credentials, no redirects.
+ */
+export function fetchWasm(
+  source: WasmSource,
+  doFetch: (url: string, init: RequestInit) => Promise<globalThis.Response> = (url, init) => fetch(url, init),
+): Promise<globalThis.Response> {
+  return doFetch(source.url, { integrity: source.integrity, credentials: "same-origin", redirect: "error" });
+}
+
 function run(engine: Engine, req: Request): unknown {
   switch (req.op) {
     case "prepare":

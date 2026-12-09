@@ -13,68 +13,93 @@
  * The page cannot choose or change that binding: no message carries one.
  *
  * What this does **not** change: the password is still typed into the page and passed to the
- * extension through `window.postMessage`, so a phishing page still learns it (SPEC §2.2, "✅ proof
- * unusable at the real site; password still exposed to the phishing page"). OPAQUE logins carry no
- * client binding at all (D-063), so they are not origin-bound in extension mode either (D-078).
+ * extension, so a phishing page still learns it (SPEC §2.2, "✅ proof unusable at the real site;
+ * password still exposed to the phishing page"). OPAQUE logins carry no client binding at all
+ * (D-063), so they are not origin-bound in extension mode either (D-078).
  *
- * Messages (all on `window`, same window only, `targetOrigin` = the page's own origin):
- * - page → extension: `{channel, to: "extension", session, kind: "open" | "request" | "close", request?}`
- * - extension → page: `{channel, to: "page", session, kind: "ready" | "response" | "closed", binding?, response?}`
+ * Messages (R6 M1, S33b, D-091):
+ * - Handshake, on `window` (same window only, `targetOrigin` = the page's own origin), page →
+ *   extension: `{channel, to: "extension", kind: "open"}` with one transferred `MessagePort`.
+ *   It carries no password or key.
+ * - Everything else goes over that port, never as a `window` event:
+ *   page → extension `{kind: "request", request} | {kind: "close"}`,
+ *   extension → page `{kind: "ready", binding} | {kind: "response", response} | {kind: "closed"}`.
  *
- * `session` keeps two clients on one page apart; each gets its own engine in the extension.
+ * Each `open` (one per client worker) gets its own port and its own engine in the extension.
+ *
+ * Moving the traffic onto a port keeps passwords out of `window` `message` events, which every
+ * script in the page and every extension's content script can listen to without targeting
+ * Unsaid. It does not protect against code that runs in the page and targets Unsaid: such code
+ * can take the port from the `open` event, or call the client itself (XSS is out of scope, D-078).
  */
 
 import type { WorkerLike } from "./rpc";
 
-/** The message channel name; a new protocol version gets a new name. */
-export const EXTENSION_CHANNEL = "unsaid-extension/v1";
+/**
+ * The handshake's channel name; a new protocol version gets a new name. `v2` (S33b): the
+ * traffic after `open` goes over a transferred `MessagePort`. A `v1` extension never answers a
+ * `v2` page (and the other way round), so a version mismatch looks like "no extension".
+ */
+export const EXTENSION_CHANNEL = "unsaid-extension/v2";
 
 /** How long {@link extensionWorker} waits for the extension to answer before failing. */
 const DEFAULT_TIMEOUT_MS = 3_000;
 
-/** A `session` value: 32 lowercase hex digits. */
-export const SESSION_PATTERN = /^[0-9a-f]{32}$/;
-
-/** A message from the page to the extension's content script. */
-export interface PageToExtension {
+/** The handshake message from the page to the extension's content script (on `window`). */
+export interface ExtensionOpen {
   readonly channel: typeof EXTENSION_CHANNEL;
   readonly to: "extension";
-  readonly session: string;
-  readonly kind: "open" | "request" | "close";
-  /** `kind: "request"`: an engine request `{id, op, args}` (`rpc.ts`). */
-  readonly request?: unknown;
+  readonly kind: "open";
 }
 
-/** A message from the extension's content script to the page. */
-export interface ExtensionToPage {
-  readonly channel: typeof EXTENSION_CHANNEL;
-  readonly to: "page";
-  readonly session: string;
-  readonly kind: "ready" | "response" | "closed";
-  /** `kind: "ready"`: the binding the extension puts into this session's proofs. */
-  readonly binding?: string;
-  /** `kind: "response"`: an engine answer `{id, ok, value | error}`. */
-  readonly response?: unknown;
-}
+/** A message from the page to the extension's content script, on the session's port. */
+export type PageToExtension =
+  | {
+      readonly kind: "request";
+      /** An engine request `{id, op, args}` (`rpc.ts`). */
+      readonly request: unknown;
+    }
+  | { readonly kind: "close" };
+
+/** A message from the extension's content script to the page, on the session's port. */
+export type ExtensionToPage =
+  | {
+      readonly kind: "ready";
+      /** The binding the extension puts into this session's proofs. */
+      readonly binding: string;
+    }
+  | {
+      readonly kind: "response";
+      /** An engine answer `{id, ok, value | error}`. */
+      readonly response: unknown;
+    }
+  | { readonly kind: "closed" };
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
+function hasExactKeys(v: Record<string, unknown>, keys: readonly string[]): boolean {
+  const own = Object.keys(v);
+  return own.length === keys.length && keys.every((k) => Object.hasOwn(v, k));
+}
+
+/** Whether `data` is a well-formed {@link ExtensionOpen} (used by the content script). */
+export function isExtensionOpen(data: unknown): data is ExtensionOpen {
+  return (
+    isRecord(data) &&
+    hasExactKeys(data, ["channel", "to", "kind"]) &&
+    data["channel"] === EXTENSION_CHANNEL &&
+    data["to"] === "extension" &&
+    data["kind"] === "open"
+  );
+}
+
 /** Whether `data` is a well-formed {@link PageToExtension} (used by the content script). */
 export function isPageToExtension(data: unknown): data is PageToExtension {
   if (!isRecord(data)) return false;
-  if (data["channel"] !== EXTENSION_CHANNEL || data["to"] !== "extension") return false;
-  const session = data["session"];
-  if (typeof session !== "string" || !SESSION_PATTERN.test(session)) return false;
-  const kind = data["kind"];
-  if (kind === "request") return isRecord(data["request"]);
-  return (kind === "open" || kind === "close") && !Object.hasOwn(data, "request");
-}
-
-function newSession(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  if (data["kind"] === "request") return hasExactKeys(data, ["kind", "request"]) && isRecord(data["request"]);
+  return data["kind"] === "close" && hasExactKeys(data, ["kind"]);
 }
 
 /** Options of {@link extensionWorker} and {@link detectUnsaidExtension}. */
@@ -97,14 +122,16 @@ export interface ExtensionWorker extends WorkerLike {
  */
 export function extensionWorker(options: ExtensionWorkerOptions = {}): ExtensionWorker {
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const session = newSession();
   const origin = window.location.origin;
+  const channel = new MessageChannel();
+  const port = channel.port1;
   const listeners: Record<"message" | "error" | "messageerror", ((event: Event) => void)[]> = {
     message: [],
     error: [],
     messageerror: [],
   };
   let closed = false;
+  let isReady = false;
   let resolveReady: (binding: string) => void = () => undefined;
   let rejectReady: (e: Error) => void = () => undefined;
   const ready = new Promise<string>((resolve, reject) => {
@@ -114,33 +141,34 @@ export function extensionWorker(options: ExtensionWorkerOptions = {}): Extension
   // Callers that never look at `ready` must not see an unhandled rejection.
   ready.catch(() => undefined);
 
-  const send = (kind: PageToExtension["kind"], request?: unknown): void => {
-    const message: PageToExtension =
-      request === undefined
-        ? { channel: EXTENSION_CHANNEL, to: "extension", session, kind }
-        : { channel: EXTENSION_CHANNEL, to: "extension", session, kind, request };
-    window.postMessage(message, origin);
+  const send = (message: PageToExtension): void => {
+    port.postMessage(message);
+  };
+
+  const cleanup = (): void => {
+    clearTimeout(timer);
+    port.onmessage = null;
+    port.onmessageerror = null;
   };
 
   const fail = (): void => {
     if (closed) return;
     closed = true;
     cleanup();
+    port.close();
     rejectReady(new Error("worker_error"));
     for (const l of listeners.error) l(new Event("error"));
   };
 
-  const onMessage = (event: MessageEvent): void => {
-    // Only this window's own content script answers: same window, same origin, our session.
-    if (event.source !== window || event.origin !== origin) return;
+  // Only the content script holds the other end of this port.
+  port.onmessage = (event: MessageEvent): void => {
     const data: unknown = event.data;
-    if (!isRecord(data) || data["channel"] !== EXTENSION_CHANNEL || data["to"] !== "page" || data["session"] !== session) {
-      return;
-    }
+    if (!isRecord(data)) return;
     switch (data["kind"]) {
       case "ready": {
         const binding = data["binding"];
-        if (typeof binding !== "string") return fail();
+        if (isReady || typeof binding !== "string") return fail();
+        isReady = true;
         clearTimeout(timer);
         resolveReady(binding);
         return;
@@ -154,21 +182,17 @@ export function extensionWorker(options: ExtensionWorkerOptions = {}): Extension
         return;
     }
   };
+  port.onmessageerror = (): void => fail();
 
-  const cleanup = (): void => {
-    clearTimeout(timer);
-    window.removeEventListener("message", onMessage);
-  };
-
-  window.addEventListener("message", onMessage);
   const timer = setTimeout(fail, timeoutMs);
-  send("open");
+  const open: ExtensionOpen = { channel: EXTENSION_CHANNEL, to: "extension", kind: "open" };
+  window.postMessage(open, origin, [channel.port2]);
 
   return {
     ready,
     postMessage(message: unknown): void {
       if (closed) throw new Error("worker_error");
-      send("request", message);
+      send({ kind: "request", request: message });
     },
     addEventListener(type, listener): void {
       listeners[type].push(listener);
@@ -179,7 +203,8 @@ export function extensionWorker(options: ExtensionWorkerOptions = {}): Extension
       cleanup();
       rejectReady(new Error("worker_error"));
       // The extension drops this session's engine, and every password or key still held in it.
-      send("close");
+      send({ kind: "close" });
+      port.close();
     },
   };
 }

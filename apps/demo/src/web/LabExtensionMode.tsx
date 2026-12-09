@@ -22,6 +22,7 @@
 
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { createUnsaidClient, detectUnsaidExtension, extensionWorker, type UnsaidClient } from "@unsaid/client";
+import { unsaidWasm } from "virtual:unsaid-wasm-pin";
 
 import { DEMO_REALM, UNSAID_STRICT_BASE } from "../shared/config";
 import { describeUnsaid, StatusLine, type Status } from "./lab-common";
@@ -189,7 +190,7 @@ export function ExtensionModeHalf(): ReactNode {
     const ext = createUnsaidClient({ realm: DEMO_REALM, baseUrl: UNSAID_STRICT_BASE, worker: () => extensionWorker() });
     const x = await attempt(ext, username, password);
     setExtStatus({ kind: x.in ? "ok" : "error", text: x.text });
-    const plain = createUnsaidClient({ realm: DEMO_REALM, baseUrl: UNSAID_STRICT_BASE });
+    const plain = createUnsaidClient({ realm: DEMO_REALM, baseUrl: UNSAID_STRICT_BASE, wasm: unsaidWasm });
     const p = await attempt(plain, username, password);
     // Here a refusal is the expected outcome (green), and a login the surprising one.
     setPlainStatus(

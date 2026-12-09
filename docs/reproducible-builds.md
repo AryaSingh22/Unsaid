@@ -63,10 +63,34 @@ plugin in `apps/demo/vite.config.ts`). `pnpm --filter demo e2e:sri` builds the d
 in production mode and checks in Chromium that the real files load and that a changed byte is
 refused.
 
-What SRI does **not** cover: the Web Workers and the `.wasm` are loaded by URL from inside the
-pinned entry script, so the browser does not check them against a hash (they are in the published
-manifest). And whoever serves `index.html` can change the hashes with it: SRI protects against a
-changed CDN, cache or asset host, not against the origin itself. That is what WEBCAT (S26)
-addresses, for Firefox users with the WEBCAT extension on an enrolled domain (`docs/code-integrity.md`).
-Extension mode (S27) does not: the page that receives the password is still served by the origin
-(`extension/README.md`, SPEC §2.2).
+### The `.wasm`, pinned from the entry script (S33b, D-091)
+
+SRI attributes reach only what `index.html` loads directly. The `unsaid-wasm` `.wasm` is loaded
+later, by the Web Worker, so S33b pins it a different way: the demo's Vite plugin
+(`unsaid:wasm-pin` in `apps/demo/vite.config.ts`) hashes the `.wasm` the build ships (sha384) and
+compiles the URL and the SRI string into the entry script, which passes them to
+`@unsaid/client` as the `wasm` option. The client's worker then fetches it with
+`fetch(url, { integrity })`. The chain is: `index.html` pins the entry script, and the entry
+script pins the `.wasm`.
+
+What this closes: a changed `.wasm` from a CDN, a cache or an asset host other than the page
+itself. The browser refuses the bytes, the engine never loads, every operation fails with
+`worker_error`, and nothing is sent to the server. The SRI e2e checks this with a changed file that
+is still a valid module, so without the pin it would have loaded (`pnpm --filter demo e2e:sri`).
+A deployment that uses `@unsaid/client` without the `wasm` option gets none of this: its worker
+loads whatever `.wasm` its URL serves.
+
+What SRI still does **not** cover:
+
+- **The Web Workers.** The demo's worker scripts (three in the build, D-076), the client's
+  engine worker among them, are loaded by URL from the entry script, without a hash. A changed
+  engine worker can ignore the `wasm` option and load any `.wasm` it likes. Their hashes are in
+  the published manifest, but the browser does not enforce them.
+- **Other WASM code.** The `wasm` option pins `unsaid-wasm` only, not the prover code (NoirJS,
+  bb.js) the worker imports for the policy proof (D-083). The prover's CRS is pinned by SHA-256
+  (D-086).
+- **The origin itself.** Whoever serves `index.html` can change every hash along with it: SRI
+  protects against a changed CDN, cache or asset host, not against the origin. That is what
+  WEBCAT (S26) addresses, for Firefox users with the WEBCAT extension on an enrolled domain
+  (`docs/code-integrity.md`). Extension mode (S27) does not: the page that receives the password
+  is still served by the origin (`extension/README.md`, SPEC §2.2).
