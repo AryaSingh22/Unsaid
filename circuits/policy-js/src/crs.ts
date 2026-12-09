@@ -89,6 +89,11 @@ export class PolicyCrs {
   }
 }
 
+/** True on a page's main thread (bb.js's own test: a `window` exists). Not in a worker or Node. */
+function onPageMainThread(): boolean {
+  return typeof (globalThis as { window?: unknown }).window !== 'undefined';
+}
+
 /** Options of {@link newPolicyBarretenberg}. */
 export interface PolicyBarretenbergOptions {
   /** bb.js threads. */
@@ -109,7 +114,7 @@ export interface PolicyBarretenbergOptions {
 export async function newPolicyBarretenberg(crs: PolicyCrs, options: PolicyBarretenbergOptions = {}): Promise<Barretenberg> {
   const api = await Barretenberg.new({
     ...(options.threads === undefined ? {} : { threads: options.threads }),
-    backend: options.backend ?? (typeof window === 'undefined' ? BackendType.Wasm : BackendType.WasmWorker),
+    backend: options.backend ?? (onPageMainThread() ? BackendType.WasmWorker : BackendType.Wasm),
     skipSrsInit: true,
   });
   try {
