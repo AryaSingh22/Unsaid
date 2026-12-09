@@ -106,7 +106,7 @@ Next: <next card id>
 | R5 | Attack lab review | 5 | ✅ (findings in docs/reviews/R5.md; base `6b8c28f`, tags `review-R1`…`review-R4` were missing; no critical; I1 inspector omits §2.2 ⚠️, I2 no throwaway-password warning, I3 no deploy docs + prod path breaks lab, I4 insecure pkg shares the release CI artifact) |
 | R5f | Attack lab review fixes (I1–I4; trivial M1–M6; M7, M8 accepted for the MVP; M9 → S31; R4 M3 → S33a) | 5 | ✅ (D-073…D-075; owner rulings: 1 = (a) lab-only auto-activation, 2 = opt-in `UNSAID_LAB_INSECURE_DEMO=1`; fresh-clone run of docs/demo.md in WSL passed; tag `review-R1` on `7f13309`, `review-R2` on `17c9ed9`, `review-R3` on `6779f7f`, `review-R4` on `6b8c28f` and `review-R5` after merge. **← MVP complete**) |
 | S25 | Reproducible builds + SRI | 6 | ✅ (D-076; local double build identical, CI job runs on first push) |
-| S26 | WEBCAT spike | 6 | ⬜ |
+| S26 | WEBCAT spike | 6 | ✅ (D-077; outcome: plan doc `docs/code-integrity.md`, no manifest; enrollment needs an owner domain + Sigsum keys, test network only, Firefox only) |
 | S27 | Extension mode (origin binding) | 6 | ⬜ |
 | R6 | Code-integrity review | 6 | ⬜ |
 | S28 | Noir setup + length circuit | 7 | ⬜ |
