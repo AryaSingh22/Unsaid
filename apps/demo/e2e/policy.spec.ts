@@ -1,6 +1,10 @@
-// The demo's password-policy UX (SPEC §12.1–12.2, S31, D-084): NIST-style guidance for short and
-// breached passwords, autocomplete attributes, paste allowed, and the opt-in Have I Been Pwned
-// check against a mocked range API (no request leaves for the real one).
+// The demo's password policy (SPEC §12.1–12.3): NIST-style guidance for short and breached
+// passwords, autocomplete attributes, paste allowed, and the opt-in Have I Been Pwned check
+// against a mocked range API (no request leaves for the real one) (S31, D-084); and the ZK policy
+// proof end to end (S33c): a Schnorr registration on the register page carries a real proof made
+// from the demo's own `policy.json`, `tree.bin` and `policy.crs`, nothing goes to a third party
+// (Aztec's CRS hosts included), a blocklisted password is refused in the browser, and the server
+// refuses a registration without the proof.
 
 import { createHash } from "node:crypto";
 
@@ -101,4 +105,97 @@ test("opt-in Have I Been Pwned: a breached password is refused; only a 5-digit p
   await page.getByLabel("Also check Have I Been Pwned").check();
   await page.getByRole("button", { name: "Register" }).click();
   await expect(page.getByTestId("status")).toContainText("Check your email");
+});
+
+/** Aztec's CRS hosts, which bb.js would download the CRS from without the pinned file (D-086). */
+const CRS_HOSTS = /^https?:\/\/crs\.aztec(-cdn\.foundation|-labs\.com)\//;
+
+/**
+ * Records every request of the browser context (the page's and its Web Worker's) and aborts any
+ * that leaves the demo's origin, so a third-party request fails the test instead of reaching out.
+ */
+async function sameOriginOnly(page: Page): Promise<{ all: string[]; foreign: string[]; crs: string[] }> {
+  const seen = { all: [] as string[], foreign: [] as string[], crs: [] as string[] };
+  const origin = new URL(test.info().project.use.baseURL ?? "").origin;
+  await page.context().route(
+    (url) => url.origin !== origin,
+    async (route) => {
+      const url = route.request().url();
+      seen.foreign.push(url);
+      if (CRS_HOSTS.test(url)) seen.crs.push(url);
+      await route.abort();
+    },
+  );
+  page.context().on("request", (req) => seen.all.push(req.url()));
+  return seen;
+}
+
+/** The JSON body of every `POST /unsaid/register` the page sends. */
+function registerBodies(page: Page): Record<string, unknown>[] {
+  const bodies: Record<string, unknown>[] = [];
+  page.on("request", (req) => {
+    if (req.method() === "POST" && new URL(req.url()).pathname === "/unsaid/register") {
+      bodies.push(req.postDataJSON() as Record<string, unknown>);
+    }
+  });
+  return bodies;
+}
+
+test("a compliant password registers with a real policy proof, made from same-origin files only", async ({ page }) => {
+  const seen = await sameOriginOnly(page);
+  const bodies = registerBodies(page);
+  const a = account();
+  await fillRegister(page, a);
+  await expect(page.getByTestId("policy-note")).toContainText("zero-knowledge proof");
+  await page.getByRole("button", { name: "Register" }).click();
+  await expect(page.getByTestId("status")).toContainText("Check your email");
+
+  // One registration, with the proof (UltraHonk with ZK: 14,656 bytes, strict base64url).
+  expect(bodies).toHaveLength(1);
+  const proof = bodies[0]?.["policy_proof"];
+  expect(typeof proof).toBe("string");
+  expect(proof).toMatch(/^[A-Za-z0-9_-]+$/);
+  expect(Buffer.from(proof as string, "base64url")).toHaveLength(14_656);
+  expect(bodies[0]).not.toHaveProperty("password");
+  // The prover's three files came from the demo, and nothing left its origin: no Aztec CRS host.
+  const paths = seen.all.map((u) => new URL(u).pathname);
+  for (const file of ["/policy/policy.json", "/policy/tree.bin", "/policy/policy.crs"]) expect(paths).toContain(file);
+  expect(seen.crs).toEqual([]);
+  expect(seen.foreign).toEqual([]);
+
+  // The registered key works.
+  await page.goto("/login");
+  await page.getByLabel("Username").fill(a.username);
+  await page.getByLabel("Password").fill(a.password);
+  await page.getByRole("button", { name: "Log in" }).click();
+  await expect(page).toHaveURL(/\/me$/);
+});
+
+test("a blocklisted password of 15+ characters is refused in the browser; nothing is posted", async ({ page }) => {
+  const seen = await sameOriginOnly(page);
+  const paths = unsaidPaths(page);
+  // A keyboard walk from the SecLists top-100k list (16 characters, so the length check passes).
+  await fillRegister(page, { ...account(), password: "1qaz2wsx3edc4rfv" });
+  await page.getByRole("button", { name: "Register" }).click();
+  await expect(page.getByTestId("status")).toContainText("This password is on a list of common passwords");
+  expect(paths).toEqual([]);
+  expect(seen.foreign).toEqual([]);
+});
+
+test("the server refuses a Schnorr registration whose proof was stripped", async ({ page }) => {
+  await sameOriginOnly(page);
+  const statuses: number[] = [];
+  await page.route("**/unsaid/register", async (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    expect(body).toHaveProperty("policy_proof");
+    delete body["policy_proof"];
+    const res = await route.fetch({ postData: JSON.stringify(body) });
+    statuses.push(res.status());
+    await route.fulfill({ response: res });
+  });
+  const a = account();
+  await fillRegister(page, a);
+  await page.getByRole("button", { name: "Register" }).click();
+  await expect(page.getByTestId("status")).toContainText("The server refused the request.");
+  expect(statuses).toEqual([400]);
 });

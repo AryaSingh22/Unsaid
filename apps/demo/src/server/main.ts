@@ -1,9 +1,16 @@
 /**
  * The demo server: one Express app on one origin that serves
  *
- * - the Unsaid endpoints (`@unsaid/server`) under `/unsaid`, and a second copy over the same
- *   database under `/unsaid-strict` with `requireOriginBinding: true` (SPEC §13.3, S27): the
- *   attack lab's extension-mode half of the phishing panel logs in there,
+ * - the Unsaid endpoints (`@unsaid/server`) under `/unsaid`, with `policy.requireProof` (SPEC
+ *   §12.3, S33c): the register page's Schnorr registrations carry a ZK policy proof,
+ * - two more copies over the same database: `/unsaid-strict` with `requireOriginBinding: true`
+ *   (SPEC §13.3, S27), where the attack lab's extension-mode half of the phishing panel logs in
+ *   (the extension has no prover, D-083 (4)), and `/unsaid-lab` without the policy proof, where
+ *   the lab's clients register their weak victims (`UNSAID_LAB_BASE`),
+ * - the policy proof's assets (`policy.json`, `tree.bin`, `policy.crs`) under `/policy`, so a
+ *   registration contacts no third party (`policy-assets.ts`, D-086). The server refuses to start
+ *   without a `tools/blocklist/out/tree.bin` that matches `root.json`
+ *   (`pnpm --filter @unsaid/blocklist build-list`),
  * - the attack lab's legacy login (bcrypt, password sent; `legacy.ts`) under `/lab/legacy`,
  * - the attack lab's "dump DB" of the lab's own records (`breach.ts`) under `/lab/breach`,
  * - `GET /api/me` (needs a session) and `POST /api/logout`,
@@ -56,10 +63,20 @@ import {
   type UserStore,
 } from "@unsaid/server";
 
-import { BREACH_BASE, DEFAULT_PORT, DEMO_REALM, LEGACY_BASE, UNSAID_BASE, UNSAID_STRICT_BASE } from "../shared/config.js";
+import {
+  BREACH_BASE,
+  DEFAULT_PORT,
+  DEMO_POLICY,
+  DEMO_REALM,
+  LEGACY_BASE,
+  UNSAID_BASE,
+  UNSAID_LAB_BASE,
+  UNSAID_STRICT_BASE,
+} from "../shared/config.js";
 import { autoActivate, autoActivatePolicy } from "./auto-activate.js";
 import { breachRouter } from "./breach.js";
 import { legacyRouter } from "./legacy.js";
+import { loadPolicyAssets, PolicyAssetError, policyAssetsRouter, type PolicyAssets } from "./policy-assets.js";
 
 const env = process.env;
 const production = env["NODE_ENV"] === "production";
@@ -119,6 +136,20 @@ function opaqueServerSetup(): string | Uint8Array {
   }
   return generateOpaqueServerSetup();
 }
+
+/** The policy proof's files, checked before anything starts (S33c). */
+function policyAssets(): PolicyAssets {
+  try {
+    return loadPolicyAssets();
+  } catch (e) {
+    if (e instanceof PolicyAssetError) {
+      process.stderr.write(`demo: ${e.message}\n`);
+      process.exit(1);
+    }
+    throw e;
+  }
+}
+const assets = policyAssets();
 
 const mongo = await connectMongo();
 const db = mongo.client.db(env["MONGO_DB"] ?? "unsaid_demo");
@@ -216,13 +247,28 @@ const routerOptions = {
   // Mode 3 next to Mode 1 (SPEC §3, §11): the register page picks the mode of a new account.
   opaqueServerSetup: opaqueSetup,
 };
-const unsaid = unsaidRouter(routerOptions);
+/**
+ * The register page's deployment: a Schnorr registration needs a ZK policy proof for the page's
+ * policy (SPEC §9.1, §12.3; `DEMO_POLICY`). It checks an honest client, not a cheating one
+ * (SPEC §12.4), and covers `register` only (D-085): OPAQUE registration, password change, reset
+ * and upgrade set passwords without one.
+ */
+const unsaid = unsaidRouter({
+  ...routerOptions,
+  policy: { requireProof: true, minLength: DEMO_POLICY.minLength, blocklistRoot: DEMO_POLICY.blocklistRoot },
+});
 /**
  * The same deployment (same database, secret and OPAQUE setup), refusing `web-unbound` proofs
  * (SPEC §13.3): only a proof bound to `origin:<origin>` logs in a Schnorr account here. Both
  * routers share one session store, so a session from either works on `/api/me` and logout.
  */
 const unsaidStrict = unsaidRouter({ ...routerOptions, requireOriginBinding: true });
+/**
+ * The attack lab's deployment (same database, secret and setup), without the policy proof: the
+ * breach panel registers weak victims here, as a client that skips the proof could anywhere
+ * (SPEC §12.4). Lab accounts log in on any of the three routers.
+ */
+const unsaidLab = unsaidRouter(routerOptions);
 if (secret instanceof Uint8Array) secret.fill(0);
 if (opaqueSetup instanceof Uint8Array) opaqueSetup.fill(0);
 
@@ -230,8 +276,10 @@ const app = express();
 app.disable("x-powered-by");
 app.set("etag", false);
 
+app.use(policyAssetsRouter(assets));
 app.use(UNSAID_BASE, unsaid);
 app.use(UNSAID_STRICT_BASE, unsaidStrict);
+app.use(UNSAID_LAB_BASE, unsaidLab);
 app.use(LEGACY_BASE, await legacyRouter(db, origin));
 app.use(BREACH_BASE, breachRouter(db, origin));
 
@@ -296,6 +344,8 @@ async function shutdown(): Promise<void> {
   phishServer?.close();
   await unsaid.mailIdle();
   await unsaidStrict.mailIdle();
+  await unsaidLab.mailIdle();
+  await unsaid.close();
   await mongo.stop();
   process.exit(0);
 }

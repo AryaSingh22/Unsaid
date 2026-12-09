@@ -13,6 +13,9 @@ importers:
       '@unsaid/client':
         specifier: workspace:*
         version: link:../../packages/client
+      '@unsaid/policy-circuit':
+        specifier: workspace:*
+        version: link:../../circuits/policy-js
       '@unsaid/server':
         specifier: workspace:*
         version: link:../../packages/server

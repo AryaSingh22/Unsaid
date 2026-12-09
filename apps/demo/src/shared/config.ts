@@ -17,6 +17,33 @@ export const UNSAID_BASE = "/unsaid";
  */
 export const UNSAID_STRICT_BASE = "/unsaid-strict";
 
+/**
+ * The same Unsaid deployment without `policy.requireProof` (S33c): the attack lab's clients
+ * register and log in here. The breach panel needs weak victims (`sunshine`, `trustno1`) that the
+ * register page's router at {@link UNSAID_BASE} refuses, because they come with no policy proof
+ * (SPEC §12.3). The policy proof checks an honest client, not a cheating one (SPEC §12.4), and
+ * this router stands for the client that skips it.
+ */
+export const UNSAID_LAB_BASE = "/unsaid-lab";
+
+/** Where the demo serves the policy proof's assets, from its own origin (S33c, D-086). */
+export const POLICY_BASE = "/policy";
+
+/**
+ * The register page's password policy (SPEC §12.1, §12.3): the client's `policy` option, and the
+ * public inputs the server at {@link UNSAID_BASE} verifies the proof against. The password is the
+ * only factor in this demo, so 15 characters. `blocklistRoot` is the committed
+ * `tools/blocklist/root.json` root; the server refuses to start if they differ (`policy-assets.ts`).
+ * The three files come from the demo's own origin, so registering contacts no third party.
+ */
+export const DEMO_POLICY = Object.freeze({
+  minLength: 15,
+  blocklistRoot: "0x0ae78f30e198419334fdaf612a71287f4ea56dbb810d4f602d3bf5f7150c25e7",
+  circuitUrl: `${POLICY_BASE}/policy.json`,
+  treeUrl: `${POLICY_BASE}/tree.bin`,
+  crsUrl: `${POLICY_BASE}/policy.crs`,
+});
+
 /** The port `pnpm --filter demo dev` listens on unless `PORT` is set. */
 export const DEFAULT_PORT = 5173;
 

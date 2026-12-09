@@ -85,7 +85,7 @@ test("the release client never repeats the commitment R", async ({ page }) => {
     await submit(form, "Log in", a);
     await expect(form.getByTestId("status")).toContainText("Logged in.");
   }
-  const bodies = page.getByTestId("inspector-unsaid").locator('[data-testid="wire-entry"][data-path="/unsaid/login/finish"] [data-testid="wire-body"]');
+  const bodies = page.getByTestId("inspector-unsaid").locator('[data-testid="wire-entry"][data-path="/unsaid-lab/login/finish"] [data-testid="wire-body"]');
   await expect(bodies).toHaveCount(2);
   const [r1, r2] = await Promise.all([0, 1].map(async (i) => (JSON.parse(await bodies.nth(i).innerText()) as { commitment: string }).commitment));
   expect(r1).not.toBe(r2);

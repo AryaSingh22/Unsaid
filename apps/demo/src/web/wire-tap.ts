@@ -10,7 +10,7 @@
  * this page's memory. They are never stored or sent anywhere.
  */
 
-import { LEGACY_BASE, UNSAID_BASE } from "../shared/config";
+import { LEGACY_BASE, UNSAID_LAB_BASE } from "../shared/config";
 
 /** Which login system a request went to. */
 export type WireSide = "legacy" | "unsaid";
@@ -20,7 +20,7 @@ export interface WireRecord {
   readonly id: number;
   readonly side: WireSide;
   readonly method: string;
-  /** The path, e.g. `/unsaid/login/finish`. */
+  /** The path, e.g. `/unsaid-lab/login/finish`. */
   readonly path: string;
   /** The body exactly as sent, or a placeholder for one that is not text. */
   readonly body: string;
@@ -40,7 +40,7 @@ export const TAPPED_PATHS: ReadonlyMap<string, WireSide> = new Map<string, WireS
     "/opaque/register/finish",
     "/opaque/login/start",
     "/opaque/login/finish",
-  ].map((p): [string, WireSide] => [`${UNSAID_BASE}${p}`, "unsaid"]),
+  ].map((p): [string, WireSide] => [`${UNSAID_LAB_BASE}${p}`, "unsaid"]),
 ]);
 
 let enabled = false;

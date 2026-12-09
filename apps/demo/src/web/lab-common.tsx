@@ -7,7 +7,7 @@ import type { ReactNode } from "react";
 import { createUnsaidClient, isUnsaidClientError, type UnsaidClient } from "@unsaid/client";
 import { unsaidWasm } from "virtual:unsaid-wasm-pin";
 
-import { DEMO_REALM, LEGACY_BASE, UNSAID_BASE } from "../shared/config";
+import { DEMO_REALM, LEGACY_BASE, UNSAID_LAB_BASE } from "../shared/config";
 
 /*
  * The lab's clients deliberately have no `passwordCheck` (R5 M9, D-084): the register page refuses
@@ -16,15 +16,17 @@ import { DEMO_REALM, LEGACY_BASE, UNSAID_BASE } from "../shared/config";
  * can skip it. The ZK policy proof (`policy.requireProof`, SPEC §12.3) does not change that: a
  * modified client can prove a different, compliant password than the one behind `X` (SPEC §12.4).
  * The proof catches honest-client bugs and makes the policy auditable, not tamper-proof.
+ * The register page's router (`/unsaid`) requires the proof (S33c), so the lab's clients talk to
+ * `UNSAID_LAB_BASE`, the same deployment without it: the client that skips the proof.
  */
 
 /** The lab's Unsaid client: registers Schnorr accounts, logs in any kind. */
-export const unsaid = createUnsaidClient({ realm: DEMO_REALM, baseUrl: UNSAID_BASE, wasm: unsaidWasm });
+export const unsaid = createUnsaidClient({ realm: DEMO_REALM, baseUrl: UNSAID_LAB_BASE, wasm: unsaidWasm });
 
 /** Registers OPAQUE accounts (SPEC §11, Mode 3). */
 export const unsaidOpaque = createUnsaidClient({
   realm: DEMO_REALM,
-  baseUrl: UNSAID_BASE,
+  baseUrl: UNSAID_LAB_BASE,
   mode: "opaque-v1",
   wasm: unsaidWasm,
 });

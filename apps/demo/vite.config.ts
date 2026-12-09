@@ -113,9 +113,17 @@ export default defineConfig({
   server: { fs: { allow: [repoRoot] } },
   // Pre-bundling would break `new URL("./worker.ts", import.meta.url)` in `@unsaid/client` and
   // the `.wasm` URL in the wasm-bindgen glue, so both are served as they are.
-  // `bcryptjs` is imported only by the lab's cracker worker (S23), which the dependency scan does
-  // not reach: found at run time, it would make Vite reload the page mid-attack.
-  optimizeDeps: { exclude: ["unsaid-wasm", "@unsaid/client"], include: ["bcryptjs"] },
+  // `bcryptjs` is imported only by the lab's cracker worker (S23), and bb.js and NoirJS only by
+  // the client's lazily imported policy prover (S33c), which the dependency scan does not reach:
+  // found at run time, they would make Vite reload the page mid-attack or mid-registration.
+  optimizeDeps: {
+    exclude: ["unsaid-wasm", "@unsaid/client"],
+    include: [
+      "bcryptjs",
+      "@unsaid/policy-circuit > @aztec-foundation/bb.js",
+      "@unsaid/policy-circuit > @noir-lang/noir_js",
+    ],
+  },
   worker: { format: "es" },
   build: { target: "es2022" },
 });
