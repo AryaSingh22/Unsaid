@@ -1,3 +1,6 @@
+// First, so the network inspector's `fetch` tap is in place before `@unsaid/client` loads.
+import "./wire-tap";
+
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 

@@ -75,3 +75,54 @@ pre {
   white-space: pre-wrap;
   word-break: break-all;
 }
+
+/* Attack lab (`/lab`, S22). */
+main.wide {
+  max-width: 72rem;
+}
+.lab-columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(20rem, 1fr));
+  gap: 1rem;
+  align-items: start;
+}
+.lab-side {
+  border: 1px solid #ddd;
+  border-radius: 6px;
+  padding: 0 1rem 1rem;
+  background: #fff;
+  min-width: 0;
+}
+.lab-side.legacy {
+  border-top: 4px solid #b00020;
+}
+.lab-side.unsaid {
+  border-top: 4px solid #116611;
+}
+.lab-side .buttons {
+  display: flex;
+  gap: 0.5rem;
+}
+.inspector {
+  margin-top: 2rem;
+}
+.inspector-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+.wire-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: 0.75rem;
+}
+.wire-entry pre {
+  margin: 0.25rem 0;
+}
+.wire-verdict {
+  margin: 0;
+  font-size: 0.85rem;
+}

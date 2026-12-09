@@ -100,7 +100,7 @@ Next: <next card id>
 | S21 | Mutual auth check + benchmarks | 4 | ✅ (D-065; real Android row incl. `bcrypt-wrap-12` still open, Q2) |
 | R4 | OPAQUE review | 4 | ✅ (findings in docs/reviews/R4.md; base `6779f7f`, tags `review-R1`…`review-R3` were missing; C1 register/start OPRF oracle bypasses lockout) |
 | R4f | OPAQUE review fixes (C1, I1, I2; trivial M1, M2; M7 audit; M4 → S27; M3, M5, M6 deferred) | 4 | ✅ (D-066…D-069; owner rulings: C1 (a)+(b), protocol bump waived, `chacha20poly1305` approved; `cargo audit` still reports RUSTSEC-2026-0387 (`crypto-bigint`) and RUSTSEC-2026-0620 (`curve25519-dalek`) for an owner ruling, D-069; tag `review-R1` on `7f13309`, `review-R2` on `17c9ed9`, `review-R3` on `6779f7f` and `review-R4` after merge) |
-| S22 | Attack lab shell + network inspector | 5 | ⬜ |
+| S22 | Attack lab shell + network inspector | 5 | ✅ (D-070) |
 | S23 | Replay + breach/dictionary demos | 5 | ⬜ |
 | S24 | Nonce-reuse + phishing demos | 5 | ⬜ |
 | R5 | Attack lab review | 5 | ⬜ |
