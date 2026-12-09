@@ -3,3 +3,4 @@ packages:
   - "apps/*"
   - "tools/*"
   - "extension"
+  - "circuits/policy-js"

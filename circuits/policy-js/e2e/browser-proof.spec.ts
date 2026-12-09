@@ -1,0 +1,46 @@
+import { expect, test } from '@playwright/test';
+import { PolicyVerifier } from '../src/node.js';
+
+const minLen = 8;
+const regBinding = 0x0123456789abcdefn;
+const regBindingHex = '0x' + regBinding.toString(16);
+
+test.beforeEach(async ({ page }) => {
+  await page.goto('/');
+  await expect(page.locator('#status')).toHaveText('ready');
+});
+
+for (const threads of [1, 4]) {
+  test(`browser proof (${threads} thread(s)) is verified by the Node verifier`, async ({ page }) => {
+    const prove = () =>
+      page.evaluate(
+        ([m, b, t]) => window.policyLab.prove('correct horse battery staple', m, b, t),
+        [minLen, regBindingHex, threads] as const,
+      );
+    // The first run is cold (CRS download, WASM compile); the second shows steady-state proving.
+    const cold = await prove();
+    const r = await prove();
+    expect(cold.ok, cold.reason).toBe(true);
+    expect(r.ok, r.reason).toBe(true);
+    expect(r.crossOriginIsolated).toBe(true);
+    const proof = Uint8Array.from(r.proof ?? []);
+    console.log(
+      `browser proving time, ${threads} thread(s): cold ${Math.round(cold.ms ?? 0)} ms, ` +
+        `warm ${Math.round(r.ms ?? 0)} ms (proof ${proof.length} bytes)`,
+    );
+
+    const verifier = await PolicyVerifier.create();
+    try {
+      expect(await verifier.verify(proof, { minLen, regBinding })).toBe(true);
+      expect(await verifier.verify(proof, { minLen, regBinding: regBinding + 1n })).toBe(false);
+      expect(await verifier.verify(proof, { minLen: minLen + 1, regBinding })).toBe(false);
+    } finally {
+      await verifier.destroy();
+    }
+  });
+}
+
+test('the browser cannot prove a short password', async ({ page }) => {
+  const r = await page.evaluate(([b]) => window.policyLab.prove('abcdefg', 8, b, 1), [regBindingHex] as const);
+  expect(r).toMatchObject({ ok: false, reason: 'password is shorter than min_len' });
+});

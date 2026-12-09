@@ -21,6 +21,7 @@ test-results/
 
 # Noir
 circuits/**/target/
+circuits/**/Prover.toml
 
 # Secrets and local config
 .env
