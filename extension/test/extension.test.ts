@@ -102,6 +102,9 @@ describe("parseRequest", () => {
     ["a negative id", { id: -1, op: "discard", args: { ticket: 1 } }],
     ["an over-long string", { id: 1, op: "prepare", args: { username: "a", password: "x".repeat(MAX_STRING + 1) } }],
     ["an array for args", { id: 1, op: "discard", args: [1] }],
+    // No policy prover in the extension (D-083): the op and the held registration are refused.
+    ["a policy proof request", { id: 1, op: "policyProve", args: { ticket: 1, request: {} } }],
+    ["a held registration", { id: 1, op: "register", args: { ticket: 1, realm: "r", salt: "s", kdf: "{}", hold: true } }],
   ])("refuses %s", (_name, raw) => {
     expect(parseRequest(raw)).toBeNull();
   });

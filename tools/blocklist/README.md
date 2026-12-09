@@ -1,7 +1,7 @@
 # `tools/blocklist`: blocklist builder for the policy circuit
 
 Builds the common-password blocklist that `circuits/policy` proves non-membership against
-(SPEC §12.3; the circuit side comes in S30). Decision record: D-082.
+(SPEC §12.3). Decision records: D-082, D-083 (tree file).
 
 ## Pipeline
 
@@ -23,9 +23,13 @@ Builds the common-password blocklist that `circuits/policy` proves non-membershi
 5. **Merkle tree.** Depth 17 (131,072 slots). Unused slots hold `p − 1`, and every node is
    `Poseidon2([left, right])`. A password is off the list if and only if its hash falls strictly
    between two adjacent leaves. Padding never opens such a gap.
-6. **Export.** `root.json` (committed) holds the root, counts, the SHA-256 of the leaves file
-   and the source pin. `out/leaves.bin` (gitignored, 3.2 MB) holds the leaves, 32 bytes each,
-   big-endian and ascending, sentinels included, padding not.
+6. **Export.** `root.json` (committed) holds the root, counts, the SHA-256 of the leaves and
+   tree files, and the source pin. `out/leaves.bin` (gitignored, 3.2 MB) holds the leaves, 32
+   bytes each, big-endian and ascending, sentinels included, padding not. `out/tree.bin`
+   (gitignored, 6.4 MB, D-083) is what clients download to build their witness: for levels
+   0…16, leaves first, the first `ceil(leafCount / 2^level)` nodes of each level (32 bytes BE).
+   The rest of each level is padding (one hash per level), and the root is not stored. Its
+   first 3.2 MB equal `leaves.bin`. Serve it as a static file; clients fetch it whole.
 
 Current build: 100,000 lines → 99,999 entries (one line is empty) → 99,999 distinct hashes →
 100,001 leaves. Root `0x0ae78f30e198419334fdaf612a71287f4ea56dbb810d4f602d3bf5f7150c25e7`.
@@ -33,7 +37,7 @@ Current build: 100,000 lines → 99,999 entries (one line is empty) → 99,999 d
 ## Commands
 
 ```bash
-pnpm --filter @unsaid/blocklist build-list   # needs cargo; writes out/ and root.json
+pnpm --filter @unsaid/blocklist build-list   # needs cargo; writes out/ (leaves.bin, tree.bin) and root.json
 pnpm --filter @unsaid/blocklist check        # rebuild in a temp dir; fails unless root.json is identical
 pnpm --filter @unsaid/blocklist test         # unit tests + the Noir/TS cross-check (NoirJS)
 pnpm --filter @unsaid/blocklist vectors      # regenerate the nargo test vectors in circuits/blocklist_hash
@@ -44,8 +48,8 @@ bash tools/blocklist/scripts/build-artifacts.sh --check
 ```
 
 The output depends only on the set of normalized entries: their order and any duplicates do
-not change it, and no timestamps are recorded. Two builds give byte-identical `root.json` and
-`leaves.bin` (`check`). The build takes about 17 s on a Ryzen 5 5600H (bb.js WASM). The first
+not change it, and no timestamps are recorded. Two builds give byte-identical `root.json`,
+`leaves.bin` and `tree.bin` (`check`). The build takes about 17 s on a Ryzen 5 5600H (bb.js WASM). The first
 run also compiles the Rust helper.
 
 ## Cross-check (Noir == TypeScript)

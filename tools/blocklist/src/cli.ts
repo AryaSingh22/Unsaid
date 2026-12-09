@@ -2,7 +2,7 @@
  * `tools/blocklist` CLI (SPEC §12.3, S29, D-082).
  *
  *   build    verify the source list, normalize it (Rust, unsaid-core), hash, sort, add sentinels,
- *            build the depth-17 tree; write out/leaves.bin and root.json
+ *            build the depth-17 tree; write out/leaves.bin, out/tree.bin and root.json
  *   check    rebuild in a temporary directory and fail unless root.json is identical
  *   vectors  regenerate the Noir test vectors in circuits/blocklist_hash/src/lib.nr
  *
@@ -13,7 +13,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildBlocklist, leavesToBytes, parseHexLines, sha256Hex } from './build.js';
+import { buildBlocklist, leavesToBytes, parseHexLines, sha256Hex, treeToBytes } from './build.js';
 import { BlocklistError, fieldHex } from './field.js';
 import { BlocklistHasher } from './hash.js';
 import { DEFAULT_DEPTH } from './tree.js';
@@ -78,6 +78,8 @@ async function build(outDir: string): Promise<string> {
     const seconds = ((performance.now() - started) / 1000).toFixed(1);
     const leavesBin = leavesToBytes(result.leaves);
     writeFileSync(join(outDir, 'leaves.bin'), leavesBin);
+    const treeBin = treeToBytes(result.levels, result.leaves.length, result.depth);
+    writeFileSync(join(outDir, 'tree.bin'), treeBin);
     const rootJson = {
       format: 'unsaid-blocklist-v1',
       hash: 'pack-v1 + Poseidon2 (BN254, Barretenberg sponge); node = Poseidon2([left, right]) (D-082)',
@@ -87,6 +89,9 @@ async function build(outDir: string): Promise<string> {
       padding: 'slots leafCount .. 2^depth - 1 hold p - 1',
       leavesFile: 'out/leaves.bin (32-byte big-endian leaves, ascending, sentinels included, no padding)',
       leavesSha256: sha256Hex(leavesBin),
+      treeFile:
+        'out/tree.bin (levels 0 .. depth-1, leaves first; per level the first ceil(leafCount / 2^level) nodes, 32-byte big-endian; the rest is padding, D-083)',
+      treeSha256: sha256Hex(treeBin),
       uniqueHashes: result.uniqueHashes,
       source: { file: `data/${info.file}`, sha256: info.sha256, url: info.url, license: info.license },
       normalize: stats,

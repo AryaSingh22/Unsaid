@@ -1,7 +1,8 @@
 import { expect, test } from '@playwright/test';
-import { PolicyVerifier } from '../src/node.js';
+import { BLOCKLIST_ROOT, PolicyVerifier } from '../src/node.js';
 
-const minLen = 8;
+const minLen = 15;
+const blocklistRoot = BLOCKLIST_ROOT;
 const regBinding = 0x0123456789abcdefn;
 const regBindingHex = '0x' + regBinding.toString(16);
 
@@ -31,9 +32,9 @@ for (const threads of [1, 4]) {
 
     const verifier = await PolicyVerifier.create();
     try {
-      expect(await verifier.verify(proof, { minLen, regBinding })).toBe(true);
-      expect(await verifier.verify(proof, { minLen, regBinding: regBinding + 1n })).toBe(false);
-      expect(await verifier.verify(proof, { minLen: minLen + 1, regBinding })).toBe(false);
+      expect(await verifier.verify(proof, { minLen, blocklistRoot, regBinding })).toBe(true);
+      expect(await verifier.verify(proof, { minLen, blocklistRoot, regBinding: regBinding + 1n })).toBe(false);
+      expect(await verifier.verify(proof, { minLen: minLen + 1, blocklistRoot, regBinding })).toBe(false);
     } finally {
       await verifier.destroy();
     }
@@ -41,6 +42,11 @@ for (const threads of [1, 4]) {
 }
 
 test('the browser cannot prove a short password', async ({ page }) => {
-  const r = await page.evaluate(([b]) => window.policyLab.prove('abcdefg', 8, b, 1), [regBindingHex] as const);
+  const r = await page.evaluate(([b]) => window.policyLab.prove('Xq9!vRt~zK4', 15, b, 1), [regBindingHex] as const);
   expect(r).toMatchObject({ ok: false, reason: 'password is shorter than min_len' });
+});
+
+test('the browser cannot prove a blocklisted password', async ({ page }) => {
+  const r = await page.evaluate(([b]) => window.policyLab.prove('password', 8, b, 1), [regBindingHex] as const);
+  expect(r).toMatchObject({ ok: false, reason: 'password is on the blocklist' });
 });

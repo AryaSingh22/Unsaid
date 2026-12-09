@@ -12,14 +12,16 @@
   },
   "scripts": {
     "test": "vitest run",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
     "size": "node scripts/bundle-size.mjs",
     "bench:server": "node scripts/server-bench.mjs"
   },
   "dependencies": {
+    "@unsaid/policy-circuit": "workspace:*",
     "unsaid-wasm": "link:../../crates/unsaid-wasm/pkg/web"
   },
   "devDependencies": {
+    "@types/node": "^22.20.7",
     "esbuild": "^0.28.2",
     "typescript": "^7.0.2",
     "unsaid-wasm-node": "link:../../crates/unsaid-wasm/pkg/node",

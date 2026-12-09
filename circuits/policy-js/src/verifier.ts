@@ -2,8 +2,8 @@
  * Server-side (Node) verifier for `circuits/policy` proofs.
  *
  * The verifier never takes a verification key or public inputs from the client: the key is the
- * committed `artifacts/policy.vk`, the public inputs are rebuilt from the server's own policy
- * and the `reg_binding` it computed for this registration.
+ * committed `artifacts/policy.vk`, the public inputs are rebuilt from the server's own policy,
+ * its blocklist root and the `reg_binding` it computed for this registration.
  */
 import { readFile } from 'node:fs/promises';
 import { Barretenberg, UltraHonkVerifierBackend } from '@aztec-foundation/bb.js';

@@ -6,7 +6,9 @@
   "license": "MIT OR Apache-2.0",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./hash": "./src/hash.ts",
+    "./root.json": "./root.json"
   },
   "scripts": {
     "test": "tsx --test test/*.test.ts",

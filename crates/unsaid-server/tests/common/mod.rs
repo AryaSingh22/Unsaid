@@ -140,6 +140,7 @@ impl Client {
             salt: self.salt,
             kdf: self.kdf,
             public_key: self.pk,
+            policy_proof: None,
         }
     }
 

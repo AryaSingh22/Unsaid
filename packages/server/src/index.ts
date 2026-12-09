@@ -6,6 +6,7 @@ export {
   type AuthenticatedUser,
   type PrimaryAuthDecision,
   type UnsaidKdfParams,
+  type UnsaidPolicyOptions,
   type UnsaidRouter,
   type UnsaidRouterOptions,
   type UnsaidSession,

@@ -12,6 +12,8 @@ import {
   SENTINEL_LOW,
   sha256Hex,
   sortedLeaves,
+  storedNodeCount,
+  treeToBytes,
 } from '../src/index.js';
 
 const enc = new TextEncoder();
@@ -125,4 +127,24 @@ test('normalized hex file parsing is strict', () => {
   for (const bad of ['6162', '616\n', '\n', 'zz\n', '6162\n\n', 'AB\n']) {
     assert.throws(() => parseHexLines(bad), BlocklistError, JSON.stringify(bad));
   }
+});
+
+test('tree file: leaves first, then each level up to depth-1, padding and root left out', () => {
+  const b = buildBlocklist(FIXTURE, hasher, 8);
+  const n = b.leaves.length; // 29
+  const bytes = treeToBytes(b.levels, n, 8);
+  const counts = Array.from({ length: 8 }, (_, d) => storedNodeCount(n, d));
+  assert.deepEqual(counts, [29, 15, 8, 4, 2, 1, 1, 1]);
+  assert.equal(bytes.length, 32 * counts.reduce((a, c) => a + c, 0));
+  // The leaves file is a prefix of the tree file.
+  assert.deepEqual(bytes.subarray(0, 32 * n), leavesToBytes(b.leaves));
+  // Level 1 starts right after the leaves and holds hash(leaf 0, leaf 1) first.
+  const l1 = bytes.subarray(32 * n, 32 * n + 32);
+  assert.deepEqual(l1, leavesToBytes([hasher.nodeHash(b.leaves[0]!, b.leaves[1]!)]));
+  // The last stored node (level 7) and the level-7 padding give the root.
+  const top = BigInt('0x' + Buffer.from(bytes.subarray(bytes.length - 32)).toString('hex'));
+  let pad = SENTINEL_HIGH;
+  for (let d = 0; d < 7; d++) pad = hasher.nodeHash(pad, pad);
+  assert.equal(hasher.nodeHash(top, pad), b.root);
+  assert.throws(() => treeToBytes(b.levels, n, 9), BlocklistError);
 });

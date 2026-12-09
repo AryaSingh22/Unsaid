@@ -13,6 +13,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@unsaid/policy-circuit": "workspace:*",
     "express": "^5.3.0",
     "mongodb": "^7.10.0",
     "unsaid-wasm": "link:../../crates/unsaid-wasm/pkg/node"

@@ -516,16 +516,36 @@ fn register_rejects_invalid_requests() {
         ServerError::InvalidRequest(RequestFault::Username(_))
     ));
 
-    // Body-level rejections: identity key, policy_proof (not before Phase 7), wrong shapes.
+    // Body-level rejections: identity key, malformed policy_proof, wrong shapes.
     let good = serde_json::to_value(ALICE.register_request()).unwrap();
     let with = |k: &str, v: serde_json::Value| {
         let mut b = good.clone();
         b.as_object_mut().unwrap().insert(k.into(), v);
         serde_json::to_vec(&b).unwrap()
     };
+    // A well-formed policy_proof is accepted (strict base64url, bounded; D-083) and round-trips.
+    let max = unsaid_core::encoding::encode(&vec![7u8; unsaid_server::MAX_POLICY_PROOF_LEN]);
+    for proof in ["AAAA".to_owned(), max] {
+        let req =
+            decode_request::<RegisterRequest>(&with("policy_proof", proof.clone().into())).unwrap();
+        assert_eq!(
+            req.policy_proof.as_ref().map(|p| p.as_str()),
+            Some(proof.as_str())
+        );
+        let back = serde_json::to_value(&req).unwrap();
+        assert_eq!(back["policy_proof"], serde_json::Value::from(proof));
+    }
+    let too_long =
+        unsaid_core::encoding::encode(&vec![7u8; unsaid_server::MAX_POLICY_PROOF_LEN + 1]);
     for body in [
         with("public_key", "A".repeat(43).into()),
-        with("policy_proof", "AAAA".into()),
+        with("policy_proof", "".into()),
+        with("policy_proof", "AAAA=".into()),
+        with("policy_proof", "AA+A".into()),
+        with("policy_proof", "AAB".into()),
+        with("policy_proof", too_long.into()),
+        with("policy_proof", serde_json::Value::Null),
+        with("policy_proof", 1.into()),
         with("salt", "AAAA".into()),
         with(
             "kdf",

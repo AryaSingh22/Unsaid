@@ -22,6 +22,10 @@
  *   `disallowed_code_point`, `invalid_string`, `too_long`; and
  *   `invalid_email` (`field: "email"`), the server's email rule checked before `register` or
  *   `requestReset` sends anything (SPEC §7, R2 M7).
+ * - Password policy proof (SPEC §12.3, D-083), from `register` with a proof (`field:
+ *   "password"`): `password_too_short` (fewer characters than the policy's minimum),
+ *   `password_blocklisted` (the password is on the blocklist); `policy_unavailable` (the circuit
+ *   or the blocklist tree could not be loaded, or the tree does not match the configured root).
  * - KDF (SPEC §6): `kdf_params_out_of_window` (the server asked for parameters outside the
  *   accepted window; nothing was derived or sent), `kdf_failed` (e.g. out of memory).
  * - `changePassword` without a username and no earlier successful `login` on this client, or
@@ -44,6 +48,9 @@ export type UnsaidErrorCode =
   | "invalid_string"
   | "too_long"
   | "invalid_email"
+  | "password_too_short"
+  | "password_blocklisted"
+  | "policy_unavailable"
   | "kdf_params_out_of_window"
   | "kdf_failed"
   | "worker_error"
@@ -105,6 +112,9 @@ const CODES: ReadonlySet<string> = new Set<UnsaidErrorCode>([
   "invalid_string",
   "too_long",
   "invalid_email",
+  "password_too_short",
+  "password_blocklisted",
+  "policy_unavailable",
   "kdf_params_out_of_window",
   "kdf_failed",
   "worker_error",

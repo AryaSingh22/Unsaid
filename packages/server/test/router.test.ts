@@ -173,7 +173,8 @@ describe("register", () => {
       { ...good, email: "no-at-sign" },
       { ...good, kdf: { ...KDF, m_kib: 1024 } },
       { ...good, username: "" },
-      { ...good, policy_proof: "AA" },
+      { ...good, policy_proof: "A" },
+      { ...good, policy_proof: null },
       "{not json",
     ]) {
       const r = await h.post("/register", bad);
@@ -715,7 +716,8 @@ describe("configuration", () => {
     // What a plain-JS app or a loosely typed options object can pass.
     const loose = unsaidRouter as (o: unknown) => unknown;
     const unknown: [Record<string, unknown>, string][] = [
-      [{ ...base, policy: { requireProof: true } }, "policy"],
+      // `policy` itself is accepted since S30 (D-083); its keys are checked too.
+      [{ ...base, policy: { requireProofs: true } }, "policy.requireProofs"],
       [{ ...base, mail: { ...mail, from: "x" } }, "mail.from"],
       [{ ...base, requireOriginBindings: true }, "requireOriginBindings"],
       [{ ...base, rateLimit: { ipp: { capacity: 1, periodSecs: 1 } } }, "rateLimit.ipp"],

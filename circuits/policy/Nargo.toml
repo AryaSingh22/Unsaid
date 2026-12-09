@@ -5,3 +5,4 @@ authors = ["Unsaid"]
 compiler_version = "=1.0.0"
 
 [dependencies]
+blocklist_hash = { path = "../blocklist_hash" }
