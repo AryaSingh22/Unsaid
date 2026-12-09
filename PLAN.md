@@ -117,6 +117,7 @@ Next: <next card id>
 | R7 | Circuit review | 7 | ⬜ |
 | S32 | ProVerif model | 8 | ⬜ |
 | S33a | Operator tooling + unlock mail (R3 M3, M5) | 8 | ⬜ |
+| S33b | Client integrity hardening (R6 M1, `.wasm` fetch integrity) | 8 | ⬜ |
 | S33 | Security docs + PQ roadmap + README | 8 | ⬜ |
 | S34 | Passport strategy + React hook | 8 | ⬜ |
 | S35 | Release v0.1.0 | 8 | ⬜ |
@@ -484,6 +485,12 @@ Next: <next card id>
 - **Do:** `tools/force-reset` (list, and with `--apply` force-reset, records by mode, `kdf` and age, including wrapped records past `wrap.maxAgeDays`; counts and ids only); the unlock mail on a *correct* proof for a `locked` account (SPEC §10.2), capped per recipient like the other mail (§10.4), with equal work on the login path.
 - **Also (R4 M3, carried by R5, D-075):** timing smoke tests in `packages/server/test/timing.test.ts` for `/opaque/login/start` (active / unknown / locked) and `/opaque/register/start` (free / taken).
 - **Done when:** tests: the tool lists and resets the right records (dry run writes nothing); a correct proof for a locked account queues exactly one unlock mail (capped), the wire answer and timing are unchanged; the OPAQUE timing smoke tests pass.
+
+### S33b — Client integrity hardening (R6 M1 + carry-forward, D-080)
+- **Spec:** §13.1, §13.3
+- **Read:** packages/client (`extension.ts`, engine loading), extension/src/content-script.ts, docs/reproducible-builds.md, D-076, D-078, D-080
+- **Do:** (1) R6 M1: after the extension handshake, page ↔ content-script traffic moves onto a `MessageChannel` (the page sends `open` with a transferred port; the content script uses `event.ports[0]`), so password-carrying requests are no longer broadcast `window` `message` events. (2) R6 carry-forward (D-076): `@unsaid/client` fetches the `.wasm` with `fetch(url, { integrity })`, the SRI string compiled into the pinned entry script; document what that closes in `docs/reproducible-builds.md`.
+- **Done when:** client unit test: no `window` message event carries a `request` after `open`; the extension e2e still passes; the SRI e2e shows a changed `.wasm` is refused; the release double build stays identical.
 
 ### S33 — Security docs + PQ roadmap + README
 - **Spec:** §2.3, §18, §19
