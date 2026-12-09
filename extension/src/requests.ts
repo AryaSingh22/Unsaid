@@ -19,9 +19,11 @@ const S = "string";
 /**
  * Operations a page may ask the extension for. `policyProve` (the password-policy proof, D-083)
  * is not one: the extension's engine has no prover, so it is refused here like an unknown op,
- * and `register` takes no `hold` (only a policy proof needs a held registration).
+ * and `register` takes no `hold` (only a policy proof needs a held registration). Nor is
+ * `screenPassword` (D-084): it is asynchronous and fetches nothing here anyway; refused, the
+ * client counts the length itself and reports the breach check unavailable.
  */
-type ExtensionOp = Exclude<EngineOp, "policyProve">;
+type ExtensionOp = Exclude<EngineOp, "policyProve" | "screenPassword">;
 
 /** Each operation's argument names and kinds. */
 const OPS: Readonly<Record<ExtensionOp, Readonly<Record<string, Kind>>>> = {

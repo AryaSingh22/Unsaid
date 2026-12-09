@@ -35,5 +35,8 @@ export const WORDLIST: readonly string[] = [
   "whatever",
 ];
 
-/** Two passwords from {@link WORDLIST} that the lab's victim accounts use. */
+/**
+ * Two passwords from {@link WORDLIST} that the lab's victim accounts use. The register page's
+ * policy (SPEC §12.1) would refuse both; the lab's clients skip that check on purpose (D-084).
+ */
 export const WEAK_VICTIM_PASSWORDS: readonly [string, string] = ["sunshine", "trustno1"];

@@ -105,6 +105,8 @@ describe("parseRequest", () => {
     // No policy prover in the extension (D-083): the op and the held registration are refused.
     ["a policy proof request", { id: 1, op: "policyProve", args: { ticket: 1, request: {} } }],
     ["a held registration", { id: 1, op: "register", args: { ticket: 1, realm: "r", salt: "s", kdf: "{}", hold: true } }],
+    // Password screening is asynchronous and not served by the extension (D-084): refused.
+    ["a password screen request", { id: 1, op: "screenPassword", args: { password: "p", field: "password" } }],
   ])("refuses %s", (_name, raw) => {
     expect(parseRequest(raw)).toBeNull();
   });

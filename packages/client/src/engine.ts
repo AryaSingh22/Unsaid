@@ -30,6 +30,12 @@
  * for the current password and a registration state for the new one; `opaqueChangeFinish`
  * consumes the ticket and returns the `finalization` and the new `upload`.
  *
+ * Screening a new password (SPEC §12.1–12.2, S31, D-084) needs no ticket: `screenPassword`
+ * normalizes the password, counts its characters and, for the optional Have I Been Pwned check,
+ * hashes it with SHA-1 and returns only the 5-hex-digit range prefix, or matches the hash against
+ * a range answer the main thread fetched and returns only `breached`. The bytes and the digest are
+ * overwritten and the password freed before it returns; no hash suffix ever leaves the engine.
+ *
  * A wrapped legacy record (`schnorr-bcrypt-wrap-v1`, SPEC §9.6) is the one case where `login`
  * also receives the password *as typed*: its key is derived from `bcrypt(password as typed)`
  * (`deriveWrappedKeypair`, which keeps the digest inside WASM), while the ticket's normalized
@@ -164,6 +170,77 @@ export interface PolicyProveRequest {
   readonly threads?: number;
 }
 
+/** What {@link Engine.screenPassword} should do besides counting characters. */
+export interface ScreenRequest {
+  /** Also return the SHA-1 range prefix for the Pwned Passwords range API. */
+  readonly prefix?: boolean;
+  /** A Pwned Passwords range answer for this password's prefix: also return `breached`. */
+  readonly range?: string;
+}
+
+/** The result of {@link Engine.screenPassword}. Holds no secret beyond what the caller asked for. */
+export interface PasswordScreen {
+  /** Characters (Unicode code points) of the OpaqueString form, as the policy circuit counts (D-083). */
+  readonly length: number;
+  /** With `prefix`: the first 5 hex digits (uppercase) of SHA-1 of the OpaqueString bytes. */
+  readonly prefix?: string;
+  /** With `range`: whether the range lists this password's hash with a count above 0. */
+  readonly breached?: boolean;
+}
+
+/** The largest range answer {@link Engine.screenPassword} parses (real ones are about 40 KB padded). */
+export const MAX_RANGE_LENGTH = 512 * 1024;
+
+const HEX_UPPER = "0123456789ABCDEF";
+
+/** Code points of valid UTF-8: every byte that is not a continuation byte starts one. */
+function codePoints(bytes: Uint8Array): number {
+  let n = 0;
+  for (const b of bytes) n += (b & 0xc0) === 0x80 ? 0 : 1;
+  return n;
+}
+
+/** The value of an uppercase hex digit's char code, or -1. Branches only on the (public) range text. */
+function hexValue(c: number): number {
+  if (c >= 48 && c <= 57) return c - 48;
+  if (c >= 65 && c <= 70) return c - 55;
+  return -1;
+}
+
+/**
+ * Whether `range` (lines `SUFFIX:COUNT`, SUFFIX 35 uppercase hex digits) lists the hash `digest`
+ * with a count above 0 (`Add-Padding` lines have count 0). Strict: anything malformed throws
+ * `invalid_response`. Every line is compared in full and the results ORed together, so the time
+ * does not depend on where (or whether) the hash matches.
+ */
+function rangeLists(range: string, digest: Uint8Array): boolean {
+  if (range.length > MAX_RANGE_LENGTH) throw new EngineError({ code: "invalid_response" });
+  let found = 0;
+  for (const raw of range.split("\n")) {
+    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+    if (line === "") continue;
+    if (line.length < 37 || line.length > 48 || line.charCodeAt(35) !== 58) {
+      throw new EngineError({ code: "invalid_response" });
+    }
+    const count = line.slice(36);
+    if (!/^\d{1,12}$/.test(count)) throw new EngineError({ code: "invalid_response" });
+    let diff = 0;
+    for (let i = 0; i < 35; i++) {
+      const v = hexValue(line.charCodeAt(i));
+      if (v < 0) throw new EngineError({ code: "invalid_response" });
+      // Nibble 5 + i of the digest (the first five are the prefix).
+      const j = 5 + i;
+      const byte = digest[j >> 1] ?? 0;
+      const nibble = (j & 1) === 0 ? byte >> 4 : byte & 0x0f;
+      diff |= v ^ nibble;
+    }
+    const listed = Number(count) > 0 ? 1 : 0;
+    // 1 exactly when `diff` is 0 (it is at most 15), without a branch on the digest.
+    found |= ((diff - 1) >>> 31) & listed;
+  }
+  return found === 1;
+}
+
 /**
  * Makes a policy proof from the normalized password bytes (D-083). Runs inside the engine host
  * (the Web Worker). Must not keep `password`: the engine overwrites it once this settles.
@@ -197,6 +274,13 @@ export interface Engine {
    * field error before any request (R2 M7). Throws with `field: "email"`.
    */
   normalizeEmail(email: string): string;
+  /**
+   * Screens a new password (SPEC §12.1–12.2, D-084) without keeping it: normalizes it (a failure
+   * is a field error for `field`), counts its characters and, as `request` asks, returns the SHA-1
+   * range prefix or whether `request.range` lists its hash (`invalid_response` if the range is
+   * malformed). The bytes and digest are overwritten and the password freed whatever happens.
+   */
+  screenPassword(password: string, field: "password" | "newPassword", request?: ScreenRequest): Promise<PasswordScreen>;
   /**
    * Derives the key pair for a new record and returns `X` (base64url). Consumes `ticket`, unless
    * `hold` is set: then, on success, the ticket keeps the password for `policyProve` (or
@@ -425,6 +509,37 @@ export function createEngine(wasm: WasmClientApi, options: EngineOptions = {}): 
 
     normalizeEmail(email) {
       return guard(() => wasm.normalizeEmail(email), "email");
+    },
+
+    async screenPassword(password, field, request = {}) {
+      if (request.range !== undefined && typeof request.range !== "string") {
+        throw new EngineError({ code: "internal_error" });
+      }
+      const normalized = guard(() => wasm.normalizePassword(password), field);
+      let bytes: Uint8Array | undefined;
+      let digest: Uint8Array | undefined;
+      try {
+        bytes = guard(() => normalized.policyProverBytes());
+        const length = codePoints(bytes);
+        if (request.prefix !== true && request.range === undefined) return { length };
+        try {
+          // wasm-bindgen returns a fresh `Uint8Array` over its own (non-shared) `ArrayBuffer`.
+          digest = new Uint8Array(await crypto.subtle.digest("SHA-1", bytes as Uint8Array<ArrayBuffer>));
+        } catch {
+          throw new EngineError({ code: "internal_error" });
+        }
+        const d = digest;
+        const prefix = (i: number): string => HEX_UPPER[((d[i >> 1] ?? 0) >> ((i & 1) === 0 ? 4 : 0)) & 0x0f] ?? "";
+        return {
+          length,
+          ...(request.prefix === true ? { prefix: [0, 1, 2, 3, 4].map(prefix).join("") } : {}),
+          ...(request.range === undefined ? {} : { breached: rangeLists(request.range, d) }),
+        };
+      } finally {
+        bytes?.fill(0);
+        digest?.fill(0);
+        normalized.free();
+      }
     },
 
     register(ticket, realm, salt, kdf, hold = false) {

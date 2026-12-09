@@ -2,9 +2,11 @@
  * Message protocol between the main thread and the Web Worker that runs the {@link Engine}.
  *
  * Requests carry an `id`; the worker answers each with `{ id, ok: true, value }` or
- * `{ id, ok: false, error: EngineFailure }`. Only `prepare` and `prepareChange` carry
- * passwords, and `login` for a wrapped legacy record (`typed`, SPEC §9.6); every other message
- * and every answer holds public values only (`policyProve` answers the public proof, D-083).
+ * `{ id, ok: false, error: EngineFailure }`. Only `prepare`, `prepareChange` and
+ * `screenPassword` (D-084) carry passwords, and `login` for a wrapped legacy record (`typed`,
+ * SPEC §9.6); every other message and every answer holds public values only (`policyProve`
+ * answers the public proof, D-083; `screenPassword` a length, the 5-hex-digit range prefix the
+ * Pwned Passwords API is sent anyway, or a yes/no).
  */
 
 import { UnsaidClientError } from "./errors";
@@ -14,9 +16,11 @@ import {
   type EngineFailure,
   type LoginChallenge,
   type NewRecordWire,
+  type PasswordScreen,
   type PolicyProveRequest,
   type Prepared,
   type ProofResult,
+  type ScreenRequest,
   type UpgradeChallenge,
   type UpgradeResult,
 } from "./engine";
@@ -25,6 +29,10 @@ import {
 export interface EngineOps {
   prepare: { args: { username: string; password: string }; result: Prepared };
   normalizeEmail: { args: { email: string }; result: string };
+  screenPassword: {
+    args: { password: string; field: "password" | "newPassword"; request?: ScreenRequest };
+    result: PasswordScreen;
+  };
   register: {
     args: { ticket: number; realm: string; salt: string; kdf: string; hold?: boolean };
     result: { publicKey: string };
@@ -101,7 +109,8 @@ function run(engine: Engine, req: Request): unknown {
     case "register":
       return engine.register(req.args.ticket, req.args.realm, req.args.salt, req.args.kdf, req.args.hold === true);
     case "policyProve":
-      // Asynchronous: only `answerRequestAsync` (the worker) runs it.
+    case "screenPassword":
+      // Asynchronous: only `answerRequestAsync` (the worker) runs them.
       throw new EngineError({ code: "internal_error" });
     case "login":
       return engine.login(req.args.ticket, req.args.challenge, req.args.hold === true, req.args.typed);
@@ -146,13 +155,19 @@ export function answerRequest(engine: Engine, req: EngineRequest): EngineRespons
 }
 
 /**
- * {@link answerRequest}, plus the one asynchronous operation, `policyProve` (D-083). Never
- * rejects.
+ * {@link answerRequest}, plus the asynchronous operations, `policyProve` (D-083) and
+ * `screenPassword` (D-084). Never rejects.
  */
 export async function answerRequestAsync(engine: Engine, req: EngineRequest): Promise<EngineResponse> {
-  if (req.op !== "policyProve") return answerRequest(engine, req);
   try {
-    return { id: req.id, ok: true, value: await engine.policyProve(req.args.ticket, req.args.request) };
+    if (req.op === "policyProve") {
+      return { id: req.id, ok: true, value: await engine.policyProve(req.args.ticket, req.args.request) };
+    }
+    if (req.op === "screenPassword") {
+      const field = req.args.field === "newPassword" ? "newPassword" : "password";
+      return { id: req.id, ok: true, value: await engine.screenPassword(req.args.password, field, req.args.request ?? {}) };
+    }
+    return answerRequest(engine, req);
   } catch (e) {
     return { id: req.id, ok: false, error: e instanceof EngineError ? e.failure : { code: "internal_error" } };
   }

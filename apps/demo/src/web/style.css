@@ -33,6 +33,15 @@ label {
   gap: 0.25rem;
   font-size: 0.9rem;
 }
+label.check {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+form .note,
+form .error {
+  margin: -0.5rem 0 0;
+}
 input,
 select,
 button {

@@ -13,11 +13,16 @@
  * (D-034 (b)): the caller's copy and the structured-clone copy live until garbage collection.
  * Inside the worker the password exists only as a WASM handle that is zeroized right after
  * Argon2 (SPEC §6).
+ *
+ * With the `passwordCheck` option, a new password is first screened in the worker
+ * (SPEC §12.1–12.2, D-084): its length, and optionally Have I Been Pwned's range API, which is
+ * sent only the first 5 hex digits of the password's SHA-1, with `Add-Padding: true`.
  */
 
 import { registrationBinding } from "@unsaid/policy-circuit/binding";
-import { EngineError, type PolicyProveRequest, type Prepared } from "./engine";
+import { EngineError, type PasswordScreen, type PolicyProveRequest, type Prepared } from "./engine";
 import { UnsaidClientError, toErrorCode, type UnsaidErrorCode } from "./errors";
+import type { PasswordIssue } from "./guidance";
 import { WorkerEngine, type WorkerLike } from "./rpc";
 import {
   LEGACY_MODE,
@@ -85,6 +90,49 @@ export interface UnsaidPolicyConfig {
   readonly threads?: number;
 }
 
+/** The Pwned Passwords range API (SPEC §12.2); the 5 hex digits of the prefix are appended. */
+export const HIBP_RANGE_URL = "https://api.pwnedpasswords.com/range/";
+
+/**
+ * Client-side checks of new passwords (SPEC §12.1–12.2, D-084): a UX layer, not enforcement. The
+ * page runs them, so only the ZK policy proof (`policy`) lets the server *verify* a policy.
+ */
+export interface UnsaidPasswordCheckConfig {
+  /**
+   * Minimum length in characters (Unicode code points of the normalized password, as the policy
+   * circuit counts them). Default: no minimum. NIST SP 800-63B-4: 15 when the password is the
+   * only factor, 8 with a second one. With a `policy`, use the same value as `policy.minLength`:
+   * a short password is then refused at once, before the KDF and the proof's downloads.
+   */
+  readonly minLength?: number;
+  /**
+   * Opt-in Have I Been Pwned check (SPEC §12.2 "HIBP fallback"). `true` asks
+   * {@link HIBP_RANGE_URL}; `{ rangeUrl }` asks a mirror of the same API. Only the first 5 hex
+   * digits of SHA-1 of the normalized password are sent, with `Add-Padding: true`, no cookies and
+   * no referrer; the answer is matched inside the worker. Sends a request to a third party (the
+   * page's address goes with it): turn it on only where the deployment's privacy terms allow.
+   * If the range cannot be fetched or does not parse, the check is skipped (fail-open, D-084).
+   */
+  readonly breached?: boolean | { readonly rangeUrl: string };
+}
+
+/** The result of {@link UnsaidClient.checkPassword}. */
+export interface PasswordCheckResult {
+  /** No issue found. */
+  readonly ok: boolean;
+  /** What is wrong: `too_short` and `breached` (blocklist screening is the policy proof's, in `register`). */
+  readonly issues: readonly PasswordIssue[];
+  /** The password's length in characters (code points of the normalized form). */
+  readonly length: number;
+  /** The minimum the length was checked against, if any. */
+  readonly minLength: number | undefined;
+  /**
+   * The Have I Been Pwned outcome: `not_checked` (the check is off), `not_found`, `found`, or
+   * `unavailable` (the range could not be fetched or matched; nothing was concluded).
+   */
+  readonly breach: "not_checked" | "not_found" | "found" | "unavailable";
+}
+
 /** Options of {@link createUnsaidClient}. */
 export interface UnsaidClientOptions {
   /** The deployment's permanent `REALM` (SPEC §6, §8.1). Never taken from a server response. */
@@ -150,6 +198,13 @@ export interface UnsaidClientOptions {
    * loaded on the first proof only. Not used by OPAQUE registration, password changes or resets.
    */
   readonly policy?: UnsaidPolicyConfig;
+  /**
+   * Client-side checks of new passwords in `register`, `changePassword` and `completeReset`, and
+   * for {@link UnsaidClient.checkPassword} (SPEC §12.1–12.2, D-084). A password that fails is
+   * refused (`password_too_short`, `password_breached`) before anything is derived or sent. The
+   * `fetch` option also makes the Have I Been Pwned request.
+   */
+  readonly passwordCheck?: UnsaidPasswordCheckConfig;
 }
 
 /** Input of {@link UnsaidClient.register}. */
@@ -218,6 +273,15 @@ export interface UnsaidClient {
    * SPEC §11): the same answer, and the password never leaves the worker either way.
    */
   register(input: RegisterInput): Promise<RegisterResult>;
+  /**
+   * Checks a candidate new password against the client's `passwordCheck` settings
+   * without registering anything (SPEC §12.1–12.2, D-084), e.g. when a password field loses focus.
+   * The password goes to the worker like any password; with the breach check on, the Have I Been
+   * Pwned range of its SHA-1 prefix is fetched. Rejects only for a password that cannot be
+   * normalized (`empty_string`, `disallowed_code_point`, …, `field: "password"`) or a worker
+   * failure; an unreachable breach service is `breach: "unavailable"`.
+   */
+  checkPassword(password: string): Promise<PasswordCheckResult>;
   /**
    * Logs in: `login/start`, derive with the record's salt and KDF, prove, `login/finish`.
    * On `ok` the server has set the session cookie.
@@ -324,10 +388,23 @@ function checkOptions(o: UnsaidClientOptions): void {
     (o.opaqueOnly !== true || (o.mode !== SUPPORTED_MODE && o.legacyLogin !== true)) &&
     (o.kdf === undefined ||
       (o.kdf.alg === "argon2id" && isPositiveInt(o.kdf.m_kib) && isPositiveInt(o.kdf.t) && isPositiveInt(o.kdf.p))) &&
-    (o.policy === undefined || isPolicyConfig(o.policy));
+    (o.policy === undefined || isPolicyConfig(o.policy)) &&
+    (o.passwordCheck === undefined || isPasswordCheckConfig(o.passwordCheck));
   if (!ok) {
     throw new UnsaidClientError("invalid_config");
   }
+}
+
+function isPasswordCheckConfig(c: UnsaidPasswordCheckConfig): boolean {
+  if (!isObject(c)) return false;
+  const min: unknown = c["minLength"];
+  const b: unknown = c["breached"];
+  return (
+    (min === undefined || (typeof min === "number" && Number.isInteger(min) && min >= 0 && min <= 256)) &&
+    (b === undefined ||
+      typeof b === "boolean" ||
+      (isObject(b) && typeof b["rangeUrl"] === "string" && /^https:\/\/[^\s]+$/.test(b["rangeUrl"])))
+  );
 }
 
 function isPolicyConfig(p: UnsaidPolicyConfig): boolean {
@@ -436,6 +513,13 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
           treeUrl: absoluteUrl(options.policy.treeUrl),
           ...(options.policy.threads === undefined ? {} : { threads: options.policy.threads }),
         };
+  /** The client-side length minimum for new passwords (D-084), if any. */
+  const minLength = options.passwordCheck?.minLength;
+  /** The Pwned Passwords range URL when the opt-in breach check is on (SPEC §12.2). */
+  const breached = options.passwordCheck?.breached;
+  const rangeUrl = breached === true ? HIBP_RANGE_URL : typeof breached === "object" ? breached.rangeUrl : undefined;
+  /** Whether new passwords are screened at all. */
+  const screening = minLength !== undefined || rangeUrl !== undefined;
   /** Whether a `legacy-bcrypt` answer may make us send the typed password (D-057). */
   const allowLegacyLogin = options.legacyLogin === true;
   /** The normalized username of the last successful `login` (public; for `changePassword`). */
@@ -672,6 +756,76 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
     return result;
   }
 
+  /**
+   * Fetches the Pwned Passwords range for `prefix` (public: 5 hex digits) with padding. Resolves
+   * `undefined` on any failure: the breach check is fail-open (D-084).
+   */
+  async function fetchRange(prefix: string): Promise<string | undefined> {
+    if (rangeUrl === undefined || !/^[0-9A-F]{5}$/.test(prefix)) return undefined;
+    try {
+      const res = await doFetch(rangeUrl + prefix, {
+        method: "GET",
+        headers: { "Add-Padding": "true" },
+        credentials: "omit",
+        referrerPolicy: "no-referrer",
+        redirect: "error",
+        cache: "no-store",
+      });
+      if (res.status !== 200) return undefined;
+      return await res.text();
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Screens a new password (SPEC §12.1–12.2, D-084): its length, and the breach check if on. A
+   * password that cannot be normalized rejects with its field error. An engine host that cannot
+   * screen (the extension runs only synchronous operations) gets the length counted here, from
+   * the NFC form (OpaqueString changes no character count beyond NFC), and no breach check.
+   */
+  async function screen(password: string, field: "password" | "newPassword"): Promise<Omit<PasswordCheckResult, "ok" | "issues">> {
+    let first: PasswordScreen;
+    try {
+      first = await engine.call("screenPassword", { password, field, request: { prefix: rangeUrl !== undefined } });
+    } catch (e) {
+      const err = fromEngine(e);
+      if (err.field !== undefined || err.code === "worker_error" || typeof password !== "string") throw err;
+      return {
+        length: [...password.normalize("NFC")].length,
+        minLength,
+        breach: rangeUrl === undefined ? "not_checked" : "unavailable",
+      };
+    }
+    if (rangeUrl === undefined || first.prefix === undefined) {
+      return { length: first.length, minLength, breach: "not_checked" };
+    }
+    const range = await fetchRange(first.prefix);
+    if (range === undefined) return { length: first.length, minLength, breach: "unavailable" };
+    try {
+      const second = await engine.call("screenPassword", { password, field, request: { range } });
+      return { length: first.length, minLength, breach: second.breached === true ? "found" : "not_found" };
+    } catch {
+      return { length: first.length, minLength, breach: "unavailable" };
+    }
+  }
+
+  /** The issues of a screen result, in a fixed order. */
+  function issuesOf(s: Omit<PasswordCheckResult, "ok" | "issues">): PasswordIssue[] {
+    const issues: PasswordIssue[] = [];
+    if (minLength !== undefined && s.length < minLength) issues.push("too_short");
+    if (s.breach === "found") issues.push("breached");
+    return issues;
+  }
+
+  /** Screens a new password if the client is configured to, and refuses one that fails. */
+  async function enforce(password: string, field: "password" | "newPassword"): Promise<void> {
+    if (!screening) return;
+    const [issue] = issuesOf(await screen(password, field));
+    if (issue === "too_short") throw new UnsaidClientError("password_too_short", { field });
+    if (issue === "breached") throw new UnsaidClientError("password_breached", { field });
+  }
+
   /** Discards a ticket the flow did not consume; the worker frees it. */
   function discard(ticket: number): void {
     engine.call("discard", { ticket }).catch(() => undefined);
@@ -691,6 +845,7 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
         throw new UnsaidClientError("invalid_config");
       }
       if (proving && (policy === undefined || registerOpaque)) throw new UnsaidClientError("invalid_config");
+      await enforce(input.password, "password");
       const prepared = await prepare(input.username, input.password);
       if (registerOpaque) return opaqueRegister(prepared, email);
       const salt = toBase64Url(crypto.getRandomValues(new Uint8Array(16)));
@@ -723,6 +878,13 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
         body["policy_proof"] = proof;
       }
       return decodeRegister(await post("/register", body, 202));
+    },
+
+    async checkPassword(password) {
+      if (typeof password !== "string") throw new UnsaidClientError("invalid_config");
+      const s = await screen(password, "password");
+      const issues = issuesOf(s);
+      return { ok: issues.length === 0, issues, ...s };
     },
 
     async login(input) {
@@ -789,6 +951,7 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
       if (username === undefined) {
         throw new UnsaidClientError("invalid_config");
       }
+      await enforce(input.newPassword, "newPassword");
       const prepared = await engine
         .call("prepareChange", { username, oldPassword: input.oldPassword, newPassword: input.newPassword })
         .catch((e: unknown) => {
@@ -860,6 +1023,7 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
       if (!isObject(input) || typeof input.token !== "string" || typeof input.username !== "string") {
         throw new UnsaidClientError("invalid_config");
       }
+      await enforce(input.newPassword, "newPassword");
       // The password the caller typed is the *new* one: report it as such.
       const prepared = await engine
         .call("prepare", { username: input.username, password: input.newPassword })

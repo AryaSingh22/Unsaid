@@ -147,12 +147,19 @@ test("the dictionary attack cracks weak bcrypt and Schnorr records; OPAQUE recor
 });
 
 test("the dump holds only lab accounts and refuses a foreign Origin or a GET", async ({ page, request }) => {
-  // An account made on the ordinary register page, with its own address.
+  // An account made on the ordinary register page, with its own address. That page enforces the
+  // password policy (SPEC §12.1, S31): the lab's weak victim password is refused there, so the
+  // account gets a compliant one (the dump filter goes by address, D-071, not by password).
   const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
   await page.goto("/register");
   await page.getByLabel("Username").fill(`e2e-${id}`);
   await page.getByLabel("Email").fill(`e2e-${id}@example.com`);
   await page.getByLabel("Password").fill("sunshine");
+  await page.getByRole("button", { name: "Register" }).click();
+  await expect(page.getByTestId("status")).toContainText("Use at least 15 characters");
+  await page.getByLabel("Username").fill(`e2e-${id}`);
+  await page.getByLabel("Email").fill(`e2e-${id}@example.com`);
+  await page.getByLabel("Password").fill(`sunshine on ${id} all day`);
   await page.getByRole("button", { name: "Register" }).click();
   await expect(page.getByTestId("status")).toContainText("Check your email");
 
