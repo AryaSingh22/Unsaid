@@ -3,3 +3,5 @@
 *.wasm binary
 *.crs binary
 *.vk binary
+*.jpg binary
+*.mp4 binary
