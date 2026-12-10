@@ -7,7 +7,7 @@ break APIs, and a protocol change always gets a new protocol version (SPEC §8.1
 
 ## [Unreleased]
 
-## [0.1.0] - unreleased
+## [0.1.0] - 2026-12-11
 
 First release. Pre-1.0: internally reviewed (R0–R8, `docs/reviews/R0.md`–`R8.md`), no
 third-party audit. Read `docs/security.md` before deploying.
