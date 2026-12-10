@@ -47,8 +47,10 @@ not to be.
 
 ## Scope
 
-In scope: the crates under `crates/`, the npm packages under `packages/`, the WASM bindings, the
-browser extension (`extension/`), the policy circuit (`circuits/`), the release artifacts and their
+In scope: the crates under `crates/`, the seven npm packages (`@unsaid/wasm`, `@unsaid/client`,
+`@unsaid/server`, `@unsaid/react` and `passport-unsaid` under `packages/`, `@unsaid/policy-circuit`
+in `circuits/policy-js`, `@unsaid/blocklist` in `tools/blocklist`), the WASM bindings, the browser
+extension (`extension/`), the policy circuit (`circuits/`), the release artifacts and their
 published hashes, and the protocol itself (SPEC.md, `docs/protocol.md`).
 
 Out of scope:
