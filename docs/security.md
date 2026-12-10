@@ -98,7 +98,8 @@ Not in SPEC §2.4, but true of v0.1 as built:
   only for NIST-curve arithmetic that no Unsaid build instantiates) and RUSTSEC-2026-0620 (`curve25519-dalek` 4.1.3,
   an AVX-512 backend compiled only by nightly toolchains, never in a release or WASM build). `.cargo/audit.toml`
   names the condition that ends each ignore. `pnpm audit` is clean.
-- **CI has not run on recent commits.** Check the status table in PLAN.md before relying on a "passes in CI" claim.
+- **CI** first passed in full (all 11 jobs, including the reproducible double build) on `fa4da7f` (D-099). Check
+  the status table in PLAN.md before relying on a "passes in CI" claim for a later commit.
 - **The mobile performance target is unmeasured** on a real Android device; on an emulated slow CPU, bcrypt wrap
   at cost 12 takes 1.4–2.3 s ([`benchmarks.md`](benchmarks.md)).
 

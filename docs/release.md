@@ -105,9 +105,9 @@ need another scope.
       echo "$(git config user.email) namespaces=\"git\" $(cat ~/.ssh/id_ed25519.pub)" >> ~/.config/git/allowed_signers
       git config --global gpg.ssh.allowedSignersFile ~/.config/git/allowed_signers
       ```
-- [ ] **First CI run.** Nothing has been pushed since S00a (R6 ruling 3), so no CI job has ever
-      run on GitHub, including the reproducible double build (S25 still 🟨) and the circuits job.
-      Push `main` and get every job green before the first tag.
+- [x] **First CI run.** Done in R8f: every job green on `fa4da7f` (run 48514026328, D-099),
+      including the reproducible double build (S25 ✅) and the circuits job. `release.yml` has not
+      run yet: its first run is the first tag.
 
 ## Release checklist
 
@@ -118,7 +118,7 @@ Copy this list into the release's tracking issue and tick it there.
 - [ ] `main` is pushed and **every** CI job is green on the commit to be tagged: Rust (incl.
       `cargo publish --dry-run`), fuzz, WASM, circuits, TypeScript, E2E, reproducible build
       (a = b), log-field check, dependency audit. An audit finding is fixed or has a DECISIONS
-      entry (D-069 and D-070 cover the open ones).
+      entry (D-098 rules on the two Rust advisories in `.cargo/audit.toml`).
 - [ ] Versions: `[workspace.package] version` in `Cargo.toml` is the release version; both
       lockfiles are current (`cargo metadata --locked`, also with `--manifest-path fuzz/Cargo.toml`).
       The seven npm packages carry the same version in their `package.json`:
