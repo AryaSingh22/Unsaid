@@ -25,7 +25,7 @@ export { SESSION_COOKIE } from "./session.js";
  * A fresh `opaqueServerSetup` (128 bytes, SPEC §7.2, §11) for the router option of that name.
  * Store it as a server secret, never in the user DB; wipe the returned bytes once stored.
  */
-export { generateOpaqueServerSetup } from "unsaid-wasm";
+export { generateOpaqueServerSetup } from "@unsaid/wasm/node";
 export type {
   Admission,
   Attempt,

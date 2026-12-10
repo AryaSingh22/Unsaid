@@ -5,7 +5,7 @@ import express, { type Express } from "express";
 import { MongoClient, type Db } from "mongodb";
 import request from "supertest";
 import { inject } from "vitest";
-import { deriveKeypair, normalizePassword, prove, type KeyPair } from "unsaid-wasm";
+import { deriveKeypair, normalizePassword, prove, type KeyPair } from "@unsaid/wasm/node";
 
 import {
   mongoStores,

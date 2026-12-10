@@ -20,7 +20,7 @@ import {
   provePolicy,
   type CompiledCircuit,
 } from "@unsaid/policy-circuit";
-import { EngineError, type PolicyProveRequest, type PolicyProver } from "./engine";
+import { EngineError, type PolicyProveRequest, type PolicyProver } from "./engine.js";
 
 /** Loads an asset's bytes by URL (the worker: `fetch`; tests: files). Rejects on any failure. */
 export type AssetLoader = (url: string) => Promise<Uint8Array>;

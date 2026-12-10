@@ -12,7 +12,7 @@ import {
   opaqueRegisterStart,
   type NormalizedPassword,
   type OpaqueLogin,
-} from "unsaid-wasm";
+} from "@unsaid/wasm/node";
 
 import { unsaidRouter } from "../src/index.js";
 import {

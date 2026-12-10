@@ -4,8 +4,8 @@
  * (salt, challenge id, nonce, KDF parameters) again, strictly, before using them.
  */
 
-import { UnsaidClientError } from "./errors";
-import type { LoginChallenge } from "./engine";
+import { UnsaidClientError } from "./errors.js";
+import type { LoginChallenge } from "./engine.js";
 
 /**
  * The Schnorr record mode: new and upgraded records have it, and it is the one `changePassword`

@@ -37,3 +37,12 @@ Thumbs.db
 
 # Blocklist builder output (S29, D-082): rebuilt by `pnpm --filter @unsaid/blocklist build-list`
 tools/blocklist/out/
+
+# npm packaging (S35b, D-097): @unsaid/wasm's links/copies of the wasm-pack output, and the
+# license texts tools/npm-build.mjs and packages/wasm/scripts/stage.mjs copy in at pack time
+packages/wasm/web
+packages/wasm/node
+packages/*/LICENSE-*
+circuits/policy-js/LICENSE-*
+tools/blocklist/LICENSE-*
+*.tgz

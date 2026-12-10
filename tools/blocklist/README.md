@@ -44,6 +44,14 @@ screening is mandatory" is met in letter at 15 and in spirit at 8. Roadmap: rebu
 corpus filtered to entries of 8 or more code points; a million-scale list still fits depth 20, at
 the cost of a new root, a new VK (and CRS size, D-086) and a D-entry.
 
+## npm package (S35b, D-097)
+
+`@unsaid/blocklist` on npm is the library (`dist/`: field, hash, tree, build) and the built list:
+`@unsaid/blocklist/root.json` and `@unsaid/blocklist/tree.bin` (the `out/tree.bin` above, which
+`prepack` refuses unless its SHA-256 equals `treeSha256` in `root.json`). Serve `tree.bin` as a
+static file and give its URL to `@unsaid/client`'s `policy.treeUrl`. The CLI, the source list and
+the Rust normalizer stay in the repository: rebuild with the commands below.
+
 ## Commands
 
 ```bash

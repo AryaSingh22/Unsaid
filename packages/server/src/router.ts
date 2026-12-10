@@ -192,7 +192,7 @@ import {
   type PasswordChange,
   type ResetComplete,
   type Upgrade,
-} from "unsaid-wasm";
+} from "@unsaid/wasm/node";
 
 import { registrationBinding } from "@unsaid/policy-circuit/binding";
 import { BLOCKLIST_ROOT } from "@unsaid/policy-circuit/blocklist";

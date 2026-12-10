@@ -12,7 +12,7 @@
  * ```
  */
 
-import { isUnsaidClientError } from "./errors";
+import { isUnsaidClientError } from "./errors.js";
 
 /**
  * Why a new password was refused: `too_short` (fewer characters than the minimum),

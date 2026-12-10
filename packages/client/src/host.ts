@@ -6,7 +6,7 @@
  * of every proof) and answers the client's requests with {@link serveEngine}.
  */
 
-export { createEngine, EngineError, type Engine, type EngineFailure, type EngineOptions, type WasmClientApi } from "./engine";
+export { createEngine, EngineError, type Engine, type EngineFailure, type EngineOptions, type WasmClientApi } from "./engine.js";
 export {
   answerRequest,
   serveEngine,
@@ -15,4 +15,4 @@ export {
   type EngineOps,
   type EngineRequest,
   type EngineResponse,
-} from "./rpc";
+} from "./rpc.js";

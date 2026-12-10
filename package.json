@@ -7,6 +7,7 @@
     "node": ">=22"
   },
   "scripts": {
+    "postinstall": "node packages/wasm/scripts/stage.mjs link",
     "test:all": "pnpm -r test",
     "typecheck:all": "pnpm -r typecheck"
   }

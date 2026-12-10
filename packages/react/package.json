@@ -1,14 +1,28 @@
 {
   "name": "@unsaid/react",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.1.0",
   "description": "React bindings for the Unsaid browser client: UnsaidProvider and useUnsaid().",
   "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/AryaSingh22/Unsaid.git",
+    "directory": "packages/react"
+  },
+  "homepage": "https://github.com/AryaSingh22/Unsaid#readme",
+  "keywords": ["unsaid", "zero-knowledge", "password", "authentication", "react"],
   "type": "module",
   "exports": {
     ".": "./src/index.ts"
   },
+  "files": [
+    "dist/",
+    "README.md",
+    "LICENSE-MIT",
+    "LICENSE-APACHE"
+  ],
   "scripts": {
+    "build": "node ../../tools/npm-build.mjs",
+    "prepack": "node ../../tools/npm-build.mjs",
     "test": "vitest run",
     "typecheck": "tsc --noEmit && tsc --noEmit -p example/tsconfig.json",
     "example": "vite example",
@@ -16,10 +30,16 @@
     "example:smoke": "vite build example && node example/smoke.mjs"
   },
   "dependencies": {
-    "@unsaid/client": "workspace:*"
+    "@unsaid/client": "workspace:^"
   },
   "peerDependencies": {
+    "@types/react": "^18.3.0 || ^19.0.0",
     "react": "^18.3.0 || ^19.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@types/react": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@types/react": "^19.3.3",
@@ -31,5 +51,16 @@
     "typescript": "^7.0.2",
     "vite": "^8.4.1",
     "vitest": "^5.1.2"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true,
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "./package.json": "./package.json"
+    }
   }
 }

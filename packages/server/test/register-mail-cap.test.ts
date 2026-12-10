@@ -2,7 +2,7 @@
 // most 3 registration mails per address per hour, of every kind; the answer never changes.
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { registrationMailWindowSecs, registrationMailsPerWindow } from "unsaid-wasm";
+import { registrationMailWindowSecs, registrationMailsPerWindow } from "@unsaid/wasm/node";
 
 import { harness, startMongo, stopMongo, type Harness } from "./harness.js";
 

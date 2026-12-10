@@ -33,7 +33,7 @@
  * can take the port from the `open` event, or call the client itself (XSS is out of scope, D-078).
  */
 
-import type { WorkerLike } from "./rpc";
+import type { WorkerLike } from "./rpc.js";
 
 /**
  * The handshake's channel name; a new protocol version gets a new name. `v2` (S33b): the

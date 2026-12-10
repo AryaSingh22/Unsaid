@@ -1,33 +1,57 @@
 {
   "name": "passport-unsaid",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.1.0",
   "description": "Passport strategy for Unsaid zero-knowledge password sessions.",
   "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/AryaSingh22/Unsaid.git",
+    "directory": "packages/passport"
+  },
+  "homepage": "https://github.com/AryaSingh22/Unsaid#readme",
+  "keywords": ["unsaid", "passport", "passport-strategy", "zero-knowledge", "password", "authentication"],
   "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
   "exports": {
     ".": "./src/index.ts"
   },
+  "files": [
+    "dist/",
+    "README.md",
+    "LICENSE-MIT",
+    "LICENSE-APACHE"
+  ],
   "scripts": {
+    "build": "node ../../tools/npm-build.mjs",
+    "prepack": "node ../../tools/npm-build.mjs",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "example": "tsx example/server.ts",
     "example:smoke": "tsx example/smoke.ts"
   },
   "dependencies": {
+    "@types/passport-strategy": "^0.2.38",
     "passport-strategy": "^1.0.0"
   },
   "peerDependencies": {
-    "@unsaid/server": "workspace:*",
+    "@types/express": "^5.0.0",
+    "@unsaid/server": "workspace:^",
     "express": "^5.0.0",
     "passport": "^0.7.0"
   },
+  "peerDependenciesMeta": {
+    "@types/express": {
+      "optional": true
+    }
+  },
   "devDependencies": {
     "@unsaid/server": "workspace:*",
+    "@unsaid/wasm": "workspace:*",
     "@types/express": "^5.0.6",
     "@types/node": "^22.20.7",
     "@types/passport": "^1.0.17",
-    "@types/passport-strategy": "^0.2.38",
     "@types/supertest": "^7.2.1",
     "express": "^5.3.0",
     "mongodb": "^7.10.0",
@@ -36,7 +60,17 @@
     "supertest": "^7.3.2",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
-    "unsaid-wasm": "link:../../crates/unsaid-wasm/pkg/node",
     "vitest": "^5.1.2"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true,
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "./package.json": "./package.json"
+    }
   }
 }

@@ -1,11 +1,31 @@
 {
   "name": "@unsaid/policy-circuit",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.1.0",
   "description": "Unsaid ZK password-policy circuit (circuits/policy): witness builder, NoirJS + bb.js prover, Node verifier.",
   "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/AryaSingh22/Unsaid.git",
+    "directory": "circuits/policy-js"
+  },
+  "homepage": "https://github.com/AryaSingh22/Unsaid#readme",
+  "keywords": ["unsaid", "zero-knowledge", "password-policy", "noir", "blocklist"],
   "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "files": [
+    "dist/",
+    "artifacts/policy.json",
+    "artifacts/policy.vk",
+    "artifacts/policy.crs",
+    "README.md",
+    "LICENSE-MIT",
+    "LICENSE-APACHE"
+  ],
   "scripts": {
+    "build": "node ../../tools/npm-build.mjs",
+    "prepack": "node ../../tools/npm-build.mjs",
     "test": "tsx --test test/*.test.ts",
     "e2e": "playwright test",
     "typecheck": "tsc --noEmit -p tsconfig.json",
@@ -31,5 +51,39 @@
     "./crs": "./src/crs.ts",
     "./node": "./src/node.ts",
     "./verifier": "./src/verifier.ts"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true,
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "./binding": {
+        "types": "./dist/binding.d.ts",
+        "default": "./dist/binding.js"
+      },
+      "./blocklist": {
+        "types": "./dist/blocklist.d.ts",
+        "default": "./dist/blocklist.js"
+      },
+      "./crs": {
+        "types": "./dist/crs.d.ts",
+        "default": "./dist/crs.js"
+      },
+      "./node": {
+        "types": "./dist/node.d.ts",
+        "default": "./dist/node.js"
+      },
+      "./verifier": {
+        "types": "./dist/verifier.d.ts",
+        "default": "./dist/verifier.js"
+      },
+      "./artifacts/policy.json": "./artifacts/policy.json",
+      "./artifacts/policy.vk": "./artifacts/policy.vk",
+      "./artifacts/policy.crs": "./artifacts/policy.crs",
+      "./package.json": "./package.json"
+    }
   }
 }

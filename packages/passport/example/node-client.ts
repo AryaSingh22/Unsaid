@@ -3,7 +3,7 @@
 // `@unsaid/client` instead). The tests and `smoke.ts` share it. Example only.
 
 import { randomBytes } from "node:crypto";
-import { deriveKeypair, normalizePassword, prove } from "unsaid-wasm";
+import { deriveKeypair, normalizePassword, prove } from "@unsaid/wasm/node";
 
 /** `kdf_v1` (SPEC §6), the router's default. */
 const KDF = { alg: "argon2id", m_kib: 19456, t: 2, p: 1 };

@@ -1,0 +1,55 @@
+{
+  "name": "@unsaid/wasm",
+  "version": "0.1.0",
+  "description": "Unsaid protocol core compiled to WebAssembly (wasm-bindgen): the web build for the browser worker, the nodejs build for the server.",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/AryaSingh22/Unsaid.git",
+    "directory": "packages/wasm"
+  },
+  "homepage": "https://github.com/AryaSingh22/Unsaid#readme",
+  "keywords": [
+    "unsaid",
+    "zero-knowledge",
+    "password",
+    "authentication",
+    "wasm"
+  ],
+  "exports": {
+    "./web": {
+      "types": "./web/unsaid_wasm.d.ts",
+      "default": "./web/unsaid_wasm.js"
+    },
+    "./web/unsaid_wasm_bg.wasm": "./web/unsaid_wasm_bg.wasm",
+    "./node": {
+      "types": "./node/unsaid_wasm.d.ts",
+      "default": "./node/unsaid_wasm.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "web/package.json",
+    "web/unsaid_wasm.js",
+    "web/unsaid_wasm.d.ts",
+    "web/unsaid_wasm_bg.wasm",
+    "web/unsaid_wasm_bg.wasm.d.ts",
+    "node/package.json",
+    "node/unsaid_wasm.js",
+    "node/unsaid_wasm.d.ts",
+    "node/unsaid_wasm_bg.wasm",
+    "node/unsaid_wasm_bg.wasm.d.ts",
+    "README.md",
+    "LICENSE-MIT",
+    "LICENSE-APACHE"
+  ],
+  "scripts": {
+    "stage:link": "node scripts/stage.mjs link",
+    "prepack": "node scripts/stage.mjs copy",
+    "postpack": "node scripts/stage.mjs link"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  }
+}

@@ -4,7 +4,7 @@
  * (so every message is structured-cloned, as with a real worker).
  */
 
-import * as wasm from "unsaid-wasm-node";
+import * as wasm from "@unsaid/wasm/node";
 import { createEngine, type Engine } from "../src/engine";
 import { serveEngine, type WorkerLike } from "../src/rpc";
 import { toBase64Url } from "../src/wire";

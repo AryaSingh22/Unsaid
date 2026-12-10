@@ -9,7 +9,7 @@
  * Pwned Passwords API is sent anyway, or a yes/no).
  */
 
-import { UnsaidClientError } from "./errors";
+import { UnsaidClientError } from "./errors.js";
 import {
   EngineError,
   type Engine,
@@ -23,7 +23,7 @@ import {
   type ScreenRequest,
   type UpgradeChallenge,
   type UpgradeResult,
-} from "./engine";
+} from "./engine.js";
 
 /** Each operation's arguments and result. */
 export interface EngineOps {

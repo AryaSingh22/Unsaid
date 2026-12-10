@@ -37,7 +37,7 @@ import {
   registrationMailsPerWindow,
   resetMailWindowSecs,
   resetMailsPerWindow,
-} from "unsaid-wasm";
+} from "@unsaid/wasm/node";
 
 import type {
   Admission,

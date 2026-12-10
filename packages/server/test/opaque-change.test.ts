@@ -11,7 +11,7 @@ import {
   opaqueLoginStart,
   opaqueRegisterFinish,
   opaqueRegisterStart,
-} from "unsaid-wasm";
+} from "@unsaid/wasm/node";
 
 import type { UnsaidMail } from "../src/index.js";
 import { PASSWORD, REALM, RESET_URL, WRONG, harness, sessionCookieOf, startMongo, stopMongo, type Harness } from "./harness.js";

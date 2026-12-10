@@ -21,6 +21,6 @@ export default defineConfig({
     proxy: { "/unsaid": api, "/api": api, "/dev": api },
   },
   // The client's worker loads the `.wasm` by URL; pre-bundling would move it.
-  optimizeDeps: { exclude: ["@unsaid/client", "unsaid-wasm"] },
+  optimizeDeps: { exclude: ["@unsaid/client", "@unsaid/wasm"] },
   worker: { format: "es" },
 });
