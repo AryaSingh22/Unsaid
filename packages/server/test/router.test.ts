@@ -587,6 +587,24 @@ describe("sessions (SPEC §10.5)", () => {
     app.get("/me", requireSession(), (_req, res) => res.json({ ok: true }));
     expect((await request(app).get("/me")).status).toBe(500);
   });
+
+  it("requireSession() without a router refuses an app with several routers; with one it works (R8 M6)", async () => {
+    const h = await activeAlice();
+    const cookie = sessionCookieOf(await h.login("alice", PASSWORD)) ?? "";
+    expect((await h.get("/me", cookie)).status).toBe(200);
+    // The same router mounted twice is not ambiguous.
+    h.app.use("/unsaid-again", h.unsaid);
+    expect((await h.get("/me", cookie)).status).toBe(200);
+    // A second, different router: the no-argument lookup fails closed instead of taking the last one.
+    const other = await harness();
+    h.app.use("/other", other.unsaid);
+    h.app.get("/me-explicit", requireSession(h.unsaid), (req, res) => {
+      res.json({ userId: req.unsaidSession?.userId });
+    });
+    expect((await h.get("/me", cookie)).status).toBe(500);
+    expect((await h.get("/me-explicit", cookie)).status).toBe(200);
+    expect((await h.get("/me-explicit")).status).toBe(401);
+  });
 });
 
 describe("MongoDB adapters (SPEC §10.7)", () => {

@@ -443,8 +443,18 @@ interface SessionHandle {
   now: () => number;
 }
 
-/** Routers by the apps they are mounted on (and by themselves), for `requireSession()`. */
+/** Each router's own handle, for `requireSession(router)` and `readSession(req, res, router)`. */
 const handles = new WeakMap<object, SessionHandle>();
+
+/** Marks an app that has more than one router mounted on it (R8 M6, D-102). */
+const AMBIGUOUS = Symbol("several unsaidRouters");
+
+/**
+ * The router mounted on each app, for `requireSession()` without an argument; {@link AMBIGUOUS}
+ * once a second, different router mounts on the same app, so that lookup throws instead of
+ * silently taking the router mounted last.
+ */
+const mounted = new WeakMap<object, SessionHandle | typeof AMBIGUOUS>();
 
 /** A failure the router raises itself (not from WASM). */
 class Fault extends Error {
@@ -794,7 +804,10 @@ interface Ctx {
  * `opaque/password/change`, `opaque/password/reset/start`, `opaque/password/reset/complete`),
  * as an Express sub-app:
  * `app.use("/unsaid", unsaidRouter({...}))`.
- * Mounting it also lets `requireSession()` (no argument) find its session store.
+ * Mounting it also lets `requireSession()` (no argument) find its session store. With several
+ * routers on one app, pass the router to `requireSession()` / `readSession()`: the no-argument
+ * lookup then throws (R8 M6). Routers that share a user store accept whatever the most permissive
+ * of them accepts (`docs/security.md` §5).
  *
  * After a WASM trap the router fails closed (D-049): it answers that request and every later one
  * with `500`, and exits the process with code {@link WASM_TRAP_EXIT_CODE} once the response is
@@ -1002,11 +1015,13 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
   app.disable("x-powered-by");
   app.set("etag", false);
   app.on("mount", (parent: object) => {
-    handles.set(parent, handle);
+    const current = mounted.get(parent);
+    mounted.set(parent, current === undefined || current === handle ? handle : AMBIGUOUS);
   });
 
   const handle: SessionHandle = { sessions, idleMs: idleSecs * 1000, now };
   handles.set(app, handle);
+  mounted.set(app, handle); // routes added to the router itself find it too
 
   // CSRF and shape guard for every POST (SPEC §10.5, §8.5): Origin, then Content-Type.
   const guard =
@@ -1850,7 +1865,8 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
 /**
  * Express middleware that admits only requests with a live session (SPEC §10.5) and sets
  * `req.unsaidSession`. Anything else is the uniform `401 {"error":"invalid_credentials"}`.
- * Without an argument it uses the router mounted on the same app.
+ * Without an argument it uses the router mounted on the same app; if several are mounted there,
+ * every request is a 500 (pass the router).
  */
 export function requireSession(router?: UnsaidRouter): RequestHandler {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
@@ -1876,12 +1892,15 @@ export function requireSession(router?: UnsaidRouter): RequestHandler {
  * deadline. On `null` it sets `Cache-Control: no-store` and clears a dead session cookie
  * (expired, revoked, malformed; R2 M5) on `res`, and the caller answers the uniform 401 (SPEC
  * §10.1); it never says why. Without `router` it uses the router mounted on `req.app`, and
- * rejects if there is none.
+ * rejects if there is none or more than one (R8 M6).
  */
 export async function readSession(req: Request, res: Response, router?: UnsaidRouter): Promise<UnsaidSession | null> {
-  const h = handles.get(router ?? req.app);
+  const h = router !== undefined ? handles.get(router) : mounted.get(req.app);
   if (h === undefined) {
-    throw new Error("no unsaidRouter is mounted on this app");
+    throw new Error(router !== undefined ? "not an unsaidRouter" : "no unsaidRouter is mounted on this app");
+  }
+  if (h === AMBIGUOUS) {
+    throw new Error("several unsaidRouters are mounted on this app: pass the router to requireSession() / readSession()");
   }
   const hash = sessionTokenHash(readSessionCookie(req.headers.cookie) ?? "");
   const userId = hash === null ? null : await h.sessions.touch(hash, h.now(), h.idleMs);

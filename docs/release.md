@@ -18,10 +18,6 @@ Neither job reads a stored registry token (D-101). Each authenticates with the j
 token, which crates.io and npm accept only from `AryaSingh22/Unsaid`, workflow `release.yml`,
 environment `release` (see [Trusted publishing](#trusted-publishing-rel2-d-101)).
 
-`docs/releases/v0.1.0-candidate.md` shows the notes `tools/release-notes.mjs` generates, from a
-clean build of the S35a commit. Those are not the release's hashes: the workflow regenerates them
-from the tag.
-
 ## npm packages (S35b, D-097)
 
 `pnpm -r publish` publishes every workspace package without `"private": true`. These seven, in
@@ -70,7 +66,7 @@ node tools/npm-smoke/run.mjs     # pack → clean install outside the workspace 
 ```
 
 Not published: `unsaid-wasm` on crates.io (its artifact is the wasm-pack output, owner ruling,
-D-096), `unsaid-blocklist-normalize` and `unsaid-fuzz` (dev tools), the attack lab (never deploy it).
+D-096), `unsaid-blocklist-normalize` and `unsaid-fuzz` (dev tools), the attack lab (deploy it only as a lab with throwaway passwords, never as a real login).
 
 ## Name check (2026-12-10)
 

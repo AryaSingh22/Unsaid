@@ -38,7 +38,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 0
       - name: Check the tag
@@ -78,14 +78,15 @@ jobs:
     runs-on: ubuntu-latest
     needs: check
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - name: Install pinned toolchain
         run: rustup toolchain install
       - name: Install wasm-pack
         run: cargo install wasm-pack --version "$WASM_PACK_VERSION" --locked
-      - uses: pnpm/action-setup@v4 # version from package.json "packageManager"
+      # pnpm version: package.json "packageManager"
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
       # No dependency cache: the same clean build as CI's reproducible job.
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 22
           package-manager-cache: false  # setup-node v5 caches by "packageManager" otherwise
@@ -107,7 +108,7 @@ jobs:
             --tarballs target/release-assets \
             > target/release-notes.md
           cat target/release-notes.md
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release
           path: |
@@ -116,7 +117,7 @@ jobs:
             target/release-assets/
           if-no-files-found: error
       # The npm job publishes these builds (@unsaid/wasm packs crates/unsaid-wasm/pkg/{web,node}).
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: unsaid-wasm-pkg
           path: |
@@ -131,7 +132,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: release
           path: release
@@ -159,14 +160,14 @@ jobs:
       # publish token. No stored API token.
       id-token: write
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - name: Install pinned toolchain
         run: rustup toolchain install
       # Each crate's trusted publisher on crates.io names this repository, release.yml and the
       # `release` environment. The token lasts 30 minutes; the action revokes it when the job ends.
       - name: crates.io token (trusted publishing)
         id: crates-auth
-        uses: rust-lang/crates-io-auth-action@v1
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
       # One command, dependency order (unsaid-core before unsaid-server).
       - name: cargo publish
         env:
@@ -184,25 +185,32 @@ jobs:
       # workflow to npm and links each package to this run. No stored npm token.
       id-token: write
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       # The exact WASM builds the `build` job hashed and attached to the draft release:
       # @unsaid/wasm's prepack copies these (after tools/check-release-wasm.mjs) into its tarball.
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: unsaid-wasm-pkg
           path: crates/unsaid-wasm/pkg/
       # The blocklist's normalize step is a Rust bin (D-082): @unsaid/blocklist ships tree.bin.
       - name: Install pinned toolchain
         run: rustup toolchain install
-      - uses: pnpm/action-setup@v4 # version from package.json "packageManager"
-      - uses: actions/setup-node@v5
+      # pnpm version: package.json "packageManager"
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 22
           package-manager-cache: false  # setup-node v5 caches by "packageManager" otherwise
           # No registry-url: it would write an .npmrc with a placeholder _authToken. npm's default
           # registry is registry.npmjs.org, and the OIDC exchange is the only credential (D-101).
-      # The root postinstall links packages/wasm/{web,node} to the downloaded builds.
-      - run: pnpm install --frozen-lockfile
+      # No lifecycle scripts at install (R8 M4, D-102): this job can mint an OIDC token, so no
+      # dependency's install script runs here. That also skips the root postinstall, so its one
+      # step (link packages/wasm/{web,node} to the downloaded builds) runs explicitly below.
+      # Our own prepack/postpack still run at publish.
+      - name: pnpm install (no scripts)
+        run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Stage @unsaid/wasm (link to the downloaded builds)
+        run: node packages/wasm/scripts/stage.mjs link
       # S35b (D-097): out/tree.bin for @unsaid/blocklist. Deterministic; root.json must not change,
       # and the package's prepack refuses a tree.bin whose SHA-256 is not root.json's treeSha256.
       - name: Build tree.bin

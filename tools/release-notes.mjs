@@ -20,7 +20,7 @@ import { join, resolve } from "node:path";
 const BUNDLES = [
   { dir: "crates/unsaid-wasm/pkg/web", asset: "unsaid-wasm-web", title: "WASM bindings, web target" },
   { dir: "crates/unsaid-wasm/pkg/node", asset: "unsaid-wasm-node", title: "WASM bindings, Node target" },
-  { dir: "apps/demo/dist", asset: "unsaid-demo-dist", title: "Demo and attack lab (never deploy)" },
+  { dir: "apps/demo/dist", asset: "unsaid-demo-dist", title: "Demo and attack lab (lab only, throwaway passwords, never a real login)" },
   { dir: "extension/dist", asset: "unsaid-extension", title: "Browser extension (MV3)" },
 ];
 

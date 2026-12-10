@@ -145,6 +145,12 @@ Every item names the setting or tool it concerns. Server options are those of `u
 - [ ] **Mail.** `mail.send` delivers verification, reset, unlock and "already registered" mail (all five kinds of
       SPEC §15.2), and both `mail.verifyUrl` and `mail.resetUrl` are on an allowed origin. Without working mail, nobody can verify, reset or unlock.
 - [ ] **Second factor.** Wire `onPrimaryAuthSuccess` to your second factor if you have one (§10.5).
+- [ ] **One `unsaidRouter` per user store.** Routers sharing a store accept whatever the most permissive of
+      them accepts: an account registered without a proof on a router without `policy.requireProof` logs in on
+      one that requires it, a router without `requireOriginBinding` accepts unbound proofs for every account in
+      the store, and one with `legacy.enabled` accepts bcrypt logins for all of them. If you do mount several routers on one app (the attack lab does, on purpose, D-092), pass the
+      router to `requireSession(router)` / `readSession(req, res, router)` / `UnsaidStrategy({ router })`: without
+      it they throw (a `500`) rather than pick one.
 - [ ] **Release builds only.** Build with `tools/release-build.sh` and check the result with
       `node tools/check-release-wasm.mjs`; never set `UNSAID_LAB_INSECURE_DEMO` or enable the `insecure-demo` /
       `deterministic-rng` features outside the attack lab (CLAUDE.md rule 7, [`demo.md` §6](demo.md#6-the-insecure-demo-build-in-a-deployment)).
