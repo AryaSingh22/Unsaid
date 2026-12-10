@@ -1,5 +1,6 @@
 // @unsaid/server — Express router, MongoDB stores and session middleware (SPEC §15.2).
 export {
+  readSession,
   requireSession,
   unsaidRouter,
   WASM_TRAP_EXIT_CODE,

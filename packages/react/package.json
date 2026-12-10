@@ -1,0 +1,35 @@
+{
+  "name": "@unsaid/react",
+  "version": "0.0.0",
+  "private": true,
+  "description": "React bindings for the Unsaid browser client: UnsaidProvider and useUnsaid().",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p example/tsconfig.json",
+    "example": "vite example",
+    "example:build": "vite build example",
+    "example:smoke": "vite build example && node example/smoke.mjs"
+  },
+  "dependencies": {
+    "@unsaid/client": "workspace:*"
+  },
+  "peerDependencies": {
+    "react": "^18.3.0 || ^19.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.2.0",
+    "jsdom": "^27.0.0",
+    "playwright": "^1.65.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2"
+  }
+}

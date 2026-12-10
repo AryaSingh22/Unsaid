@@ -551,7 +551,8 @@ unsaid/
 ├── packages/
 │   ├── client/            # @unsaid/client (TS, Web Worker)
 │   ├── server/            # @unsaid/server (Express router + Mongo adapters)
-│   └── react/             # @unsaid/react (hook) — later
+│   ├── passport/          # passport-unsaid (Passport strategy over the Unsaid session, D-095)
+│   └── react/             # @unsaid/react (UnsaidProvider + useUnsaid() hook, D-095)
 ├── circuits/policy/       # Noir
 ├── tools/                 # migrate-bcrypt, blocklist
 ├── extension/             # MV3 extension
@@ -597,7 +598,11 @@ app.use("/unsaid", unsaidRouter({
   // policy: { minLength: 15, requireProof: false },       // S30
 }));
 app.get("/me", requireSession(), handler);
+// Or with Passport (`passport-unsaid`, D-095): the strategy reads the same session.
+passport.use(new UnsaidStrategy({}, async ({ userId }) => users.byId(userId) ?? false));
+app.get("/api/me", unsaidAuthenticate(passport), handler);
 ```
+`readSession(req, res, router?)` is the lookup behind both: the live session `{userId}` or `null` (then it has set `Cache-Control: no-store` and cleared a dead cookie, and the caller answers the uniform 401).
 `mail.send` receives `{kind: "verify_email", to, username, link, expiresAt}`, `{kind: "account_exists", to}` or `{kind: "username_taken", to, username}` from an in-process queue after the response; a rejection is logged without data and the mail is dropped. `router.mailIdle()` resolves when the queue is empty.
 Unknown option keys (top level, `mail`, `rateLimit`, `rateLimit.ip`, `sessions`, `kdf`, `kdf.default`, `kdf.ceiling`, `legacy`) and mistyped values throw at runtime, not only in TypeScript (R2 I3). After a WASM trap the router answers `500` and exits the process (D-049); run it under a supervisor.
 
