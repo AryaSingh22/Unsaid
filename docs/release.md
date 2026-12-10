@@ -1,7 +1,8 @@
 # Releasing Unsaid
 
 How a version goes out, and the checklist for each release. Written in S35a (D-096) for v0.1.0;
-the npm packages were added in S35b (D-097).
+the npm packages were added in S35b (D-097); v0.1.0 went out in REL (D-100), and REL2 (D-101)
+moved both registries to trusted publishing.
 SPEC §13.1 asks that every release publish SHA-256 hashes and SRI strings for its bundles; the
 release workflow (`.github/workflows/release.yml`) does that from a signed tag.
 
@@ -10,8 +11,12 @@ release workflow (`.github/workflows/release.yml`) does that from a signed tag.
 | Channel | What | How |
 |---|---|---|
 | GitHub release | Release notes; `SHA256SUMS` and `integrity.json` for every bundle file; deterministic tarballs of the WASM (web, node), demo and extension bundles | `release` job, as a **draft** the maintainer publishes by hand |
-| crates.io | `unsaid-core`, `unsaid-opaque`, `unsaid-server` | `crates` job, `cargo publish` (environment `release`) |
-| npm | the seven packages below, with provenance | `npm` job: `tree.bin`, `tools/npm-smoke/run.mjs`, then `pnpm -r publish --provenance` (environment `release`) |
+| crates.io | `unsaid-core`, `unsaid-opaque`, `unsaid-server` | `crates` job: `rust-lang/crates-io-auth-action` (trusted publishing), then `cargo publish` (environment `release`) |
+| npm | the seven packages below, with provenance | `npm` job: `tree.bin`, `tools/npm-smoke/run.mjs`, then `pnpm -r publish --provenance` through npm 11 (trusted publishing; environment `release`) |
+
+Neither job reads a stored registry token (D-101). Each authenticates with the job's GitHub OIDC
+token, which crates.io and npm accept only from `AryaSingh22/Unsaid`, workflow `release.yml`,
+environment `release` (see [Trusted publishing](#trusted-publishing-rel2-d-101)).
 
 `docs/releases/v0.1.0-candidate.md` shows the notes `tools/release-notes.mjs` generates, from a
 clean build of the S35a commit. Those are not the release's hashes: the workflow regenerates them
@@ -87,15 +92,26 @@ need another scope.
 
 - [ ] **npm org.** Create the free npm org `unsaid` (npmjs.com → Add Organization) to hold the
       `@unsaid` scope, and reserve `passport-unsaid` with the first publish.
-- [ ] **crates.io token.** crates.io → Account Settings → API Tokens: scopes `publish-new` and
-      `publish-update`, crates `unsaid-core`, `unsaid-opaque`, `unsaid-server`, with an expiry.
-      Store it as the repository secret `CARGO_REGISTRY_TOKEN`. After the first publish, the token
-      can be replaced by crates.io trusted publishing for this workflow.
-- [ ] **npm token.** A granular access token with publish rights on `@unsaid/*` and
-      `passport-unsaid` (the seven packages above), as the secret `NPM_TOKEN`. After the first publish, switch each package
-      to npm trusted publishing for `release.yml` and delete the token.
-- [ ] **Environment.** Settings → Environments → `release`: required reviewer = the maintainer,
-      deployment tags `v*` only. Put both secrets in this environment, not the repository.
+Done for v0.1.0 (D-100). The two token steps only applied to the first publish: neither registry
+lets you set up trusted publishing for a name that does not exist yet. Since REL2 the workflow
+uses no tokens (see [Trusted publishing](#trusted-publishing-rel2-d-101)). Follow these steps
+again only to bootstrap a new crate or package.
+
+- [x] **crates.io token** (first publish of a crate only). crates.io → Account Settings → API
+      Tokens: **one** crate pattern `unsaid-*` (not one pattern per crate: v0.1.0's first attempt
+      with three patterns failed, and the `unsaid-*` token worked, D-100), scopes `publish-new`
+      and `publish-update`, a short expiry. Store it as the secret `CARGO_REGISTRY_TOKEN` of the
+      `release` environment, and point the `crates` job's `CARGO_REGISTRY_TOKEN` at
+      `secrets.CARGO_REGISTRY_TOKEN` for that one release. After it publishes, add the crate's
+      trusted publisher, revoke the token, delete the secret and restore the job.
+- [x] **npm token** (first publish of a package only). A granular access token with publish
+      rights on the new package, as the `release` environment secret `NPM_TOKEN`, passed as
+      `NODE_AUTH_TOKEN` to the publish step, with `registry-url: https://registry.npmjs.org` on
+      `setup-node`, for that one release. Then add the package's trusted publisher, delete the
+      token and the secret, and restore the job.
+- [x] **Environment.** Settings → Environments → `release`: required reviewer = the maintainer,
+      deployment tags `v*` only. Trusted publishers name this environment, so the approval gates
+      every registry publish. It holds no registry secrets after REL2.
 - [ ] **Private vulnerability reporting.** Settings → Code security → enable it (SECURITY.md
       points reporters to it).
 - [ ] **Tag signing.** Git signs with SSH (`gpg.format = ssh`, `user.signingkey` = the public key).
@@ -106,8 +122,55 @@ need another scope.
       git config --global gpg.ssh.allowedSignersFile ~/.config/git/allowed_signers
       ```
 - [x] **First CI run.** Done in R8f: every job green on `fa4da7f` (run 48514026328, D-099),
-      including the reproducible double build (S25 ✅) and the circuits job. `release.yml` has not
-      run yet: its first run is the first tag.
+      including the reproducible double build (S25 ✅) and the circuits job. `release.yml` first
+      ran for `v0.1.0` (run 48626073347, D-100).
+
+## Trusted publishing (REL2, D-101)
+
+v0.1.0 was published with tokens. From the next release on, `release.yml` authenticates by
+trusted publishing (OpenID Connect): GitHub gives the job a signed token naming the repository,
+workflow, environment and ref, and the registry exchanges it for a short-lived publish credential.
+Nothing long-lived is stored, so there is nothing in the repository or the environment to leak.
+
+- **crates.io:** the `crates` job has `id-token: write` and runs `rust-lang/crates-io-auth-action@v1`,
+  which returns a token valid for 30 minutes and revokes it when the job ends. `cargo publish`
+  reads it as `CARGO_REGISTRY_TOKEN`.
+- **npm:** trusted publishing needs npm ≥ 11.5.1, and Node 22 ships npm 10. The `npm` job installs
+  `npm@11.21.3`. `pnpm publish` (pnpm 10) packs each package and hands the tarball to that npm
+  for the upload, and npm does the OIDC exchange. `setup-node` has no `registry-url`, so no
+  `.npmrc` with a placeholder token gets in the way. Provenance is still published (npm makes it
+  automatically for trusted publishing; `--provenance` stays explicit).
+
+### Registry settings (owner, once per crate and package)
+
+Use the same values everywhere. The environment field is optional on both registries, but set it:
+it ties publishing to the approval gate.
+
+| Field | Value |
+|---|---|
+| Owner / organization or user | `AryaSingh22` |
+| Repository | `Unsaid` |
+| Workflow filename | `release.yml` (the file name only, not the path) |
+| Environment | `release` |
+
+- [ ] **crates.io**, for `unsaid-core`, `unsaid-opaque` and `unsaid-server`: crate page →
+      Settings → Trusted Publishing → Add → GitHub, with the values above.
+- [ ] **npm**, for `@unsaid/wasm`, `@unsaid/blocklist`, `@unsaid/policy-circuit`, `@unsaid/client`,
+      `@unsaid/server`, `@unsaid/react` and `passport-unsaid`: package page → Settings → Trusted
+      Publisher → GitHub Actions, with the values above.
+- [ ] **npm**, each of the seven packages: Settings → Publishing access → "Require two-factor
+      authentication and disallow tokens". Trusted publishing still works with this set, and a
+      leaked token can no longer publish.
+- [ ] **Delete the tokens:** revoke the crates.io API token (Account Settings → API Tokens) and
+      delete the npm granular token (Access Tokens). Then delete the `CARGO_REGISTRY_TOKEN` and
+      `NPM_TOKEN` secrets from the `release` environment (Settings → Environments → `release`).
+
+The new jobs first run at the next tag; nothing can test them sooner. If one fails to
+authenticate, nothing has been published by that job: `cargo publish` and npm both refuse before
+uploading. Check the trusted-publisher fields against the table (a wrong repository, workflow or
+environment name is the usual cause), fix them, and re-run only the failed job, as in D-100. For
+npm, check which packages the publish summary lists: a re-run publishes only what is still
+missing, because npm refuses a version that already exists.
 
 ## Release checklist
 
@@ -157,9 +220,9 @@ Copy this list into the release's tracking issue and tick it there.
 - [ ] `build` passes and its notes list the same `SHA256SUMS` as the local build and as CI's
       reproducible job for this commit.
 - [ ] Review the **draft** release: notes, `SHA256SUMS`, `integrity.json`, four tarballs.
-- [ ] Approve the `release` environment: `crates` publishes the three crates; `npm` builds
-      `tree.bin` (root.json unchanged), runs the npm smoke test and publishes the seven packages
-      with provenance.
+- [ ] Approve the `release` environment: `crates` gets a trusted-publishing token and publishes
+      the three crates; `npm` builds `tree.bin` (root.json unchanged), runs the npm smoke test and
+      publishes the seven packages by trusted publishing, with provenance.
 - [ ] Publish the draft release.
 
 ### After
