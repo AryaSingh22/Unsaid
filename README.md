@@ -1,5 +1,10 @@
 # Unsaid
 
+[![Watch: a classic login sends the password, Unsaid sends a proof (22 s video)](docs/assets/promo.jpg)](docs/assets/promo.mp4)
+
+**[v0.1.0 is out.](https://github.com/AryaSingh22/Unsaid/releases/tag/v0.1.0)** `npm i @unsaid/client @unsaid/server`
+for the browser and Express, or the Rust crates `unsaid-core`, `unsaid-server` and `unsaid-opaque`.
+
 Password login where the password never leaves the browser. The client proves it knows the password
 (a Schnorr proof over Ristretto255, or OPAQUE through `opaque-ke`) instead of sending it. Server logs,
 TLS-terminating proxies and a stolen database never see a password.
@@ -8,7 +13,7 @@ Rust core compiled to WebAssembly, a TypeScript client and Express router, a Noi
 policy proofs, a browser extension, and an attack lab that shows each attack against classic and
 Unsaid login side by side.
 
-> **Status: pre-release (v0.1 in progress), not externally audited. Do not protect real accounts with it yet.**
+> **Status: v0.1.0, pre-1.0, not externally audited. Do not protect real accounts with it yet.**
 > What it protects, and what it does not, is in **[docs/security.md](docs/security.md)**. Read that first.
 
 ## What's new here

@@ -46,3 +46,6 @@ packages/*/LICENSE-*
 circuits/policy-js/LICENSE-*
 tools/blocklist/LICENSE-*
 *.tgz
+
+# /brag launch-video workspace (the finished video is docs/assets/promo.mp4)
+brag-output/
