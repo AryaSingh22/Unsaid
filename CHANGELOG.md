@@ -9,7 +9,7 @@ break APIs, and a protocol change always gets a new protocol version (SPEC §8.1
 
 ## [0.1.0] - unreleased
 
-First release. Pre-1.0: internally reviewed (`docs/reviews/R0.md`–`R7.md`, R8 pending), no
+First release. Pre-1.0: internally reviewed (R0–R8, `docs/reviews/R0.md`–`R8.md`), no
 third-party audit. Read `docs/security.md` before deploying.
 
 ### Added
@@ -36,17 +36,22 @@ third-party audit. Read `docs/security.md` before deploying.
 - Operator tool `tools/force-reset` for records on an old KDF or mode, and an unlock mail after a
   correct proof for a locked account.
 
-**JavaScript packages** (workspace packages; published to npm in a later release)
-- `unsaid-wasm`: wasm-bindgen bindings for browsers and Node.
+**Jav**JavaScript packages** (seven packages on npm, published with provenance)
+- `@unsaid/wasm`: the protocol core as WebAssembly (wasm-bindgen), with the web build for the
+  browser worker and the Node build for the server.
 - `@unsaid/client`: register, login, change, reset and upgrade, with Argon2id and the proof in a
   Web Worker; `.wasm` loaded with Subresource Integrity; client password checks (length, opt-in
   HIBP range check) and NIST-style guidance.
 - `@unsaid/server`: Express router, MongoDB stores, hashed `__Host-` sessions, `requireSession()`,
   `readSession()`, logging that never carries secrets.
-- `passport-unsaid` (Passport strategy over the Unsaid session) and `@unsaid/react`
-  (`UnsaidProvider`, `useUnsaid()`), each with an example app.
+- `@unsaid/react`: `UnsaidProvider` and `useUnsaid()`, with an example app.
+- `passport-unsaid`: Passport strategy over the Unsaid session, with an example app.
+- `@unsaid/policy-circuit`: the password-policy circuit's witness builder, browser prover and
+  Node verifier; ships the compiled circuit, verification key and pinned CRS.
+- `@unsaid/blocklist`: the blocklist builder; ships the committed 100,000-entry `tree.bin` the
+  prover needs.
 
-**Password policy proofs**
+sword policy proofs**
 - Noir circuit proving, at registration, that the password meets the minimum length and is not
   in a 100,000-entry blocklist (Poseidon2 Merkle non-membership), with a vendored, pinned CRS;
   the server can require the proof.

@@ -97,13 +97,24 @@ impl LoginSuccess {
 ///
 /// [`LoginFinished::unlock_mail`] is for the transport's mail queue only and never changes the
 /// answer (the uniform `401`), its headers, its timing or the log line.
-#[derive(Debug)]
+///
+/// Its `Debug` redacts [`LoginFinished::unlock_mail`]: `Some` next to a `401` says the proof was
+/// correct for a locked account, a password oracle (D-093), as [`LoginVerdict`]'s `Debug` does.
 pub struct LoginFinished {
     /// What to answer.
     pub result: Result<LoginSuccess, ServerError>,
     /// The unlock (reset) mail to queue: only when the proof was correct for a `locked`
     /// Schnorr record and its address was under the reset mail cap (SPEC §10.2, §10.4).
     pub unlock_mail: Option<ResetMail>,
+}
+
+impl core::fmt::Debug for LoginFinished {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("LoginFinished")
+            .field("result", &self.result)
+            .field("unlock_mail", &"<redacted>")
+            .finish()
+    }
 }
 
 /// Result of a successful [`Server::legacy_login`] (SPEC §9.6 step 3). The transport creates the

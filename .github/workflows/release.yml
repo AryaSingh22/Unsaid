@@ -88,6 +88,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
+          package-manager-cache: false  # setup-node v5 caches by "packageManager" otherwise
       - run: pnpm install --frozen-lockfile
       - name: Release build (WASM + demo + extension) and hashes
         run: bash tools/release-build.sh all
@@ -187,6 +188,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
+          package-manager-cache: false  # setup-node v5 caches by "packageManager" otherwise
           registry-url: https://registry.npmjs.org
       # The root postinstall links packages/wasm/{web,node} to the downloaded builds.
       - run: pnpm install --frozen-lockfile

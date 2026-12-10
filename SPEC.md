@@ -1,7 +1,7 @@
 # Unsaid — Specification
 
-> Working name. Check for name clashes on npm/crates.io before the first publish (PLAN S35).
-> Status: v1 draft (Dec 2026). This file is the source of truth for *what* to build.
+> Names checked free on npm and crates.io on 2026-12-10 (S35a, D-096).
+> Status: v0.1.0 (Dec 2026). This file is the source of truth for *what* to build.
 > PLAN.md says *in what order*. DECISIONS.md records *why* when something here changes.
 
 ---
@@ -555,7 +555,7 @@ unsaid/
 │   ├── react/             # @unsaid/react (UnsaidProvider + useUnsaid() hook, D-095)
 │   └── wasm/              # @unsaid/wasm (the unsaid-wasm web + nodejs builds for npm, D-097)
 ├── circuits/policy/       # Noir
-├── tools/                 # migrate-bcrypt, blocklist
+├── tools/                 # migrate-bcrypt, blocklist, force-reset, npm-smoke, release and CI scripts
 ├── extension/             # MV3 extension
 ├── apps/demo/             # attack lab
 ├── formal/                # ProVerif model
@@ -588,15 +588,17 @@ app.use("/unsaid", unsaidRouter({
   requireOriginBinding: false,
   kdf: { default: { alg: "argon2id", m_kib: 19456, t: 2, p: 1 } },   // §6, §9.5: records below it are upgraded at login (D-053); also `ceiling`
   legacy: { enabled: true, dummyCost: 12 },  // §9.6: only during a lazy migration (default off, D-060); dummy hash cost 4…16 (D-054)
+  wrap: { maxAgeDays: 180 },                 // §9.6: days a bcrypt-wrapped record may wait for its upgrade, default 180 (D-055)
   allowedOrigins: ["https://example.com"],   // §10.5 CSRF Origin check
   onPrimaryAuthSuccess: async (user) => "done",
   mail: {                                    // required (§9.1, D-050)
     verifyUrl: "https://example.com/verify", // on an allowed origin; the router appends #t=<token>
+    resetUrl: "https://example.com/reset",   // on an allowed origin; the router appends #t=<token>&u=<username> (D-052)
     send: async (mail) => { /* render and deliver; called after the response */ },
   },
   opaqueServerSetup: process.env.UNSAID_OPAQUE_SETUP,  // §11, mode 3: 128 bytes or their base64url; mounts /opaque/* (D-063)
-  // Not accepted yet: each arrives with its card, and until then passing it throws (D-044 (1)):
-  // policy: { minLength: 15, requireProof: false },       // S30
+  policy: { minLength: 15, requireProof: false, blocklistRoot: "0x…" },  // §12, D-083: proof on POST /register only; root defaults to tools/blocklist/root.json
+  log: (event) => { /* §10.6 log sink; default JSON lines on stdout */ },
 }));
 app.get("/me", requireSession(), handler);
 // Or with Passport (`passport-unsaid`, D-095): the strategy reads the same session.
@@ -604,8 +606,14 @@ passport.use(new UnsaidStrategy({}, async ({ userId }) => users.byId(userId) ?? 
 app.get("/api/me", unsaidAuthenticate(passport), handler);
 ```
 `readSession(req, res, router?)` is the lookup behind both: the live session `{userId}` or `null` (then it has set `Cache-Control: no-store` and cleared a dead cookie, and the caller answers the uniform 401).
-`mail.send` receives `{kind: "verify_email", to, username, link, expiresAt}`, `{kind: "account_exists", to}` or `{kind: "username_taken", to, username}` from an in-process queue after the response; a rejection is logged without data and the mail is dropped. `router.mailIdle()` resolves when the queue is empty.
-Unknown option keys (top level, `mail`, `rateLimit`, `rateLimit.ip`, `sessions`, `kdf`, `kdf.default`, `kdf.ceiling`, `legacy`) and mistyped values throw at runtime, not only in TypeScript (R2 I3). After a WASM trap the router answers `500` and exits the process (D-049); run it under a supervisor.
+`mail.send` receives one of five kinds (`UnsaidMail` in `packages/server/src/mail.ts`) from an in-process queue after the response; a rejection is logged without data and the mail is dropped, so accept all five. `router.mailIdle()` resolves when the queue is empty.
+- `{kind: "verify_email", to, username, link, expiresAt}`: `link` = `verifyUrl#t=<token>`, 24 h (§9.1).
+- `{kind: "account_exists", to}` and `{kind: "username_taken", to, username}`: the other two answers to a registration (§9.1, D-050).
+- `{kind: "reset_password", to, username, link, expiresAt}`: `link` = `resetUrl#t=<token>&u=<username>`, 15 min (§9.4, D-052).
+- `{kind: "unlock_account", to, username, link, expiresAt}`: a correct proof for a `locked` Schnorr account; `link` is a reset link as above, under the same cap of 3 per address per hour (§10.2, D-093).
+
+Links carry secrets: never log them.
+Unknown option keys and mistyped values throw at runtime, not only in TypeScript (R2 I3). Accepted keys: top level `realm`, `expectedOrigin`, `allowedOrigins`, `serverSecret`, `stores`, `mail`, `requireOriginBinding`, `kdf`, `rateLimit`, `legacy`, `wrap`, `opaqueServerSetup`, `sessions`, `policy`, `onPrimaryAuthSuccess`, `log`, `now` (a clock in unix ms, for tests); `mail`: `verifyUrl`, `resetUrl`, `send`; `kdf`: `default`, `ceiling`; `kdf.default` and `kdf.ceiling`: `alg`, `m_kib`, `t`, `p`; `legacy`: `enabled`, `dummyCost`; `wrap`: `maxAgeDays`; `rateLimit`: `ip`; `rateLimit.ip`: `capacity`, `periodSecs`; `sessions`: `absoluteSecs`, `idleSecs`; `policy`: `minLength`, `requireProof`, `blocklistRoot` (`OPTION_KEYS` in `packages/server/src/router.ts`). After a WASM trap the router answers `500` and exits the process (D-049); run it under a supervisor.
 
 ### 15.3 Rust API (core)
 ```rust
@@ -620,7 +628,7 @@ pub fn verify(ctx: &ProofContext, pk: &PublicKey, proof: &Proof) -> Result<(), E
 One build for both sides (D-007), targets `web` (browser, `@unsaid/client`'s Worker) and `nodejs` (`@unsaid/server`), published together as `@unsaid/wasm` (`@unsaid/wasm/web`, `@unsaid/wasm/node`, D-097). Errors are thrown as `UnsaidError {code, status?, reason}` (data-free; `status` set when it maps to an HTTP answer). Secrets stay inside opaque handles that the caller `free()`s.
 - **Client:** `normalizePassword(pw) → NormalizedPassword`, `normalizeUsername(u) → string`, `normalizeEmail(e) → string` (code `invalid_email`, R2 M7), `deriveKeypair(pw, realm, username, salt, kdfJson, kdfCeiling?) → KeyPair` (`publicKey`), `prove(key, purpose, newRecord?, realm, username, mode, clientBinding?, challengeId, nonce) → Proof` (`commitment`, `response`).
 - **Server, free functions:** `decodeLoginStartRequest(body) → username`, `decodeLoginFinishRequest(body) → LoginFinish` (`username`, `challengeId`), `decodeUserRecord(json) → canonical json`, `decodeVerifyRequest(body) → token hash` (400 / 401, D-050), `backoffSecs(failures)`, `lockAfterFailures()`, `accountCounterTtlSecs()` (D-048), `pendingTtlSecs()` (D-050); class `StoredChallenge(id, nonce, username, purpose, expiresAt)`.
-- **Server, `ServerContext(realm, expectedOrigin, requireOriginBinding, serverSecret, kdfCeiling?, defaultKdf?)`:** `defaultKdf`, `fakeSalt(username)`, `logUserRef(username)` (§10.6), `loginStartParams(username, recordJson?)` (equal work, D-046), `decodeRegisterRequest(body)`, `checkLoginChallenge(finish, challenge, now)`, `verifyLoginProof(finish, challenge, recordJson?) → user_id`, `upgradeParams(recordJson) → {kdf, mode} json | undefined`, `decodeUpgradeRequest(body) → Upgrade` (`form`: `"proof"` | `"token"`, `challengeId`, `tokenHash`, `newRecord`), `checkUpgradeChallenge(upgrade, challenge, username, now)`, `verifyUpgradeProof(upgrade, challenge, username, recordJson?) → user_id` (§9.5, D-053), `setLegacyDummyCost(cost)`, `verifyLegacyLogin(login, recordJson?) → user_id`; free functions `decodeLegacyLoginRequest(body) → LegacyLogin` (`username`; the password stays in WASM) and `upgradeTokenTtlSecs()` (§9.6, D-054). The order a transport calls them in is the header comment of `packages/server/src/router.ts`.
+- **Server, `ServerContext(realm, expectedOrigin, requireOriginBinding, serverSecret, kdfCeiling?, defaultKdf?)`:** `defaultKdf`, `fakeSalt(username)`, `logUserRef(username)` (§10.6), `loginStartParams(username, recordJson?)` (equal work, D-046), `decodeRegisterRequest(body)`, `checkLoginChallenge(finish, challenge, now)`, `verifyLoginProof(finish, challenge, recordJson?, now) → user_id`, `verifyLoginAttempt(finish, challenge, recordJson?, now) → LoginAttempt` (what the router calls: the same checks and work, but a failed equation is not thrown; `unlock` is true only for a correct proof on a `locked` record, a password oracle never to be logged; `userIdOrThrow()` returns the user id or throws the uniform 401; §10.2, D-093), `upgradeParams(recordJson) → {kdf, mode} json | undefined`, `decodeUpgradeRequest(body) → Upgrade` (`form`: `"proof"` | `"token"`, `challengeId`, `tokenHash`, `newRecord`), `checkUpgradeChallenge(upgrade, challenge, username, now)`, `verifyUpgradeProof(upgrade, challenge, username, recordJson?) → user_id` (§9.5, D-053), `setLegacyDummyCost(cost)`, `verifyLegacyLogin(login, recordJson?) → user_id`; free functions `decodeLegacyLoginRequest(body) → LegacyLogin` (`username`; the password stays in WASM) and `upgradeTokenTtlSecs()` (§9.6, D-054). The order a transport calls them in is the header comment of `packages/server/src/router.ts`.
 - **OPAQUE (§11, D-063).** Client: `opaqueRegisterStart(pw) → OpaqueRegistration` (`message`), `opaqueRegisterFinish(registration, pw, realm, username, response) → upload`, `opaqueLoginStart(pw) → OpaqueLogin` (`message`), `opaqueLoginFinish(login, pw, realm, username, response) → finalization` (throws `invalid_credentials` for a wrong password or a server that fails mutual authentication); the states are consumed by their `finish`. Server: `generateOpaqueServerSetup() → bytes`; `ServerContext.setOpaqueServerSetup(bytes)`, `opaqueEnabled`, `opaqueRegisterStart(start, recordJson?) → response` after the free function `decodeOpaqueRegisterStartRequest(body) → OpaqueRegisterStart` (`username`) (R4 C1, D-066), `decodeOpaqueRegisterFinishRequest(body) → {username, email, opaque_record} json`, `opaqueLoginStart(start, recordJson?) → OpaqueLoginStarted` (`response`, secret `state`), `verifyOpaqueLogin(finish, id, username, purpose, expiresAt, state, recordJson?, now) → user_id`; free functions `decodeOpaqueLoginStartRequest(body) → OpaqueLoginStart` (`username`) and `decodeOpaqueLoginFinishRequest(body) → OpaqueLoginFinish` (`username`, `challengeId`). Change and reset (D-064): `decodeOpaquePasswordChangeStartRequest(body) → OpaqueChangeStart`, `ServerContext.opaqueChangeStart(start, username, recordJson?) → OpaqueChangeStarted` (`response`, `registrationResponse`, secret `state`), `decodeOpaquePasswordChangeRequest(body) → OpaquePasswordChange` (`challengeId`, `newRecord` = `{opaque_record}` json), `verifyOpaqueChange(change, username, id, issuedFor, purpose, expiresAt, state, recordJson?, now) → user_id`, `decodeOpaqueResetCompleteRequest(body) → OpaqueResetComplete` (`tokenHash`, `newRecord`); reset start (R4 C1, D-066): free function `decodeOpaqueResetStartRequest(body) → OpaqueResetStart` (`tokenHash`), `ServerContext.opaqueResetStart(start, username) → response`.
 
 ---

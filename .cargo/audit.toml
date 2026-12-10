@@ -1,0 +1,25 @@
+# cargo-audit configuration (read from the working directory, so it applies to
+# `cargo audit` and `cargo audit --file fuzz/Cargo.lock` run from the repo root).
+#
+# Every ignore below is an owner ruling recorded in DECISIONS.md (D-098, R8f I1).
+# Each one names the condition that ends it: when that holds, upgrade and delete
+# the line. Never add an ignore here without a DECISIONS entry.
+
+[advisories]
+ignore = [
+    # RUSTSEC-2026-0387: crypto-bigint 0.5.5 timing variability (fixed in >= 0.7.6).
+    # Reached only through elliptic-curve 0.13 (opaque-ke 4.0.1, voprf 0.5), which
+    # uses it for NIST curves; no NIST curve crate is in the tree and our OPAQUE
+    # suite is Ristretto255 only. D-098 (D-069).
+    # Ends when: an opaque-ke release on elliptic-curve >= 0.14 exists; upgrade then.
+    "RUSTSEC-2026-0387",
+
+    # RUSTSEC-2026-0620: curve25519-dalek 4.1.3 AVX-512 IFMA scalar-mult bug (fixed in >= 5.1.0).
+    # In 4.1.3 that backend is compiled only under the `nightly` cfg; release and
+    # WASM builds use the pinned stable toolchain (WASM has no SIMD backend). Only
+    # the nightly fuzz builds, on IFMA CPUs, could reach it; fuzzing is not shipped.
+    # D-098 (D-069).
+    # Ends when: SPEC section 4 moves to dalek 5 and opaque-ke supports it, or any
+    # release build starts using a nightly toolchain or the simd backend.
+    "RUSTSEC-2026-0620",
+]

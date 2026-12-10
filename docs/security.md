@@ -94,8 +94,11 @@ Not in SPEC §2.4, but true of v0.1 as built:
 - **A locked account's owner may get an unlock mail.** A correct proof for a `locked` Schnorr account still gets
   the uniform 401, but the server mails an unlock (reset) link to the account's address, at most 3 reset mails
   per address per hour (§10.2, D-093). OPAQUE accounts unlock by reset only.
-- **CI has not run on recent commits** and **`cargo audit` / `pnpm audit` report advisories that are still under
-  review** (D-069, D-070). Check the status table in PLAN.md before relying on a "passes in CI" claim.
+- **Two Rust advisories are ignored by an owner ruling** (D-098): RUSTSEC-2026-0387 (`crypto-bigint` 0.5.5, used
+  only for NIST-curve arithmetic that no Unsaid build instantiates) and RUSTSEC-2026-0620 (`curve25519-dalek` 4.1.3,
+  an AVX-512 backend compiled only by nightly toolchains, never in a release or WASM build). `.cargo/audit.toml`
+  names the condition that ends each ignore. `pnpm audit` is clean.
+- **CI has not run on recent commits.** Check the status table in PLAN.md before relying on a "passes in CI" claim.
 - **The mobile performance target is unmeasured** on a real Android device; on an emulated slow CPU, bcrypt wrap
   at cost 12 takes 1.4–2.3 s ([`benchmarks.md`](benchmarks.md)).
 
@@ -108,8 +111,9 @@ Not in SPEC §2.4, but true of v0.1 as built:
   phishing page has it.
 - Use a **long, unique password** (15 characters or more). Unsaid makes stolen databases and logs much less useful,
   but in Modes 1/2 a weak password can still be guessed offline from either.
-- If you get an **unlock mail you did not expect**, someone else may have locked your account with failed guesses,
-  and the mail means a correct password was entered while it was locked. If that was not you, reset your password.
+- If you get an **unlock mail you did not expect**, **someone knows your password**: the mail is sent only after
+  your correct password was entered while the account was locked. Reset it now, and change it wherever you reused
+  it. (The lock itself may come from someone else's failed guesses.)
 
 ---
 
@@ -137,8 +141,8 @@ Every item names the setting or tool it concerns. Server options are those of `u
 - [ ] **Password policy.** Client and server `policy.minLength` 15, or 8 only where a second factor is enforced
       (§12.1); serve the blocklist `tree.bin`, `policy.json` and `policy.crs` from your own origin (D-086, D-092);
       server `policy.requireProof: true` to verify the proof at registration (registration only, §3 above).
-- [ ] **Mail.** `mail.send` delivers verification, reset, unlock and "already registered" mail, and `mail.verifyUrl`
-      is on an allowed origin (§15.2). Without working mail, nobody can verify, reset or unlock.
+- [ ] **Mail.** `mail.send` delivers verification, reset, unlock and "already registered" mail (all five kinds of
+      SPEC §15.2), and both `mail.verifyUrl` and `mail.resetUrl` are on an allowed origin. Without working mail, nobody can verify, reset or unlock.
 - [ ] **Second factor.** Wire `onPrimaryAuthSuccess` to your second factor if you have one (§10.5).
 - [ ] **Release builds only.** Build with `tools/release-build.sh` and check the result with
       `node tools/check-release-wasm.mjs`; never set `UNSAID_LAB_INSECURE_DEMO` or enable the `insecure-demo` /
@@ -227,7 +231,8 @@ rotated in place: with a new setup, no existing OPAQUE account can log in.
 **If it may have leaked**, treat it as a breach of every OPAQUE account:
 
 1. Run `tools/force-reset` selecting mode `opaque-v1` (dry run first, then `--apply`; flags in
-   `tools/force-reset/README.md`). It locks every OPAQUE record and ends its sessions (D-090).
+   `tools/force-reset/README.md`). It locks every *active* OPAQUE record and ends its sessions (D-090); pending ones expire within 24 h, and any
+   account can still reset.
 2. Generate a new setup with `generateOpaqueServerSetup()`, store it, and restart all instances with it.
 3. Tell OPAQUE users to reset their password (§9.4). The reset writes a new record under the new setup, in the
    mode the client is configured for. Tell them that anyone holding the old setup and the database could guess
