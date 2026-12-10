@@ -9,7 +9,8 @@ name: Release
 #   build   → tools/release-build.sh all (the reproducible build CI double-checks), release notes
 #   release → draft GitHub release with the notes, hashes and bundle tarballs (published by hand)
 #   crates  → cargo publish unsaid-core, unsaid-opaque, unsaid-server     (environment: release)
-#   npm     → pnpm -r publish --provenance (every non-private package)     (environment: release)
+#   npm     → tree.bin, npm smoke test, pnpm -r publish --provenance (the seven packages, D-097)
+#                                                                          (environment: release)
 #
 # The `release` environment should require the maintainer's approval (Settings → Environments),
 # so nothing reaches a registry until the draft release and its hashes have been checked.
@@ -113,7 +114,7 @@ jobs:
             target/release-hashes/
             target/release-assets/
           if-no-files-found: error
-      # The npm job publishes against these builds (packages link crates/unsaid-wasm/pkg/*).
+      # The npm job publishes these builds (@unsaid/wasm packs crates/unsaid-wasm/pkg/{web,node}).
       - uses: actions/upload-artifact@v4
         with:
           name: unsaid-wasm-pkg
@@ -173,19 +174,36 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v5
+      # The exact WASM builds the `build` job hashed and attached to the draft release:
+      # @unsaid/wasm's prepack copies these (after tools/check-release-wasm.mjs) into its tarball.
       - uses: actions/download-artifact@v4
         with:
           name: unsaid-wasm-pkg
           path: crates/unsaid-wasm/pkg/
+      # The blocklist's normalize step is a Rust bin (D-082): @unsaid/blocklist ships tree.bin.
+      - name: Install pinned toolchain
+        run: rustup toolchain install
       - uses: pnpm/action-setup@v4 # version from package.json "packageManager"
       - uses: actions/setup-node@v5
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
+      # The root postinstall links packages/wasm/{web,node} to the downloaded builds.
       - run: pnpm install --frozen-lockfile
+      # S35b (D-097): out/tree.bin for @unsaid/blocklist. Deterministic; root.json must not change,
+      # and the package's prepack refuses a tree.bin whose SHA-256 is not root.json's treeSha256.
+      - name: Build tree.bin
+        run: |
+          pnpm --filter @unsaid/blocklist build-list
+          git diff --exit-code -- tools/blocklist/root.json
+      # Packs the seven packages (each prepack builds and checks dist/), installs the tarballs into
+      # a clean directory and registers + logs in with them. Nothing is published if this fails.
+      - name: npm smoke test (packed tarballs, clean install)
+        run: node tools/npm-smoke/run.mjs
       # Publishes every workspace package without "private": true, in dependency order, with
-      # workspace: ranges rewritten. In v0.1.0 after S35a every package is still private, so this
-      # publishes nothing; S35b makes the packages publishable and adds their build here.
+      # workspace: ranges rewritten: @unsaid/wasm, @unsaid/blocklist, @unsaid/policy-circuit,
+      # @unsaid/client, @unsaid/server, @unsaid/react, passport-unsaid (docs/release.md). Each
+      # package's prepack rebuilds it (tools/npm-build.mjs; @unsaid/wasm: scripts/stage.mjs copy).
       - name: pnpm publish
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

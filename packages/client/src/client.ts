@@ -20,10 +20,10 @@
  */
 
 import { registrationBinding } from "@unsaid/policy-circuit/binding";
-import { EngineError, type PasswordScreen, type PolicyProveRequest, type Prepared } from "./engine";
-import { UnsaidClientError, toErrorCode, type UnsaidErrorCode } from "./errors";
-import type { PasswordIssue } from "./guidance";
-import { isSriHash, WorkerEngine, type LoadWasmMessage, type WasmSource, type WorkerLike } from "./rpc";
+import { EngineError, type PasswordScreen, type PolicyProveRequest, type Prepared } from "./engine.js";
+import { UnsaidClientError, toErrorCode, type UnsaidErrorCode } from "./errors.js";
+import type { PasswordIssue } from "./guidance.js";
+import { isSriHash, WorkerEngine, type LoadWasmMessage, type WasmSource, type WorkerLike } from "./rpc.js";
 import {
   LEGACY_MODE,
   OPAQUE_MODE,
@@ -50,7 +50,7 @@ import {
   type LoginResult,
   type RegisterResult,
   type RequestResetResult,
-} from "./wire";
+} from "./wire.js";
 
 /** Argon2id parameters (SPEC §6). */
 export interface KdfParams {

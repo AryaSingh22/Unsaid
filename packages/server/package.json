@@ -1,22 +1,54 @@
 {
   "name": "@unsaid/server",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.1.0",
   "description": "Unsaid Express router and Mongo adapters.",
   "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/AryaSingh22/Unsaid.git",
+    "directory": "packages/server"
+  },
+  "homepage": "https://github.com/AryaSingh22/Unsaid#readme",
+  "keywords": [
+    "unsaid",
+    "zero-knowledge",
+    "password",
+    "authentication",
+    "express",
+    "opaque"
+  ],
   "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
   "exports": {
     ".": "./src/index.ts"
   },
+  "files": [
+    "dist/",
+    "README.md",
+    "LICENSE-MIT",
+    "LICENSE-APACHE"
+  ],
   "scripts": {
+    "build": "node ../../tools/npm-build.mjs",
+    "prepack": "node ../../tools/npm-build.mjs",
     "test": "vitest run && vitest run --config vitest.timing.config.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@unsaid/policy-circuit": "workspace:*",
+    "@unsaid/wasm": "workspace:*",
     "express": "^5.3.0",
-    "mongodb": "^7.10.0",
-    "unsaid-wasm": "link:../../crates/unsaid-wasm/pkg/node"
+    "mongodb": "^7.10.0"
+  },
+  "peerDependencies": {
+    "@types/express": "^5.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@types/express": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@types/express": "^5.0.6",
@@ -26,5 +58,16 @@
     "supertest": "^7.3.2",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true,
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "./package.json": "./package.json"
+    }
   }
 }

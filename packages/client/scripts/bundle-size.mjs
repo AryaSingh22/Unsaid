@@ -72,7 +72,7 @@ const rows = [
   [`main thread (index.ts${chunks(main.eagerCount)})`, main.eager],
   [`worker (worker.ts + wasm glue${chunks(worker.eagerCount)})`, worker.eager],
   [`policy prover (lazy${chunks(worker.lazyCount)})`, worker.lazy],
-  ["unsaid_wasm_bg.wasm", readFileSync(fileURLToPath(import.meta.resolve("unsaid-wasm/unsaid_wasm_bg.wasm")))],
+  ["unsaid_wasm_bg.wasm", readFileSync(fileURLToPath(import.meta.resolve("@unsaid/wasm/web/unsaid_wasm_bg.wasm")))],
 ];
 
 const kb = (n) => `${(n / 1024).toFixed(1).padStart(9)} KiB`;

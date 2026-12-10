@@ -552,7 +552,8 @@ unsaid/
 │   ├── client/            # @unsaid/client (TS, Web Worker)
 │   ├── server/            # @unsaid/server (Express router + Mongo adapters)
 │   ├── passport/          # passport-unsaid (Passport strategy over the Unsaid session, D-095)
-│   └── react/             # @unsaid/react (UnsaidProvider + useUnsaid() hook, D-095)
+│   ├── react/             # @unsaid/react (UnsaidProvider + useUnsaid() hook, D-095)
+│   └── wasm/              # @unsaid/wasm (the unsaid-wasm web + nodejs builds for npm, D-097)
 ├── circuits/policy/       # Noir
 ├── tools/                 # migrate-bcrypt, blocklist
 ├── extension/             # MV3 extension
@@ -616,7 +617,7 @@ pub fn verify(ctx: &ProofContext, pk: &PublicKey, proof: &Proof) -> Result<(), E
 ```
 
 ### 15.4 WASM API (`unsaid-wasm`, D-042)
-One build for both sides (D-007), targets `web` (browser, `@unsaid/client`'s Worker) and `nodejs` (`@unsaid/server`). Errors are thrown as `UnsaidError {code, status?, reason}` (data-free; `status` set when it maps to an HTTP answer). Secrets stay inside opaque handles that the caller `free()`s.
+One build for both sides (D-007), targets `web` (browser, `@unsaid/client`'s Worker) and `nodejs` (`@unsaid/server`), published together as `@unsaid/wasm` (`@unsaid/wasm/web`, `@unsaid/wasm/node`, D-097). Errors are thrown as `UnsaidError {code, status?, reason}` (data-free; `status` set when it maps to an HTTP answer). Secrets stay inside opaque handles that the caller `free()`s.
 - **Client:** `normalizePassword(pw) → NormalizedPassword`, `normalizeUsername(u) → string`, `normalizeEmail(e) → string` (code `invalid_email`, R2 M7), `deriveKeypair(pw, realm, username, salt, kdfJson, kdfCeiling?) → KeyPair` (`publicKey`), `prove(key, purpose, newRecord?, realm, username, mode, clientBinding?, challengeId, nonce) → Proof` (`commitment`, `response`).
 - **Server, free functions:** `decodeLoginStartRequest(body) → username`, `decodeLoginFinishRequest(body) → LoginFinish` (`username`, `challengeId`), `decodeUserRecord(json) → canonical json`, `decodeVerifyRequest(body) → token hash` (400 / 401, D-050), `backoffSecs(failures)`, `lockAfterFailures()`, `accountCounterTtlSecs()` (D-048), `pendingTtlSecs()` (D-050); class `StoredChallenge(id, nonce, username, purpose, expiresAt)`.
 - **Server, `ServerContext(realm, expectedOrigin, requireOriginBinding, serverSecret, kdfCeiling?, defaultKdf?)`:** `defaultKdf`, `fakeSalt(username)`, `logUserRef(username)` (§10.6), `loginStartParams(username, recordJson?)` (equal work, D-046), `decodeRegisterRequest(body)`, `checkLoginChallenge(finish, challenge, now)`, `verifyLoginProof(finish, challenge, recordJson?) → user_id`, `upgradeParams(recordJson) → {kdf, mode} json | undefined`, `decodeUpgradeRequest(body) → Upgrade` (`form`: `"proof"` | `"token"`, `challengeId`, `tokenHash`, `newRecord`), `checkUpgradeChallenge(upgrade, challenge, username, now)`, `verifyUpgradeProof(upgrade, challenge, username, recordJson?) → user_id` (§9.5, D-053), `setLegacyDummyCost(cost)`, `verifyLegacyLogin(login, recordJson?) → user_id`; free functions `decodeLegacyLoginRequest(body) → LegacyLogin` (`username`; the password stays in WASM) and `upgradeTokenTtlSecs()` (§9.6, D-054). The order a transport calls them in is the header comment of `packages/server/src/router.ts`.

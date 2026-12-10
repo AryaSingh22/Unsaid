@@ -1,16 +1,37 @@
 {
   "name": "@unsaid/client",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.1.0",
   "description": "Unsaid browser client: Argon2id + Schnorr proof in a Web Worker.",
   "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/AryaSingh22/Unsaid.git",
+    "directory": "packages/client"
+  },
+  "homepage": "https://github.com/AryaSingh22/Unsaid#readme",
+  "keywords": [
+    "unsaid",
+    "zero-knowledge",
+    "password",
+    "authentication",
+    "opaque",
+    "schnorr"
+  ],
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
     "./extension": "./src/extension.ts",
     "./host": "./src/host.ts"
   },
+  "files": [
+    "dist/",
+    "README.md",
+    "LICENSE-MIT",
+    "LICENSE-APACHE"
+  ],
   "scripts": {
+    "build": "node ../../tools/npm-build.mjs",
+    "prepack": "node ../../tools/npm-build.mjs",
     "test": "vitest run",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
     "size": "node scripts/bundle-size.mjs",
@@ -18,13 +39,31 @@
   },
   "dependencies": {
     "@unsaid/policy-circuit": "workspace:*",
-    "unsaid-wasm": "link:../../crates/unsaid-wasm/pkg/web"
+    "@unsaid/wasm": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^22.20.7",
     "esbuild": "^0.28.2",
     "typescript": "^7.0.2",
-    "unsaid-wasm-node": "link:../../crates/unsaid-wasm/pkg/node",
     "vitest": "^5.1.2"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true,
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "./extension": {
+        "types": "./dist/extension.d.ts",
+        "default": "./dist/extension.js"
+      },
+      "./host": {
+        "types": "./dist/host.d.ts",
+        "default": "./dist/host.js"
+      },
+      "./package.json": "./package.json"
+    }
   }
 }

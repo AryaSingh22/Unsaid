@@ -4,7 +4,7 @@
 // or a store call) while the swap completes, then releasing it.
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { decodeUserRecord, prove } from "unsaid-wasm";
+import { decodeUserRecord, prove } from "@unsaid/wasm/node";
 
 import type { MongoStores, SessionStore, UnsaidStores, UserStore } from "../src/index.js";
 import {

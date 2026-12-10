@@ -11,7 +11,7 @@
 //
 // Inputs are public benchmark values. Nothing is printed but timings.
 
-import wasm from "unsaid-wasm-node";
+import wasm from "@unsaid/wasm/node";
 
 const REALM = "example.com";
 const ORIGIN = "https://example.com";

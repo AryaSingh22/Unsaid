@@ -1,0 +1,14 @@
+{
+  "//": "npm build (S35b, D-097): src only, JS + .d.ts into dist/ (tools/npm-build.mjs).",
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "outDir": "dist",
+    "rootDir": "src",
+    "declaration": true,
+    "sourceMap": false,
+    "declarationMap": false
+  },
+  "include": ["src"],
+  "exclude": ["src/cli.ts", "src/vectors.ts"]
+}

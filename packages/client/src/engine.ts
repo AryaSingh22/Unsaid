@@ -42,8 +42,8 @@
  * password is held for the upgrade to `schnorr-v1`.
  */
 
-import type * as Wasm from "unsaid-wasm";
-import { toBase64Url } from "./wire";
+import type * as Wasm from "@unsaid/wasm/web";
+import { toBase64Url } from "./wire.js";
 
 /** The `unsaid-wasm` exports the engine uses. The web and nodejs builds both provide them. */
 export type WasmClientApi = Pick<

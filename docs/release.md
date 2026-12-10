@@ -1,6 +1,7 @@
 # Releasing Unsaid
 
-How a version goes out, and the checklist for each release. Written in S35a (D-096) for v0.1.0.
+How a version goes out, and the checklist for each release. Written in S35a (D-096) for v0.1.0;
+the npm packages were added in S35b (D-097).
 SPEC §13.1 asks that every release publish SHA-256 hashes and SRI strings for its bundles; the
 release workflow (`.github/workflows/release.yml`) does that from a signed tag.
 
@@ -10,11 +11,58 @@ release workflow (`.github/workflows/release.yml`) does that from a signed tag.
 |---|---|---|
 | GitHub release | Release notes; `SHA256SUMS` and `integrity.json` for every bundle file; deterministic tarballs of the WASM (web, node), demo and extension bundles | `release` job, as a **draft** the maintainer publishes by hand |
 | crates.io | `unsaid-core`, `unsaid-opaque`, `unsaid-server` | `crates` job, `cargo publish` (environment `release`) |
-| npm | every workspace package without `"private": true`, with provenance | `npm` job, `pnpm -r publish --provenance` (environment `release`). **v0.1.0 after S35a: none yet**; S35b makes the packages publishable |
+| npm | the seven packages below, with provenance | `npm` job: `tree.bin`, `tools/npm-smoke/run.mjs`, then `pnpm -r publish --provenance` (environment `release`) |
 
 `docs/releases/v0.1.0-candidate.md` shows the notes `tools/release-notes.mjs` generates, from a
 clean build of the S35a commit. Those are not the release's hashes: the workflow regenerates them
 from the tag.
+
+## npm packages (S35b, D-097)
+
+`pnpm -r publish` publishes every workspace package without `"private": true`. These seven, in
+dependency order; everything else (`demo`, `@unsaid/extension`, `@unsaid/force-reset`,
+`@unsaid/migrate-bcrypt`, the root) stays private:
+
+| Package | Directory | Ships |
+|---|---|---|
+| `@unsaid/wasm` | `packages/wasm` | the wasm-pack release builds: `web/` (`@unsaid/wasm/web`, plus its `.wasm` as an export) and `node/` (`@unsaid/wasm/node`) |
+| `@unsaid/blocklist` | `tools/blocklist` | `dist/` (library, no CLI), `root.json`, `out/tree.bin` (6.4 MB, export `./tree.bin`) |
+| `@unsaid/policy-circuit` | `circuits/policy-js` | `dist/`, `artifacts/policy.json`, `policy.vk`, `policy.crs` (exports `./artifacts/*`) |
+| `@unsaid/client` | `packages/client` | `dist/` (with `worker.js` and the lazy `policy-prover.js`) |
+| `@unsaid/server` | `packages/server` | `dist/` |
+| `@unsaid/react` | `packages/react` | `dist/` |
+| `passport-unsaid` | `packages/passport` | `dist/` |
+
+How they are built:
+
+- In the workspace, `exports` point at `src/*.ts` (tests, the demo and the examples use the
+  source); `publishConfig.exports` points at `dist/`, and pnpm swaps it in when packing.
+- Each package's `prepack` is `tools/npm-build.mjs`: a clean `tsc -p tsconfig.build.json` (JS +
+  `.d.ts`, no source maps), the client's worker URL rewritten from `./worker.ts` to `./worker.js`,
+  and checks (every relative import ends in `.js` and exists, no bare import outside
+  `dependencies`/`peerDependencies`, every `publishConfig.exports` target exists, `tree.bin`
+  matches `root.json`), then the two license files. So a pack or publish always ships a fresh build.
+- `@unsaid/wasm`: `packages/wasm/web` and `node` are links to `crates/unsaid-wasm/pkg/{web,node}`
+  (created by the root `postinstall`). Its `prepack` runs `tools/check-release-wasm.mjs` on that
+  output and replaces the links with copies of exactly the five files per target; `postpack`
+  restores the links. Build the WASM with `tools/release-build.sh wasm` before packing.
+- `@unsaid/blocklist` needs `out/tree.bin`: `pnpm --filter @unsaid/blocklist build-list` (cargo).
+- Dependencies between them: `workspace:*` (published as the exact version) where the protocol
+  or the circuit must match (`@unsaid/wasm`, `@unsaid/policy-circuit`, `@unsaid/blocklist`);
+  `workspace:^` for `@unsaid/react` → `@unsaid/client` and the `passport-unsaid` peer on
+  `@unsaid/server`. Type packages a public `.d.ts` needs: `@types/passport-strategy` is a
+  dependency of `passport-unsaid` (its strategy class extends `passport-strategy`'s);
+  `@types/express` and `@types/react` are optional peers, as Express and React are the app's.
+- Policy assets for apps: serve `@unsaid/policy-circuit/artifacts/policy.json`, `policy.crs` and
+  `@unsaid/blocklist/tree.bin` as static files (`packages/client/README.md`).
+
+Check locally (needs the WASM builds, `tree.bin`, and network access for the smoke's
+third-party packages and MongoDB binary):
+
+```bash
+pnpm -r publish --dry-run --no-git-checks --access public   # exactly the seven packages, their files
+node tools/npm-smoke/run.mjs     # pack → clean install outside the workspace → typecheck → register + log in
+```
 
 Not published: `unsaid-wasm` on crates.io (its artifact is the wasm-pack output, owner ruling,
 D-096), `unsaid-blocklist-normalize` and `unsaid-fuzz` (dev tools), the attack lab (never deploy it).
@@ -32,7 +80,8 @@ Queried the registries' public APIs (crates.io `GET /api/v1/crates/<name>`, npm 
 | npm | org `@unsaid` | does not exist (control: org `types` → 200); no package uses the scope |
 
 A name is only held once it is published (crates) or the org is created (npm). Re-run the check
-right before the first publish; if the npm org `unsaid` is gone, S35b must pick another scope.
+right before the first publish; if the npm org `unsaid` is taken by then, the six scoped packages
+need another scope.
 
 ## One-time setup (before the first release)
 
@@ -42,8 +91,8 @@ right before the first publish; if the npm org `unsaid` is gone, S35b must pick 
       `publish-update`, crates `unsaid-core`, `unsaid-opaque`, `unsaid-server`, with an expiry.
       Store it as the repository secret `CARGO_REGISTRY_TOKEN`. After the first publish, the token
       can be replaced by crates.io trusted publishing for this workflow.
-- [ ] **npm token** (S35b). A granular access token with publish rights on `@unsaid/*` and
-      `passport-unsaid`, as the secret `NPM_TOKEN`. After the first publish, switch each package
+- [ ] **npm token.** A granular access token with publish rights on `@unsaid/*` and
+      `passport-unsaid` (the seven packages above), as the secret `NPM_TOKEN`. After the first publish, switch each package
       to npm trusted publishing for `release.yml` and delete the token.
 - [ ] **Environment.** Settings → Environments → `release`: required reviewer = the maintainer,
       deployment tags `v*` only. Put both secrets in this environment, not the repository.
@@ -72,9 +121,13 @@ Copy this list into the release's tracking issue and tick it there.
       entry (D-069 and D-070 cover the open ones).
 - [ ] Versions: `[workspace.package] version` in `Cargo.toml` is the release version; both
       lockfiles are current (`cargo metadata --locked`, also with `--manifest-path fuzz/Cargo.toml`).
-      From S35b on, the npm packages carry the same version.
+      The seven npm packages carry the same version in their `package.json`:
+      `node -e 'for (const d of ["packages/wasm","tools/blocklist","circuits/policy-js","packages/client","packages/server","packages/react","packages/passport"]) console.log(require("./"+d+"/package.json").version, d)'`.
 - [ ] `cargo publish --dry-run --locked -p unsaid-core -p unsaid-opaque -p unsaid-server` passes
       locally, without yanked-crate warnings.
+- [ ] `pnpm -r publish --dry-run --no-git-checks --access public` lists exactly the seven npm
+      packages with the files in the table above, and `node tools/npm-smoke/run.mjs` passes (CI's
+      TypeScript job runs the smoke too).
 - [ ] `CHANGELOG.md`: the version's section is complete and dated (`## [0.1.0] - YYYY-MM-DD`);
       the workflow refuses an undated one. Credit reporters of fixed vulnerabilities.
 - [ ] `docs/security.md` still matches the code (protects / does not protect, known limitations);
@@ -104,15 +157,17 @@ Copy this list into the release's tracking issue and tick it there.
 - [ ] `build` passes and its notes list the same `SHA256SUMS` as the local build and as CI's
       reproducible job for this commit.
 - [ ] Review the **draft** release: notes, `SHA256SUMS`, `integrity.json`, four tarballs.
-- [ ] Approve the `release` environment: `crates` publishes the three crates; `npm` publishes the
-      non-private packages with provenance (none for v0.1.0 before S35b).
+- [ ] Approve the `release` environment: `crates` publishes the three crates; `npm` builds
+      `tree.bin` (root.json unchanged), runs the npm smoke test and publishes the seven packages
+      with provenance.
 - [ ] Publish the draft release.
 
 ### After
 - [ ] crates.io shows `unsaid-core`, `unsaid-opaque` and `unsaid-server` at the version; a scratch
       project with `cargo add unsaid-core@0.1.0` builds.
-- [ ] npm (S35b on): each package shows the provenance badge; `npm audit signatures` in a scratch
-      install reports verified signatures and attestations.
+- [ ] npm: each of the seven packages shows the version and the provenance badge; in a scratch
+      directory `npm install @unsaid/client@X @unsaid/server@X @unsaid/react@X passport-unsaid@X`
+      succeeds and `npm audit signatures` reports verified signatures and attestations.
 - [ ] Someone other than the maintainer rebuilds from the tag and gets the published `SHA256SUMS`
       (docs/reproducible-builds.md).
 - [ ] `CHANGELOG.md`: a new empty `## [Unreleased]` stays on top; the compare links are current.

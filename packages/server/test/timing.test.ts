@@ -24,7 +24,7 @@ import {
   opaqueLoginStart,
   opaqueRegisterFinish,
   opaqueRegisterStart,
-} from "unsaid-wasm";
+} from "@unsaid/wasm/node";
 
 import {
   KDF,

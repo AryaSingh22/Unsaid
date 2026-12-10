@@ -180,7 +180,7 @@ jobs:
       # uploaded next, right before the upload (R5 I4).
       - name: Release WASM lacks insecure-demo
         run: node tools/check-release-wasm.mjs crates/unsaid-wasm/pkg/web crates/unsaid-wasm/pkg/node
-      # @unsaid/client links both builds (S10, D-043): the node job tests against them. Only the
+      # @unsaid/wasm exposes both builds (S10, D-043, D-097): the node job tests against them. Only the
       # release builds go in this artifact; the insecure-demo build has its own (R5 I4, D-074).
       - name: Upload wasm-pack output (release builds only)
         uses: actions/upload-artifact@v4
@@ -271,8 +271,8 @@ jobs:
   node:
     name: TypeScript (test)
     runs-on: ubuntu-latest
-    # The client and server packages link crates/unsaid-wasm/pkg/{web,node} (gitignored), built by
-    # the wasm job. @unsaid/server's tests start MongoDB through mongodb-memory-server (S11). The
+    # The client and server packages import @unsaid/wasm, whose web/ and node/ the root postinstall
+    # links to crates/unsaid-wasm/pkg/{web,node} (gitignored), built by the wasm job (D-097). @unsaid/server's tests start MongoDB through mongodb-memory-server (S11). The
     # policy suites (server, client, policy-circuit) read tools/blocklist/out/tree.bin (gitignored),
     # built by the circuits job (R7 I3).
     needs: [wasm, circuits]
@@ -302,6 +302,11 @@ jobs:
       - run: pnpm -r test
       - name: Bundle size (@unsaid/client)
         run: pnpm --filter @unsaid/client size
+      # S35b (D-097): the seven npm packages keep packing (prepack builds and checks dist/), and their
+      # tarballs, installed into a clean directory outside the workspace, register (with a policy
+      # proof) and log in. Nothing is uploaded.
+      - name: npm packages (pack, clean install, smoke)
+        run: node tools/npm-smoke/run.mjs
 
   # S12's Playwright suite (register → login → /me → logout, cookie flags, no password on the
   # wire) against the demo server with an in-memory MongoDB (R2 M1, D-045).

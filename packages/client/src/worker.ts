@@ -19,14 +19,14 @@ import init, {
   opaqueRegisterFinish,
   opaqueRegisterStart,
   prove,
-} from "unsaid-wasm";
-import { createEngine, EngineError, type PolicyProver } from "./engine";
-import { fetchWasm, serveEngine, wasmSourceFrom, type EngineEndpoint } from "./rpc";
+} from "@unsaid/wasm/web";
+import { createEngine, EngineError, type PolicyProver } from "./engine.js";
+import { fetchWasm, serveEngine, wasmSourceFrom, type EngineEndpoint } from "./rpc.js";
 
 /** The policy prover (D-083), imported on the first proof only (NoirJS and bb.js are large). */
 let prover: Promise<PolicyProver> | undefined;
 const policyProver: PolicyProver = async (password, request) => {
-  prover ??= import("./policy-prover").then((m) => m.createPolicyProver());
+  prover ??= import("./policy-prover.js").then((m) => m.createPolicyProver());
   let prove: PolicyProver;
   try {
     prove = await prover;

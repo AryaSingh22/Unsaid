@@ -4,7 +4,7 @@
 // is tested end to end in `tools/migrate-bcrypt/test/migrate.test.ts`.
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { decodeUserRecord, deriveWrappedKeypair, prove, wrapLegacyRecord, type KeyPair } from "unsaid-wasm";
+import { decodeUserRecord, deriveWrappedKeypair, prove, wrapLegacyRecord, type KeyPair } from "@unsaid/wasm/node";
 
 import { KDF, REALM, T0, harness, key, sessionCookieOf, startMongo, stopMongo, type Harness, type LoginStart } from "./harness.js";
 import { unsaidRouter, type UnsaidRouterOptions } from "../src/index.js";

@@ -5,7 +5,7 @@
 import { createHash } from "node:crypto";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { decodeUserRecord, upgradeTokenTtlSecs } from "unsaid-wasm";
+import { decodeUserRecord, upgradeTokenTtlSecs } from "@unsaid/wasm/node";
 
 import { KDF, PASSWORD, harness, key, sessionCookieOf, startMongo, stopMongo, type Harness } from "./harness.js";
 import { unsaidRouter, type UnsaidRouterOptions } from "../src/index.js";

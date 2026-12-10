@@ -9,8 +9,8 @@ import { harness, startMongo, stopMongo } from "./harness.js";
 
 const trap = vi.hoisted(() => ({ on: false }));
 
-vi.mock("unsaid-wasm", async (importOriginal) => {
-  const real = await importOriginal<typeof import("unsaid-wasm")>();
+vi.mock("@unsaid/wasm/node", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@unsaid/wasm/node")>();
   // `WebAssembly` is not in this package's TS lib; the runtime has it.
   const { RuntimeError } = (globalThis as unknown as { WebAssembly: { RuntimeError: new (m: string) => Error } })
     .WebAssembly;

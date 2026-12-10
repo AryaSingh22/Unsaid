@@ -3,7 +3,7 @@
 // proofs, MongoDB stores and sessions.
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { prove, type KeyPair } from "unsaid-wasm";
+import { prove, type KeyPair } from "@unsaid/wasm/node";
 
 import {
   KDF,

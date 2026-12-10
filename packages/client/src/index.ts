@@ -34,28 +34,28 @@ export {
   type UnsaidPasswordCheckConfig,
   type UnsaidPolicyConfig,
   type UnsaidRecordMode,
-} from "./client";
+} from "./client.js";
 export {
   isUnsaidClientError,
   UnsaidClientError,
   type UnsaidClientErrorDetails,
   type UnsaidErrorCode,
   type UnsaidErrorField,
-} from "./errors";
+} from "./errors.js";
 export {
   passwordGuidance,
   passwordIssueOf,
   type PasswordGuidanceOptions,
   type PasswordIssue,
-} from "./guidance";
+} from "./guidance.js";
 export {
   detectUnsaidExtension,
   extensionWorker,
   type ExtensionWorker,
   type ExtensionWorkerOptions,
-} from "./extension";
-export type { WorkerLike } from "./rpc";
-export { parseResetLink } from "./wire";
+} from "./extension.js";
+export type { WorkerLike } from "./rpc.js";
+export { parseResetLink } from "./wire.js";
 export type {
   ChangePasswordResult,
   CompleteResetResult,
@@ -63,4 +63,4 @@ export type {
   RegisterResult,
   RequestResetResult,
   ResetLink,
-} from "./wire";
+} from "./wire.js";

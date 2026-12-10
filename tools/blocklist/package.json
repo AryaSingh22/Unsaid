@@ -1,16 +1,35 @@
 {
   "name": "@unsaid/blocklist",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.1.0",
   "description": "Blocklist builder for the ZK password-policy circuit (SPEC §12.3): normalize, Poseidon2 pack + hash, sort, sentinels, Merkle tree.",
   "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/AryaSingh22/Unsaid.git",
+    "directory": "tools/blocklist"
+  },
+  "homepage": "https://github.com/AryaSingh22/Unsaid#readme",
+  "keywords": ["unsaid", "password", "blocklist", "merkle", "poseidon2"],
   "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
   "exports": {
     ".": "./src/index.ts",
     "./hash": "./src/hash.ts",
     "./root.json": "./root.json"
   },
+  "files": [
+    "dist/",
+    "root.json",
+    "out/tree.bin",
+    "README.md",
+    "LICENSE-MIT",
+    "LICENSE-APACHE"
+  ],
   "scripts": {
+    "build": "node ../../tools/npm-build.mjs",
+    "prepack": "node ../../tools/npm-build.mjs",
     "test": "tsx --test test/*.test.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "build-list": "tsx src/cli.ts build",
@@ -26,5 +45,22 @@
     "@types/node": "^22.20.7",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true,
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "./hash": {
+        "types": "./dist/hash.d.ts",
+        "default": "./dist/hash.js"
+      },
+      "./root.json": "./root.json",
+      "./tree.bin": "./out/tree.bin",
+      "./package.json": "./package.json"
+    }
   }
 }
