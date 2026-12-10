@@ -123,7 +123,8 @@ Next: <next card id>
 | S33d | Unlock mail on a correct proof for a locked account (R3 M5) | 8 | ✅ (D-093; owner rulings: new mail kind `unlock_account`, forwarding-only test edits; constant-time `unlock = equation_ok & use_stored & locked` from the verifier (`verify_login_attempt` / WASM `verifyLoginAttempt`), one reset-entry write (`issueUnlock`) on every counted `login/finish` 401, issuing only on the bit and under the shared reset cap of 3/address/hour; a locked wrap record past its period counts as correct; Schnorr modes only; timing locked + correct vs locked + wrong vs active + wrong within 10%; `.wasm` +527 B gzipped (98.6% of budget)) |
 | S33 | Security docs + PQ roadmap + README | 8 | ✅ (D-094; owner rulings: extra reads = SPEC §7.2, §9.6, §10–§13, §15.2 only, NIST table in `docs/security.md`; `docs/security.md` (§2.3 statements + 12 §2.4 bullets verbatim, script check 15/15; further v0.1 limits apart; deployment checklist; rotation of `server_secret` and `ServerSetup`; NIST SP 800-63B-4 mapping), `docs/pq-roadmap.md`, README rewrite (what's new, quick start run from a fresh WSL clone: wasm ×2, install, `build-list`, demo pages and `/policy/*` 200); threat model row 1b cites ProVerif (D-089), `docs/demo.md` `build-list` step (D-092); 44 relative links resolve; open: rotation facts from SPEC, R8 to check against code; verbatim check not in CI) |
 | S34 | Passport strategy + React hook | 8 | ✅ |
-| S35 | Release v0.1.0 | 8 | ⬜ |
+| S35a | Release v0.1.0: crates, release workflow, docs (S35 split, D-096) | 8 | ✅ (D-096; owner rulings: split S35a/S35b, crates core/server/opaque only, GitHub private reporting, signed tag after R8f; names free on crates.io and npm (org `@unsaid` absent) on 2026-12-10; 0.1.0, `cargo publish --dry-run` passes from a clean clone and runs in CI; serde 1.0.229 (yanked) → 1.0.230; `release.yml` (signed-tag check, reproducible build, draft release with hashes + SRI + deterministic tarballs, crates + npm `--provenance` behind the `release` environment), `tools/release-notes.mjs`, CHANGELOG, SECURITY.md, `docs/release.md`, candidate notes for `6efaefd` (30 files, `.wasm` 303,183 B gz); workflow not yet run: nothing pushed) |
+| S35b | Release v0.1.0: npm packages | 8 | ⬜ |
 | R8 | Final full-repo review | 8 | ⬜ |
 
 ---
@@ -519,11 +520,20 @@ Next: <next card id>
 - **Do:** `passport-unsaid` strategy; `@unsaid/react` `useUnsaid()` hook; examples.
 - **Done when:** example apps run; tests pass.
 
-### S35 — Release v0.1.0
+### S35 — Release v0.1.0 (split into S35a / S35b in S35a: too big for one session, D-096)
+Every npm package was `private`, exported raw `.ts` source and linked the gitignored wasm-pack output, so npm provenance first needs a JS build for about seven packages.
+
+### S35a — Release v0.1.0: crates, release workflow, docs
 - **Spec:** §13.1, §16
 - **Read:** CI, package manifests
-- **Do:** name-clash check on npm/crates.io; signed git tag; npm provenance; `cargo publish --dry-run`; CHANGELOG; SECURITY.md disclosure policy; release notes with bundle hashes + SRI.
+- **Do:** name-clash check on npm/crates.io; `unsaid-core`, `unsaid-server`, `unsaid-opaque` publishable at 0.1.0 and `cargo publish --dry-run` (also in CI); tag-triggered release workflow (signed annotated tag on `main`, reproducible build, draft GitHub release with bundle hashes + SRI, `cargo publish`, `pnpm -r publish --provenance` behind a `release` environment); CHANGELOG; SECURITY.md disclosure policy; release notes with bundle hashes + SRI; `docs/release.md` checklist. Owner rulings: crates core/server/opaque only, GitHub private reporting, signed tag `v0.1.0` after R8f (R8 card).
 - **Done when:** dry runs pass; release checklist in docs complete.
+
+### S35b — Release v0.1.0: npm packages
+- **Spec:** §13.1, §15
+- **Read:** packages/*, circuits/policy-js, tools/blocklist (manifests + build config), `.github/workflows/release.yml`, `docs/release.md`
+- **Do:** a WASM npm package (web + node builds) replacing the `link:` dependencies for consumers; JS + `.d.ts` builds and `exports` for `@unsaid/client`, `@unsaid/server`, `@unsaid/react`, `passport-unsaid`, `@unsaid/policy-circuit`, `@unsaid/blocklist` (how the policy assets ship); drop `private`, set 0.1.0, `files`, `repository`, `publishConfig.provenance`; `@types/passport-strategy` placement (D-095); the build step in the release workflow's npm job.
+- **Done when:** `pnpm -r publish --dry-run` lists exactly the intended packages and files; the packed tarballs install into a clean directory outside the workspace and a smoke script registers + logs in with them; release checklist updated.
 
 ### R8 — Final full-repo review (new session)
 - **Scope:** whole repository

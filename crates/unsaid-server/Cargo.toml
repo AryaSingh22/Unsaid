@@ -5,10 +5,16 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
+# Published to crates.io from v0.1.0 (S35a, D-096); the release workflow publishes it on a signed tag.
+publish = true
+readme = "README.md"
+keywords = ["zero-knowledge", "password", "authentication", "schnorr", "server"]
+categories = ["cryptography", "authentication"]
 
 [dependencies]
-unsaid-core = { path = "../unsaid-core" }
+# `version` is what crates.io resolves; `path` is what the workspace builds (S35a, D-096).
+unsaid-core = { path = "../unsaid-core", version = "=0.1.0" }
 # SPEC §4 primitives, already pinned by unsaid-core. dalek: `from_uniform_bytes` for X_dummy and
 # `ConditionallySelectable` for the key choice (SPEC §10.2).
 curve25519-dalek = "4.1"

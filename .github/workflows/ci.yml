@@ -33,6 +33,11 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: cargo test
         run: cargo test --workspace --locked
+      # S35a (D-096): the three crates the release publishes must keep packaging, and building from
+      # their own tarballs (unsaid-server against the packaged unsaid-core, through cargo's local
+      # registry). Nothing is uploaded.
+      - name: cargo publish --dry-run (unsaid-core, unsaid-opaque, unsaid-server)
+        run: cargo publish --dry-run --locked -p unsaid-core -p unsaid-opaque -p unsaid-server
       # R1 M6: the core and the bindings must keep building for the browser target. A dependency
       # change once broke the wasm32 build of unsaid-core without any test noticing (D-036).
       - name: cargo check (wasm32-unknown-unknown)

@@ -10,10 +10,14 @@ members = [
 ]
 
 [workspace.package]
-version = "0.0.0"
+# v0.1.0 (S35a, D-096). One version for every member; only unsaid-core, unsaid-server and
+# unsaid-opaque override `publish` below. unsaid-wasm ships as the wasm-pack output, the blocklist
+# normalizer is a dev tool, and neither goes to crates.io.
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/AryaSingh22/Unsaid"
 publish = false
 
 # Release builds, the WASM bundle above all (D-063). Adding OPAQUE (S20a) took the gzipped .wasm
