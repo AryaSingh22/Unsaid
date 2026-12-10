@@ -12,6 +12,10 @@ release workflow (`.github/workflows/release.yml`) does that from a signed tag.
 | crates.io | `unsaid-core`, `unsaid-opaque`, `unsaid-server` | `crates` job, `cargo publish` (environment `release`) |
 | npm | every workspace package without `"private": true`, with provenance | `npm` job, `pnpm -r publish --provenance` (environment `release`). **v0.1.0 after S35a: none yet**; S35b makes the packages publishable |
 
+`docs/releases/v0.1.0-candidate.md` shows the notes `tools/release-notes.mjs` generates, from a
+clean build of the S35a commit. Those are not the release's hashes: the workflow regenerates them
+from the tag.
+
 Not published: `unsaid-wasm` on crates.io (its artifact is the wasm-pack output, owner ruling,
 D-096), `unsaid-blocklist-normalize` and `unsaid-fuzz` (dev tools), the attack lab (never deploy it).
 
