@@ -181,6 +181,22 @@ fn a_locked_legacy_record_has_no_key_and_mails_nothing() {
 }
 
 #[test]
+fn login_finished_debug_redacts_the_unlock_bit() {
+    // `Some(unlock_mail)` next to a 401 means "correct password for a locked account" (D-093).
+    let s = server();
+    register_active(&s, &ALICE);
+    lock(&s, &ALICE);
+    let out = login(&s, &ALICE);
+    assert!(out.unlock_mail.is_some());
+    let shown = format!("{out:?}");
+    assert!(shown.contains("unlock_mail: \"<redacted>\""), "{shown}");
+    assert!(
+        !shown.contains("ResetMail") && !shown.contains("Some("),
+        "{shown}"
+    );
+}
+
+#[test]
 fn unlock_mails_share_the_reset_cap_of_three_per_address_per_hour() {
     let s = server();
     register_active(&s, &ALICE);
