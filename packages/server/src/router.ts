@@ -1854,24 +1854,45 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
  */
 export function requireSession(router?: UnsaidRouter): RequestHandler {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-    const h = handles.get(router ?? req.app);
-    if (h === undefined) {
-      next(new Error("requireSession(): no unsaidRouter is mounted on this app"));
+    let session: UnsaidSession | null;
+    try {
+      session = await readSession(req, res, router);
+    } catch (e) {
+      next(e);
       return;
     }
-    const hash = sessionTokenHash(readSessionCookie(req.headers.cookie) ?? "");
-    const userId = hash === null ? null : await h.sessions.touch(hash, h.now(), h.idleMs);
-    if (userId === null) {
-      res.setHeader("Cache-Control", "no-store");
-      // A dead cookie (expired, revoked, malformed) is cleared, so the browser stops sending it
-      // and paying a store lookup per request (R2 M5). The body stays the uniform 401.
-      if (req.headers.cookie?.includes(`${SESSION_COOKIE}=`)) {
-        res.append("Set-Cookie", clearedSessionCookie());
-      }
+    if (session === null) {
       res.status(401).json({ error: "invalid_credentials" });
       return;
     }
-    req.unsaidSession = { userId };
+    req.unsaidSession = session;
     next();
   };
+}
+
+/**
+ * The request's live session (SPEC §10.5), or `null`; the lookup behind `requireSession()`, for
+ * other integrations such as `passport-unsaid` (S34). Reading it extends the session's idle
+ * deadline. On `null` it sets `Cache-Control: no-store` and clears a dead session cookie
+ * (expired, revoked, malformed; R2 M5) on `res`, and the caller answers the uniform 401 (SPEC
+ * §10.1); it never says why. Without `router` it uses the router mounted on `req.app`, and
+ * rejects if there is none.
+ */
+export async function readSession(req: Request, res: Response, router?: UnsaidRouter): Promise<UnsaidSession | null> {
+  const h = handles.get(router ?? req.app);
+  if (h === undefined) {
+    throw new Error("no unsaidRouter is mounted on this app");
+  }
+  const hash = sessionTokenHash(readSessionCookie(req.headers.cookie) ?? "");
+  const userId = hash === null ? null : await h.sessions.touch(hash, h.now(), h.idleMs);
+  if (userId === null) {
+    res.setHeader("Cache-Control", "no-store");
+    // A dead cookie is cleared, so the browser stops sending it and paying a store lookup per
+    // request (R2 M5).
+    if (req.headers.cookie?.includes(`${SESSION_COOKIE}=`)) {
+      res.append("Set-Cookie", clearedSessionCookie());
+    }
+    return null;
+  }
+  return { userId };
 }
