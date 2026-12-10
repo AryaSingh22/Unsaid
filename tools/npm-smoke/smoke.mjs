@@ -67,7 +67,8 @@ const rootHex = `0x${BLOCKLIST_ROOT.toString(16).padStart(64, "0")}`;
 step(`assets: tree.bin = root.json (${treeSha.slice(0, 16)}...), policy.json/.vk/.crs, web .wasm`);
 
 // 2. Server.
-const mongod = await MongoMemoryServer.create();
+// The first start of a freshly downloaded mongod can exceed the default 10 s (seen on WSL).
+const mongod = await MongoMemoryServer.create({ instance: { launchTimeout: 60_000 } });
 const mongo = await MongoClient.connect(mongod.getUri());
 const stores = mongoStores(mongo.db("unsaid-npm-smoke"));
 await stores.ready;
