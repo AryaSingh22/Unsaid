@@ -57,8 +57,7 @@ Out of scope:
 - limits that `docs/security.md` already documents, such as offline guessing once a Mode 1/2
   verifier leaks, or a server that changes the page it serves (SPEC §2.3, §2.4);
 - the attack lab (`apps/demo`, `/lab`) doing what it demonstrates: it is insecure on purpose
-  (legacy bcrypt login, the `insecure-demo` nonce reuse, the phishing page) and must never be
-  deployed;
+  (legacy bcrypt login, the `insecure-demo` nonce reuse, the phishing page): deploy it only as a lab with throwaway passwords, never as a real login;
 - denial of service by request volume alone, and findings that need a compromised client device
   or browser.
 

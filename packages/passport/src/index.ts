@@ -42,7 +42,8 @@ export type UnsaidVerify = (session: UnsaidSession, req: Request) => Promise<Exp
 export interface UnsaidStrategyOptions {
   /**
    * The router whose sessions count. Default: the `unsaidRouter()` mounted on the request's app
-   * (as `requireSession()` finds it); pass it when Passport runs on another app.
+   * (as `requireSession()` finds it); pass it when Passport runs on another app or when several
+   * routers are mounted on the app (the default lookup then throws, R8 M6).
    */
   readonly router?: UnsaidRouter;
   /** The name to register under. Default {@link UNSAID_STRATEGY}. */

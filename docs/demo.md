@@ -2,7 +2,8 @@
 
 The demo (`apps/demo`) is one Express server on one origin: the Unsaid endpoints under `/unsaid`, the
 register/login/`/me` pages, `/bench`, and the attack lab at `/lab` (SPEC §14). This page takes you from
-a clean clone to a running demo, the e2e tests, and a public deployment.
+a clean clone to a running demo, the e2e tests, and a public deployment. Deploy it only as a lab with
+throwaway passwords, never as a real login.
 
 > ⚠️ **Lab passwords are public.** Anyone who can open the demo can download every attack-lab account
 > (the *Breach + dictionary attack* panel) and test guesses against it, and the legacy side shows the
@@ -67,6 +68,8 @@ The e2e suite starts `pnpm dev` itself, with `UNSAID_LAB_INSECURE_DEMO=1`
 fails without it on purpose.
 
 ## 5. Public deployment (`build` + `start`)
+
+Only as a lab with throwaway passwords, never as a real login (see the warning above).
 
 ```bash
 pnpm --filter demo build      # vite build → apps/demo/dist

@@ -23,7 +23,7 @@ jobs:
     name: Rust (fmt, clippy, test)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       # The toolchain and its components come from rust-toolchain.toml.
       - name: Install pinned toolchain
         run: rustup toolchain install
@@ -110,7 +110,7 @@ jobs:
       FUZZ_TOOLCHAIN: nightly-2026-10-11
       CARGO_FUZZ_VERSION: 0.13.2
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - name: Install pinned nightly toolchain
         run: rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal
       - name: Install cargo-fuzz
@@ -124,7 +124,7 @@ jobs:
           done
       - name: Upload crash artifacts
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: fuzz-artifacts
           path: fuzz/artifacts/
@@ -133,10 +133,10 @@ jobs:
     name: WASM (wasm-pack test, web → nodejs cross-check)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - name: Install pinned toolchain
         run: rustup toolchain install
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 22
           package-manager-cache: false  # setup-node v5 caches by "packageManager" otherwise
@@ -184,7 +184,7 @@ jobs:
       # @unsaid/wasm exposes both builds (S10, D-043, D-097): the node job tests against them. Only the
       # release builds go in this artifact; the insecure-demo build has its own (R5 I4, D-074).
       - name: Upload wasm-pack output (release builds only)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: unsaid-wasm-pkg
           path: |
@@ -193,7 +193,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
       - name: Upload the insecure-demo build (attack lab e2e only, never a release artifact)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: unsaid-wasm-insecure-demo
           path: crates/unsaid-wasm/pkg/insecure-demo/
@@ -214,7 +214,7 @@ jobs:
       BB_URL: https://registry.npmjs.org/@aztec-foundation/bb-linux-x64/-/bb-linux-x64-6.0.0.tgz
       BB_TGZ_SHA256: 3e59ce03cad823ff5ba22ef0742557110d666c4d13770583cc4c97ef1052efcf
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       # The blocklist's normalize step is a Rust bin (unsaid_core::normalize_password, D-082).
       - name: Install pinned toolchain
         run: rustup toolchain install
@@ -231,8 +231,9 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Toolchain versions
         run: nargo --version && bb --version
-      - uses: pnpm/action-setup@v4 # version from package.json "packageManager"
-      - uses: actions/setup-node@v5
+      # pnpm version: package.json "packageManager"
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 22
           cache: pnpm
@@ -262,7 +263,7 @@ jobs:
       - name: Browser proof verified in Node (Playwright)
         run: pnpm --filter @unsaid/policy-circuit e2e
       - name: Upload tree.bin (for the node job)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: blocklist-tree
           path: tools/blocklist/out/tree.bin
@@ -278,14 +279,14 @@ jobs:
     # built by the circuits job (R7 I3).
     needs: [wasm, circuits]
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - name: Download wasm-pack output
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: unsaid-wasm-pkg
           path: crates/unsaid-wasm/pkg/
       - name: Download tree.bin
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: blocklist-tree
           path: tools/blocklist/out/
@@ -293,8 +294,9 @@ jobs:
         run: |
           want=$(node -p 'require("./tools/blocklist/root.json").treeSha256')
           echo "$want  tools/blocklist/out/tree.bin" | sha256sum -c -
-      - uses: pnpm/action-setup@v4 # version from package.json "packageManager"
-      - uses: actions/setup-node@v5
+      # pnpm version: package.json "packageManager"
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 22
           cache: pnpm
@@ -318,14 +320,14 @@ jobs:
     runs-on: ubuntu-latest
     needs: [wasm, circuits]
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - name: Download wasm-pack output
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: unsaid-wasm-pkg
           path: crates/unsaid-wasm/pkg/
       - name: Download tree.bin
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: blocklist-tree
           path: tools/blocklist/out/
@@ -335,12 +337,13 @@ jobs:
           echo "$want  tools/blocklist/out/tree.bin" | sha256sum -c -
       # The nonce-reuse panel's build (S24, D-072); only this job downloads it (R5 I4, D-074).
       - name: Download the insecure-demo build
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: unsaid-wasm-insecure-demo
           path: crates/unsaid-wasm/pkg/insecure-demo/
-      - uses: pnpm/action-setup@v4 # version from package.json "packageManager"
-      - uses: actions/setup-node@v5
+      # pnpm version: package.json "packageManager"
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 22
           cache: pnpm
@@ -374,7 +377,7 @@ jobs:
         run: pnpm --filter demo e2e:sri
       - name: Upload Playwright report on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: playwright-results
           path: apps/demo/test-results/
@@ -400,7 +403,7 @@ jobs:
       run:
         working-directory: ${{ matrix.checkout }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           path: ${{ matrix.checkout }}
       - name: Use another CARGO_HOME (build b)
@@ -412,11 +415,12 @@ jobs:
         run: rustup toolchain install
       - name: Install wasm-pack
         run: cargo install wasm-pack --version "$WASM_PACK_VERSION" --locked
-      - uses: pnpm/action-setup@v4 # version from package.json "packageManager"
+      # pnpm version: package.json "packageManager"
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
         with:
           package_json_file: ${{ matrix.checkout }}/package.json
       # No dependency cache: each build starts clean.
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 22
           package-manager-cache: false  # setup-node v5 caches by "packageManager" otherwise
@@ -424,14 +428,14 @@ jobs:
       - name: Release build (WASM + demo + extension) and hashes
         run: bash tools/release-build.sh all
       - name: Upload hashes
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-hashes-${{ matrix.build }}
           path: ${{ matrix.checkout }}/target/release-hashes/
           if-no-files-found: error
       # Kept for a week so a mismatch can be diffed file by file.
       - name: Upload bundles
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-bundles-${{ matrix.build }}
           path: |
@@ -447,11 +451,11 @@ jobs:
     runs-on: ubuntu-latest
     needs: reproducible
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: release-hashes-a
           path: a
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: release-hashes-b
           path: b
@@ -470,8 +474,8 @@ jobs:
     name: Log-field check (SPEC §10.6)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 22
           package-manager-cache: false  # setup-node v5 caches by "packageManager" otherwise
@@ -483,7 +487,7 @@ jobs:
     env:
       CARGO_AUDIT_VERSION: 0.23.0
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - name: Install pinned toolchain
         run: rustup toolchain install
       - name: Install cargo-audit
@@ -493,8 +497,8 @@ jobs:
         run: cargo audit
       - name: cargo audit (fuzz lockfile)
         run: cargo audit --file fuzz/Cargo.lock
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v5
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 22
       - name: pnpm audit

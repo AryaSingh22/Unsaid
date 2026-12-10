@@ -7,6 +7,18 @@ break APIs, and a protocol change always gets a new protocol version (SPEC §8.1
 
 ## [Unreleased]
 
+### Changed
+
+- `@unsaid/server`: `requireSession()` and `readSession()` without a router argument (and
+  `passport-unsaid`'s `UnsaidStrategy` without `router`) now throw when several different
+  `unsaidRouter`s are mounted on the app, instead of silently using the one mounted last. Pass the
+  router explicitly in that case. `docs/security.md` §5 now says to use one router per user store.
+
+### Security
+
+- The release workflow pins every action to a commit SHA, and its npm job installs without
+  lifecycle scripts.
+
 ## [0.1.0] - 2026-12-11
 
 First release. Pre-1.0: internally reviewed (R0–R8, `docs/reviews/R0.md`–`R8.md`), no
@@ -62,7 +74,7 @@ sword policy proofs**
 - Manifest V3 browser extension that binds Schnorr proofs to the origin the browser reports.
 - WEBCAT evaluated; integration plan in `docs/code-integrity.md`.
 
-**Attack lab** (`apps/demo`, never deploy it)
+**Attack lab** (`apps/demo`; deploy it only as a lab with throwaway passwords, never as a real login)
 - Side-by-side legacy bcrypt and Unsaid logins with a network inspector; replay, breach /
   dictionary, nonce-reuse and phishing demonstrations.
 

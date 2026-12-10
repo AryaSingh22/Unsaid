@@ -48,7 +48,8 @@ pnpm --filter demo dev                        # http://localhost:5173: register,
 ```
 
 The dev server keeps everything in memory and activates new accounts without email. Tests, the
-insecure-demo build for the lab's nonce panel, and a public deployment: [docs/demo.md](docs/demo.md).
+insecure-demo build for the lab's nonce panel, and a public deployment (as a lab with throwaway
+passwords, never as a real login): [docs/demo.md](docs/demo.md).
 
 ## Development
 
