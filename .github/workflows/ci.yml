@@ -311,10 +311,12 @@ jobs:
 
   # S12's Playwright suite (register → login → /me → logout, cookie flags, no password on the
   # wire) against the demo server with an in-memory MongoDB (R2 M1, D-045).
+  # The demo server refuses to start without tools/blocklist/out/tree.bin matching root.json
+  # (S33c, D-092), so this job takes it from the circuits job, as the node job does.
   e2e:
     name: E2E (Playwright, Chromium)
     runs-on: ubuntu-latest
-    needs: wasm
+    needs: [wasm, circuits]
     steps:
       - uses: actions/checkout@v5
       - name: Download wasm-pack output
@@ -322,6 +324,15 @@ jobs:
         with:
           name: unsaid-wasm-pkg
           path: crates/unsaid-wasm/pkg/
+      - name: Download tree.bin
+        uses: actions/download-artifact@v4
+        with:
+          name: blocklist-tree
+          path: tools/blocklist/out/
+      - name: tree.bin matches root.json
+        run: |
+          want=$(node -p 'require("./tools/blocklist/root.json").treeSha256')
+          echo "$want  tools/blocklist/out/tree.bin" | sha256sum -c -
       # The nonce-reuse panel's build (S24, D-072); only this job downloads it (R5 I4, D-074).
       - name: Download the insecure-demo build
         uses: actions/download-artifact@v4
