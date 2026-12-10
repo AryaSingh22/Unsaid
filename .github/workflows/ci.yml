@@ -474,8 +474,11 @@ jobs:
         run: rustup toolchain install
       - name: Install cargo-audit
         run: cargo install cargo-audit --version "$CARGO_AUDIT_VERSION" --locked
+      # Ignores live in .cargo/audit.toml, each with its D-number and end condition (D-098).
       - name: cargo audit
         run: cargo audit
+      - name: cargo audit (fuzz lockfile)
+        run: cargo audit --file fuzz/Cargo.lock
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v5
         with:
