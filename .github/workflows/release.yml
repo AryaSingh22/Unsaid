@@ -2,8 +2,8 @@ name: Release
 
 # S35a (D-096). Runs on a pushed version tag, which the maintainer creates as a signed, annotated tag
 # on a `main` commit whose CI run is green (docs/release.md). Nothing here signs anything: the tag
-# signature is the maintainer's, crates.io and npm authenticate this workflow, and npm records
-# build provenance for it.
+# signature is the maintainer's, crates.io and npm authenticate this workflow by trusted publishing
+# (OIDC, no stored registry tokens, REL2 / D-101), and npm records build provenance for it.
 #
 #   check   → the tag is annotated, carries a signature, is on main, and matches Cargo + CHANGELOG
 #   build   → tools/release-build.sh all (the reproducible build CI double-checks), release notes
@@ -153,15 +153,24 @@ jobs:
     runs-on: ubuntu-latest
     needs: [check, build]
     environment: release
+    permissions:
+      contents: read
+      # crates.io trusted publishing (REL2, D-101): the OIDC token is exchanged for a short-lived
+      # publish token. No stored API token.
+      id-token: write
     steps:
       - uses: actions/checkout@v5
       - name: Install pinned toolchain
         run: rustup toolchain install
-      # One command, dependency order (unsaid-core before unsaid-server). An API token with the
-      # publish-new / publish-update scopes for these three crates only.
+      # Each crate's trusted publisher on crates.io names this repository, release.yml and the
+      # `release` environment. The token lasts 30 minutes; the action revokes it when the job ends.
+      - name: crates.io token (trusted publishing)
+        id: crates-auth
+        uses: rust-lang/crates-io-auth-action@v1
+      # One command, dependency order (unsaid-core before unsaid-server).
       - name: cargo publish
         env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.crates-auth.outputs.token }}
         run: cargo publish --locked -p unsaid-core -p unsaid-opaque -p unsaid-server
 
   npm:
@@ -171,7 +180,8 @@ jobs:
     environment: release
     permissions:
       contents: read
-      # npm provenance: the OIDC token that links each package to this workflow run.
+      # npm trusted publishing (REL2, D-101) and provenance: the OIDC token authenticates this
+      # workflow to npm and links each package to this run. No stored npm token.
       id-token: write
     steps:
       - uses: actions/checkout@v5
@@ -189,7 +199,8 @@ jobs:
         with:
           node-version: 22
           package-manager-cache: false  # setup-node v5 caches by "packageManager" otherwise
-          registry-url: https://registry.npmjs.org
+          # No registry-url: it would write an .npmrc with a placeholder _authToken. npm's default
+          # registry is registry.npmjs.org, and the OIDC exchange is the only credential (D-101).
       # The root postinstall links packages/wasm/{web,node} to the downloaded builds.
       - run: pnpm install --frozen-lockfile
       # S35b (D-097): out/tree.bin for @unsaid/blocklist. Deterministic; root.json must not change,
@@ -202,13 +213,21 @@ jobs:
       # a clean directory and registers + logs in with them. Nothing is published if this fails.
       - name: npm smoke test (packed tarballs, clean install)
         run: node tools/npm-smoke/run.mjs
+      # Trusted publishing needs npm >= 11.5.1; Node 22 ships npm 10. pnpm 10 packs each package
+      # itself and hands the tarball to this npm for the upload (D-101). Installed only now, so the
+      # build and the smoke test above run with the same npm as CI's TypeScript job.
+      - name: npm with trusted publishing
+        run: |
+          npm install -g npm@11.21.3
+          npm --version
       # Publishes every workspace package without "private": true, in dependency order, with
       # workspace: ranges rewritten: @unsaid/wasm, @unsaid/blocklist, @unsaid/policy-circuit,
       # @unsaid/client, @unsaid/server, @unsaid/react, passport-unsaid (docs/release.md). Each
       # package's prepack rebuilds it (tools/npm-build.mjs; @unsaid/wasm: scripts/stage.mjs copy).
+      # Authentication: each package's trusted publisher on npm (this repository, release.yml,
+      # environment `release`); npm exchanges the job's OIDC token, so no NODE_AUTH_TOKEN is set.
       - name: pnpm publish
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           NPM_CONFIG_PROVENANCE: "true"
         run: pnpm -r publish --access public --provenance --no-git-checks --report-summary
       - name: Published packages
