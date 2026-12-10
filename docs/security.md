@@ -94,8 +94,11 @@ Not in SPEC §2.4, but true of v0.1 as built:
 - **A locked account's owner may get an unlock mail.** A correct proof for a `locked` Schnorr account still gets
   the uniform 401, but the server mails an unlock (reset) link to the account's address, at most 3 reset mails
   per address per hour (§10.2, D-093). OPAQUE accounts unlock by reset only.
-- **CI has not run on recent commits** and **`cargo audit` / `pnpm audit` report advisories that are still under
-  review** (D-069, D-070). Check the status table in PLAN.md before relying on a "passes in CI" claim.
+- **Two Rust advisories are ignored by an owner ruling** (D-098): RUSTSEC-2026-0387 (`crypto-bigint` 0.5.5, used
+  only for NIST-curve arithmetic that no Unsaid build instantiates) and RUSTSEC-2026-0620 (`curve25519-dalek` 4.1.3,
+  an AVX-512 backend compiled only by nightly toolchains, never in a release or WASM build). `.cargo/audit.toml`
+  names the condition that ends each ignore. `pnpm audit` is clean.
+- **CI has not run on recent commits.** Check the status table in PLAN.md before relying on a "passes in CI" claim.
 - **The mobile performance target is unmeasured** on a real Android device; on an emulated slow CPU, bcrypt wrap
   at cost 12 takes 1.4–2.3 s ([`benchmarks.md`](benchmarks.md)).
 

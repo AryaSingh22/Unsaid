@@ -10,5 +10,10 @@
     "postinstall": "node packages/wasm/scripts/stage.mjs link",
     "test:all": "pnpm -r test",
     "typecheck:all": "pnpm -r typecheck"
+  },
+  "pnpm": {
+    "overrides": {
+      "mongodb-memory-server-core>mongodb": "^7.10.0"
+    }
   }
 }
