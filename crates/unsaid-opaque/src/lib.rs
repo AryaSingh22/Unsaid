@@ -21,6 +21,17 @@
 //! protocol-layer length window `1..=256` bytes.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
+// CLAUDE.md rule 5: this crate decodes untrusted OPAQUE messages; no panicking shortcuts outside
+// tests (as in unsaid-core, unsaid-server and unsaid-wasm; R8 M2).
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing
+    )
+)]
 
 mod client;
 mod codec;
