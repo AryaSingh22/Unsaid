@@ -14,7 +14,7 @@
 
 import { readFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -41,7 +41,9 @@ async function bundle(entry) {
   });
   const files = new Map(result.outputFiles.map((f) => [f.path.replace(/\\/g, "/"), f.contents]));
   const outputs = result.metafile.outputs;
-  const key = (path) => fileURLToPath(new URL(path, `file:///${root.replace(/\\/g, "/")}`)).replace(/\\/g, "/");
+  // Metafile paths are relative to the working directory (this package, under pnpm --filter).
+  // pathToFileURL, not `file:///${root}`: on POSIX that gives four slashes and matches nothing.
+  const key = (path) => fileURLToPath(new URL(path, pathToFileURL(root))).replace(/\\/g, "/");
   const entryOut = Object.keys(outputs).find((o) => outputs[o].entryPoint !== undefined);
   if (entryOut === undefined) throw new Error(`no entry chunk for ${entry}`);
   // The entry and its static imports, transitively.
