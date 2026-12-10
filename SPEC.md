@@ -1,7 +1,7 @@
 # Unsaid — Specification
 
-> Working name. Check for name clashes on npm/crates.io before the first publish (PLAN S35).
-> Status: v1 draft (Dec 2026). This file is the source of truth for *what* to build.
+> Names checked free on npm and crates.io on 2026-12-10 (S35a, D-096).
+> Status: v0.1.0 (Dec 2026). This file is the source of truth for *what* to build.
 > PLAN.md says *in what order*. DECISIONS.md records *why* when something here changes.
 
 ---
@@ -555,7 +555,7 @@ unsaid/
 │   ├── react/             # @unsaid/react (UnsaidProvider + useUnsaid() hook, D-095)
 │   └── wasm/              # @unsaid/wasm (the unsaid-wasm web + nodejs builds for npm, D-097)
 ├── circuits/policy/       # Noir
-├── tools/                 # migrate-bcrypt, blocklist
+├── tools/                 # migrate-bcrypt, blocklist, force-reset, npm-smoke, release and CI scripts
 ├── extension/             # MV3 extension
 ├── apps/demo/             # attack lab
 ├── formal/                # ProVerif model
