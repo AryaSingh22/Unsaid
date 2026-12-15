@@ -4,6 +4,7 @@
  * ```ts
  * const unsaid = createUnsaidClient({ baseUrl: "/unsaid", realm: "example.com" });
  * await unsaid.register({ username, email, password });
+ * // Confirm the emailed link with POST /unsaid/verify before signing in.
  * await unsaid.login({ username, password });
  * // Client-side checks of new passwords (SPEC §12.1–12.2): length, opt-in Have I Been Pwned.
  * const checked = createUnsaidClient({ realm, passwordCheck: { minLength: 15, breached: true } });

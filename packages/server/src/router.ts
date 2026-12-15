@@ -13,12 +13,10 @@
 //   `policy.requireProof`, the policy proof: present and valid for the server's `min_len`,
 //   blocklist root and the `reg_binding` of this body (400 otherwise; SPEC §9.1, §12.3, D-083;
 //   the result depends on the request only, never on an account) → a fresh
-//   verification token on every path → one `registerPending` (one read, one two-operation write
-//   on every path; unique username and email, pending replacement; D-046, D-050) → counter reset
-//   if created → one upsert of the address's registration-mail window on every path (3 per hour,
-//   all kinds; R3 I4, D-059) → if under the cap, queue exactly one mail, sent after the response
-//   (D-050) → 202 `check_email`. The outcome and the cap change only which mail (if any) is
-//   queued: never the answer, its headers or the log.
+//   verification token on every path → reserve a registration mail slot (3 per hour per
+//   recipient). With a slot, registerPending may create or replace a record and queue a
+//   mail. Otherwise match the store work without replacing any pending record (D-104).
+//   Reset counters only if created. The same 202 check_email, headers and log on all paths.
 // - `verify`: strict decode (400) → the token, strictly decoded and hashed in WASM (a bad token
 //   is 401) → one atomic `activate` (401 for an unknown, used, replaced or expired token) → 200
 //   `ok`, no session (SPEC §9.1).
@@ -142,7 +140,7 @@
 //   never changes the answer, its headers or the log line.
 // - `password/reset/complete`: strict decode with `new` validated first, KDF window included
 //   (400, token not consumed) → the token, strictly decoded and hashed in WASM (a bad token is
-//   401) → one atomic `consumeReset` (401 for an unknown, used or expired token; every other link
+//   401) → reject a Schnorr reset of an OPAQUE account (409) → one atomic `consumeReset` (401 for an unknown, used or expired token; every other link
 //   of the address dies too) → the token's record by user id (401 if gone) → compare-and-swap on
 //   its `record_rev`, setting `active` (409 if lost; the token stays consumed) → clear the
 //   counter → revoke every session of the user → 200 `ok`, no session (SPEC §9.4, OQ-22).
@@ -350,8 +348,8 @@ export interface UnsaidRouterOptions {
    * login); after that it no longer logs in and its owner must reset. Integer ≥ 1, default 180.
    */
   wrap?: { maxAgeDays?: number };
-  /** Session lifetimes (SPEC §10.5). Defaults: absolute 24 h, idle 2 h. */
-  sessions?: { absoluteSecs?: number; idleSecs?: number };
+  /** Session lifetimes (absolute 24 h, idle 2 h) and optional distinct __Host- cookie name. */
+  sessions?: { absoluteSecs?: number; idleSecs?: number; cookieName?: string };
   /**
    * `opaque_server_setup` (SPEC §7.2, §11, D-063): 128 bytes, or their base64url (171 chars),
    * from the secret store; never from the user DB. With it the router mounts the OPAQUE routes
@@ -438,6 +436,7 @@ const LEGACY_RETRY_AFTER_SECS = 1;
 
 /** What `requireSession()` needs from a router. */
 interface SessionHandle {
+  cookieName: string;
   sessions: SessionStore;
   idleMs: number;
   now: () => number;
@@ -680,13 +679,13 @@ const OPTION_KEYS = {
     "log",
     "now",
   ],
-  mail: ["verifyUrl", "resetUrl", "send"],
+  mail: ["verifyUrl", "resetUrl", "send", "timeoutMs"],
   kdf: ["default", "ceiling"],
   legacy: ["enabled", "dummyCost"],
   wrap: ["maxAgeDays"],
   rateLimit: ["ip"],
   "rateLimit.ip": ["capacity", "periodSecs"],
-  sessions: ["absoluteSecs", "idleSecs"],
+  sessions: ["absoluteSecs", "idleSecs", "cookieName"],
   policy: ["minLength", "requireProof", "blocklistRoot"],
 } as const satisfies Record<string, readonly string[]>;
 
@@ -826,6 +825,10 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
   const ipRate = options.rateLimit?.ip ?? DEFAULT_IP_RATE;
   positiveInt(ipRate.capacity, "rateLimit.ip.capacity", MAX_RATE_FIELD);
   positiveInt(ipRate.periodSecs, "rateLimit.ip.periodSecs", MAX_RATE_FIELD);
+  const cookieName = options.sessions?.cookieName === undefined ? SESSION_COOKIE : options.sessions.cookieName;
+  if (typeof cookieName !== "string" || !/^__Host-[A-Za-z0-9_-]{1,64}$/.test(cookieName)) {
+    throw new TypeError("unsaidRouter: sessions.cookieName must be a __Host- cookie name");
+  }
   const absoluteSecs = positiveInt(
     options.sessions?.absoluteSecs ?? DEFAULT_ABSOLUTE_SECS,
     "sessions.absoluteSecs",
@@ -914,7 +917,11 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
   };
 
   // Mail leaves after the response, one at a time (SPEC §10.3, D-050).
-  const mails = mailQueue(send, (reason) => emit({ event: "mail", ip: undefined }, "internal_error", { reason }));
+  const mails = mailQueue(
+    send,
+    (reason) => emit({ event: "mail", ip: undefined }, "internal_error", { reason }),
+    positiveInt(options.mail.timeoutMs ?? 15_000, "mail.timeoutMs", 300_000),
+  );
   // A failed verifier start surfaces as a 500 on each `register`, not as an unhandled rejection,
   // and is logged once with the error's class only (R7 M4): never its message, which could carry
   // a path or library detail.
@@ -946,7 +953,7 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
 
   /** The user of the request's live session (sliding its idle deadline), or the uniform 401. */
   const sessionUser = async (req: Request, c: Ctx): Promise<string> => {
-    const hash = sessionTokenHash(readSessionCookie(req.headers.cookie) ?? "");
+    const hash = sessionTokenHash(readSessionCookie(req.headers.cookie, cookieName) ?? "");
     const userId = hash === null ? null : await sessions.touch(hash, now(), idleSecs * 1000);
     if (userId === null) throw new Fault(401, "invalid_credentials", "no live session");
     c.userId = userId;
@@ -981,7 +988,7 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
       await sessions.revoke(token.hash);
       throw new Fault(401, "invalid_credentials", "record changed during authentication");
     }
-    return sessionCookie(token.value, absoluteSecs);
+    return sessionCookie(token.value, absoluteSecs, cookieName);
   };
 
   /**
@@ -1019,7 +1026,7 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
     mounted.set(parent, current === undefined || current === handle ? handle : AMBIGUOUS);
   });
 
-  const handle: SessionHandle = { sessions, idleMs: idleSecs * 1000, now };
+  const handle: SessionHandle = { sessions, cookieName, idleMs: idleSecs * 1000, now };
   handles.set(app, handle);
   mounted.set(app, handle); // routes added to the router itself find it too
 
@@ -1131,12 +1138,17 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
       updated_at: at,
     };
     decodeUserRecord(JSON.stringify(record));
-    const outcome = await users.registerPending(record, { tokenHash: token.hash, expiresAt });
-    await limits.recordRegistration(reg.username, outcome === "created");
-    // The per-recipient cap (SPEC §10.4, D-059): the same upsert on every path.
+    // Reserve delivery first. A suppressed retry must leave the last mailed link usable.
     const mayMail = await limits.takeRegistrationMail(reg.email, t);
-    // The outcome picks the mail and nothing else: same answer, headers and log line.
-    if (mayMail) mails.push(registrationMail(outcome, reg, `${verifyUrl}#t=${token.value}`, expiresAt));
+    if (mayMail) {
+      const outcome = await users.registerPending(record, { tokenHash: token.hash, expiresAt });
+      await limits.recordRegistration(reg.username, outcome === "created");
+      mails.push(registrationMail(outcome, reg, `${verifyUrl}#t=${token.value}`, expiresAt));
+    } else {
+      if (users.noteSuppressedRegistration) await users.noteSuppressedRegistration(record);
+      else await users.findByUsername(reg.username);
+      await limits.recordRegistration(reg.username, false);
+    }
     emit(c, "check_email");
     res.status(202).json({ status: "check_email" });
   }
@@ -1239,7 +1251,7 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
       }
 
       // A fresh token on every login; a session the browser already had is revoked.
-      const previous = sessionTokenHash(readSessionCookie(req.headers.cookie) ?? "");
+      const previous = sessionTokenHash(readSessionCookie(req.headers.cookie, cookieName) ?? "");
       if (previous !== null) await sessions.revoke(previous);
       const cookie = await newSessionAt(userId, verifiedRev);
       emit(c, "ok", { userId });
@@ -1486,7 +1498,7 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
         return;
       }
 
-      const previous = sessionTokenHash(readSessionCookie(req.headers.cookie) ?? "");
+      const previous = sessionTokenHash(readSessionCookie(req.headers.cookie, cookieName) ?? "");
       if (previous !== null) await sessions.revoke(previous);
       const cookie = await newSessionAt(userId, verifiedRev);
       emit(c, "ok", { userId });
@@ -1625,7 +1637,7 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
         }
         if (decision !== "done") throw new Fault(500, "internal_error", "bad onPrimaryAuthSuccess result");
 
-        const previous = sessionTokenHash(readSessionCookie(req.headers.cookie) ?? "");
+        const previous = sessionTokenHash(readSessionCookie(req.headers.cookie, cookieName) ?? "");
         if (previous !== null) await sessions.revoke(previous);
         // Bound to the revision the MAC was verified against (R3 I1).
         const cookie = await newSessionAt(userId, record.record_rev);
@@ -1812,10 +1824,21 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
    */
   async function completeReset(c: Ctx, req: Request, res: Response, tokenHash: string, next: NewCredentials): Promise<void> {
     const at = rfc3339(nowSecs());
+    // Reject a stale client or mismatched reset before using up a valid link.
+    if (!("opaque_record" in next) && options.opaqueServerSetup !== undefined) {
+      const owner = await users.findResetUser(tokenHash, at);
+      if (owner !== null && (await users.findByUserId(owner))?.mode === "opaque-v1") {
+        throw new Fault(409, "conflict", "reset requires OPAQUE");
+      }
+    }
     const userId = await users.consumeReset(tokenHash, at);
     if (userId === null) throw new Fault(401, "invalid_credentials", "unknown, used or expired reset token");
     const record = await users.findByUserId(userId);
     if (record === null) throw new Fault(401, "invalid_credentials", "reset token's account no longer exists");
+    // Recheck against the exact revision used by the compare-and-swap.
+    if (record.mode === "opaque-v1" && !("opaque_record" in next)) {
+      throw new Fault(409, "conflict", "reset requires OPAQUE");
+    }
     if (!(await users.resetCredentials(userId, record.record_rev, next, at))) {
       throw new Fault(409, "conflict", "record changed since the token was consumed");
     }
@@ -1825,7 +1848,7 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
     // No `user_id`: this is not an authentication (SPEC §10.6), as for `verify`.
     emit(c, "ok");
     // This browser's session (if any) was just revoked: clear its cookie too (R2 M5).
-    if (readSessionCookie(req.headers.cookie) !== null) res.append("Set-Cookie", clearedSessionCookie());
+    if (readSessionCookie(req.headers.cookie, cookieName) !== null) res.append("Set-Cookie", clearedSessionCookie(cookieName));
     res.status(200).json({ status: "ok" });
   }
 
@@ -1843,9 +1866,9 @@ export function unsaidRouter(options: UnsaidRouterOptions): UnsaidRouter {
   app.use(onError);
 
   app.revokeSession = async (req: Request, res: Response): Promise<void> => {
-    const hash = sessionTokenHash(readSessionCookie(req.headers.cookie) ?? "");
+    const hash = sessionTokenHash(readSessionCookie(req.headers.cookie, cookieName) ?? "");
     if (hash !== null) await sessions.revoke(hash);
-    res.append("Set-Cookie", clearedSessionCookie());
+    res.append("Set-Cookie", clearedSessionCookie(cookieName));
   };
   app.revokeAllSessions = (userId: string): Promise<number> => sessions.revokeAllForUser(userId);
   app.mailIdle = (): Promise<void> => mails.idle();
@@ -1902,14 +1925,14 @@ export async function readSession(req: Request, res: Response, router?: UnsaidRo
   if (h === AMBIGUOUS) {
     throw new Error("several unsaidRouters are mounted on this app: pass the router to requireSession() / readSession()");
   }
-  const hash = sessionTokenHash(readSessionCookie(req.headers.cookie) ?? "");
+  const hash = sessionTokenHash(readSessionCookie(req.headers.cookie, h.cookieName) ?? "");
   const userId = hash === null ? null : await h.sessions.touch(hash, h.now(), h.idleMs);
   if (userId === null) {
     res.setHeader("Cache-Control", "no-store");
     // A dead cookie is cleared, so the browser stops sending it and paying a store lookup per
     // request (R2 M5).
-    if (req.headers.cookie?.includes(`${SESSION_COOKIE}=`)) {
-      res.append("Set-Cookie", clearedSessionCookie());
+    if (req.headers.cookie?.includes(`${h.cookieName}=`)) {
+      res.append("Set-Cookie", clearedSessionCookie(h.cookieName));
     }
     return null;
   }

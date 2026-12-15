@@ -462,14 +462,13 @@ fn registration_mail_is_capped_per_address_for_every_kind() {
         assert_eq!(r.response(), unsaid_server::StatusBody::CHECK_EMAIL);
         assert_eq!(r.mail.is_some(), sent < REGISTRATION_MAILS_PER_WINDOW);
     }
-    // Verification mails for a fresh address are capped the same way, while the pending record
-    // is still replaced (D-050 rule 3).
+    // A suppressed mail must not replace the pending record.
     let mut fresh = ALICE.register_request();
     fresh.email = "fresh@example.com".into();
     for i in 0..5u32 {
         fresh.username = format!("fresh-{i}");
         let r = server.register(IP, &fresh).unwrap();
-        assert!(r.created.is_some());
+        assert_eq!(r.created.is_some(), i < REGISTRATION_MAILS_PER_WINDOW);
         assert_eq!(r.mail.is_some(), i < REGISTRATION_MAILS_PER_WINDOW);
     }
     // One second before the window ends, still capped; then mail flows again.

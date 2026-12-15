@@ -1,14 +1,15 @@
 :root {
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   line-height: 1.5;
-  color: #1a1a1a;
-  background: #fafafa;
+  color: #172b37;
+  background: #f7faf9;
 }
 body {
   margin: 0;
 }
 main {
-  max-width: 40rem;
+  max-width: 42rem;
+  overflow-wrap: anywhere;
   margin: 0 auto;
   padding: 1.5rem 1rem 3rem;
 }
@@ -26,7 +27,7 @@ nav a.active {
 form {
   display: grid;
   gap: 0.75rem;
-  max-width: 22rem;
+  max-width: 26rem;
 }
 label {
   display: grid;
@@ -94,7 +95,7 @@ main.wide {
 }
 .lab-columns {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(20rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
   gap: 1rem;
   align-items: start;
 }
@@ -168,7 +169,7 @@ main.wide {
 }
 .breach-summary {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
   gap: 1rem;
   align-items: start;
 }
@@ -239,4 +240,56 @@ dl.capture dd {
 }
 .lab-terms dd {
   margin: 0.15rem 0 0 1rem;
+}
+
+.demo-notice {
+  margin-block: 1rem;
+  padding: 0.85rem 1rem;
+  border-left: 4px solid #9b620c;
+  background: #fff4dc;
+  color: #654007;
+  font-size: 0.93rem;
+}
+h1, h2, h3 {
+  line-height: 1.2;
+  letter-spacing: -0.025em;
+}
+a { color: #00695f; text-underline-offset: 0.2em; }
+nav { gap: 0.4rem; }
+nav a {
+  padding: 0.5rem 0.65rem;
+  border-radius: 0.4rem;
+  text-transform: capitalize;
+  text-decoration: none;
+}
+nav a:hover, nav a.active { background: #dcefe9; }
+nav a:hover { text-decoration: underline; }
+input, select, button {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid #85989b;
+  border-radius: 0.4rem;
+  background: white;
+  color: inherit;
+}
+input:not([type="checkbox"]), select, button { min-height: 2.75rem; }
+button {
+  padding-inline: 1rem;
+  font-weight: 600;
+  border-color: #09665f;
+  color: #09665f;
+}
+button[type="submit"]:first-of-type, button:hover:enabled {
+  background: #09665f;
+  color: white;
+}
+button:disabled { cursor: default; opacity: 0.65; }
+:focus-visible { outline: 3px solid #1561b0; outline-offset: 3px; }
+form, label, .lab-columns > *, .breach-summary > * { min-width: 0; }
+.lab-side .buttons, .inspector-head { flex-wrap: wrap; }
+@media (max-width: 32rem) {
+  th, td { padding: 0.3rem; font-size: 0.85rem; }
+  table { table-layout: fixed; width: 100%; }
+  input, select { font-size: 1rem; }
 }

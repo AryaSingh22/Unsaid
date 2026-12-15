@@ -55,7 +55,7 @@ async function register(a: { username: string; password: string }, mode: "schnor
   await form.getByLabel("Password").fill(a.password);
   await form.getByLabel("Mode (for Register)").selectOption(mode);
   await form.getByRole("button", { name: "Register", exact: true }).click();
-  await expect(form.getByTestId("status")).toContainText("Registered.");
+  await expect(form.getByTestId("status")).toContainText("Registration request accepted");
 }
 
 async function extensionLogin(panel: Locator, a: { username: string; password: string }): Promise<void> {
@@ -92,7 +92,7 @@ test("extension login works on the real origin; web-unbound is refused when bind
   expect(finishes.map((b) => b["client_binding"])).toEqual([realBinding, undefined]);
 
   // The extension's login created a session (the plain one, refused, did not replace it).
-  const me = await page.evaluate(async () => (await fetch("/api/me")).status);
+  const me = await page.evaluate(async () => (await fetch("/lab/api/me")).status);
   expect(me).toBe(200);
 });
 
@@ -101,7 +101,7 @@ test("a proof made on a phishing origin is refused by the real server; the lab s
   await page.goto("/lab");
   await register(a, "schnorr-v1");
   // `register` logs nobody in; make sure no earlier session hides the outcome.
-  await page.evaluate(async () => void (await fetch("/api/logout", { method: "POST" })));
+  await page.evaluate(async () => void (await fetch("/lab/api/logout", { method: "POST" })));
 
   const panel = page.getByRole("region", { name: "Phishing" });
   const phishOrigin = (await panel.getByTestId("ext-phish-origin").innerText()).replace(/\/lab\/phish-frame$/, "");
@@ -122,7 +122,7 @@ test("a proof made on a phishing origin is refused by the real server; the lab s
   // Honest about what is lost: the fake page saw the password.
   await expect(frame.getByTestId("frame-captured")).toContainText("the binding protects the proof, not the password");
 
-  const me = await page.evaluate(async () => (await fetch("/api/me")).status);
+  const me = await page.evaluate(async () => (await fetch("/lab/api/me")).status);
   expect(me).toBe(401);
   await test.info().attach("phishing-extension-mode", { body: await panel.screenshot(), contentType: "image/png" });
 });

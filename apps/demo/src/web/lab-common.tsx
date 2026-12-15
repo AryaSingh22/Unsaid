@@ -17,7 +17,7 @@ import { DEMO_REALM, LEGACY_BASE, UNSAID_LAB_BASE } from "../shared/config";
  * modified client can prove a different, compliant password than the one behind `X` (SPEC §12.4).
  * The proof catches honest-client bugs and makes the policy auditable, not tamper-proof.
  * The register page's router (`/unsaid`) requires the proof (S33c), so the lab's clients talk to
- * `UNSAID_LAB_BASE`, the same deployment without it: the client that skips the proof.
+ * `UNSAID_LAB_BASE`, the isolated lab deployment without it: the client that skips the proof.
  */
 
 /** The lab's Unsaid client: registers Schnorr accounts, logs in any kind. */
@@ -93,10 +93,7 @@ export function randomHex(n: number): string {
   return crypto.getRandomValues(new Uint8Array(n)).reduce((s, b) => s + b.toString(16).padStart(2, "0"), "");
 }
 
-/**
- * A throwaway address for a lab registration: the lab asks only for a name and a password. Its
- * form (`LAB_EMAIL_PATTERN`) is what lets the breach dump pick out lab accounts (D-071).
- */
+/** An artificial address for the lab store. */
 export function labEmail(): string {
   return `lab-${randomHex(6)}@example.com`;
 }

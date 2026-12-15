@@ -784,3 +784,23 @@ Context: D-100 left open "an independent rebuild from the tag". The release run 
 Decision / record: (1) **Source:** `git tag -v v0.1.0` in the owner's repository: good signature, ED25519 key `SHA256:mDMTjLb9N9Nz0Z88uY5gs2tPmFQej+2M/1J3sAgkhf8` (D-100). A fresh `git clone --branch v0.1.0 https://github.com/AryaSingh22/Unsaid.git` into a new directory in WSL2 Ubuntu (kernel 6.6.87.2-microsoft-standard-WSL2) resolves the tag to the same object `43112067340b542bf9f91a62c729f1024b81f88c` and to `c889977f632b4d81f87c9ea8ed50b9364c59b6b6`, clean tree. (2) **Build:** new, empty `CARGO_HOME` and pnpm store (`npm_config_store_dir`) in that directory; rustc/cargo 1.99.0 from the tag's `rust-toolchain.toml`, wasm-pack 0.15.1, Node 22.17.0, pnpm 10.32.0. `tools/release-build.sh all` run straight after the clone stopped at the demo bundle (`vite: not found`, no `node_modules`), after the WASM packages had built: the script expects an installed workspace. After `git clean -xdf`, `pnpm install --frozen-lockfile` and the same script, unchanged, it exited 0 ("30 files → target/release-hashes/SHA256SUMS, integrity.json"). (3) **Comparison** with the release assets downloaded from GitHub: `SHA256SUMS` identical (`cmp`), file sha256 `7079ad9300367ffd3fc18aa204a8f4db1626e6e8d77a2ff51b352ce1b6af059f` (= D-099 = D-100), 30 lines, release `.wasm` `ae3b48cf3d9b146cd5e0a8d295018ebadec817f5ec364ceab9f98d4eab75bcf0`, 684,302 B; `integrity.json` identical, sha256 `59677d5874cbe5eeee62c30cfdb0bd1707d348af5f54ac0d3c186fe9c48f4c24`, also the digest GitHub reports for the asset. (4) **Shipped tarballs:** the four `unsaid-*-v0.1.0.tar.gz` assets, each extracted under its path prefix, hold exactly the 30 files listed and pass `sha256sum -c SHA256SUMS`, so the files people download are the files that were rebuilt.
 Alternatives: rebuilding from the owner's working tree (not from the tag); reusing the existing `~/.cargo` registry cache and pnpm store (less independent of earlier builds); patching `release-build.sh` to install dependencies itself (a code change, outside a record-only session).
 Consequences: v0.1.0's GitHub release bundles are reproducible from the signed tag. **Limits:** the rebuild ran on the owner's machine, in the same WSL distro and with the same rustup toolchain install, wasm-pack, Node and pnpm binaries as D-099's builds, so it is independent of GitHub's runner and of the working tree, not of the owner. A rebuild on another person's machine remains optional. Not compared: the npm tarballs and the `.crate` files (their provenance and registry signatures were checked in D-100). Follow-up: the `pnpm install --frozen-lockfile` prerequisite should be stated wherever the rebuild steps are documented; this session did not read `docs/release.md` or the script to check whether they already say so. Open from D-101 (3): the owner's registry settings.
+
+## D-104 — Product review follow-up, 2026-12-15
+
+The default browser client uses the existing `login/start` mode discovery before completing a reset.
+It discards the challenge and preserves OPAQUE. This costs one extra IP-bucket request. An intentionally
+OPAQUE client can still upgrade Schnorr. The Express router checks for an incompatible reset before
+consumption when OPAQUE is configured and rechecks against the revision used for replacement.
+The Schnorr-only Rust reference reset also refuses to replace an OPAQUE record.
+Older clients attempting conversion receive a conflict. This supersedes D-064 for downgrades.
+No transcript, serialized credential, reset fragment, or protocol payload changes.
+
+Reserve the per-address mail slot before replacement. Suppressed retries leave the last pending
+signup intact (supersedes D-059). MongoDB matches the read and bulk-write shape on the capped path.
+A store failure after reservation can use a slot. The mail queue bounds each adapter call and signals
+cancellation. Delivery remains best effort until the application hands mail to durable infrastructure.
+
+The two lab routers share a dedicated store prefix and cookie, separate from normal demo accounts.
+Existing mixed collections are never promoted to public lab data. Activation follows the store.
+The default session cookie and routes for ordinary apps are unchanged. Demo email availability and
+automatic activation are deployment settings, independent of the supplied account.

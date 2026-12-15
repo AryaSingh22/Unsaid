@@ -120,6 +120,8 @@ export interface UserStore {
    * path, and every path writes (same durability wait). Taken paths leave the record unchanged.
    */
   registerPending(record: UserRecordDoc, pending: PendingVerification): Promise<RegisterOutcome>;
+  /** Match registration work when mail is capped, without changing credentials or pending links. */
+  noteSuppressedRegistration?(record: UserRecordDoc): Promise<void>;
   /**
    * Email verification (SPEC §9.1), one atomic step: the `pending_verification` record holding
    * `tokenHash`, if its deadline is after `now` (RFC 3339), becomes `active`, `record_rev` + 1,

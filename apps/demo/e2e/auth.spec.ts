@@ -23,7 +23,7 @@ async function register(page: Page, a: { username: string; email: string; passwo
   await page.getByLabel("Email").fill(a.email);
   await page.getByLabel("Password").fill(a.password);
   await page.getByRole("button", { name: "Register" }).click();
-  await expect(page.getByTestId("status")).toContainText("Check your email");
+  await expect(page.getByTestId("status")).toContainText("Registration request accepted");
 }
 
 async function login(page: Page, username: string, password: string): Promise<void> {

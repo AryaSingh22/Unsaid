@@ -23,7 +23,7 @@ async function submit(form: Locator, button: "Register" | "Log in", a: { usernam
 async function registerAndLogIn(page: Page, side: "Legacy login" | "Unsaid login", a: { username: string; password: string }): Promise<void> {
   const form = page.getByRole("form", { name: side });
   await submit(form, "Register", a);
-  await expect(form.getByTestId("status")).toContainText("Registered.");
+  await expect(form.getByTestId("status")).toContainText(side === "Legacy login" ? "Registered." : "Registration request accepted");
   await submit(form, "Log in", a);
   await expect(form.getByTestId("status")).toContainText("Logged in.");
 }
@@ -82,6 +82,10 @@ test("the dictionary attack cracks weak bcrypt and Schnorr records; OPAQUE recor
 
   await panel.getByRole("button", { name: "Dump DB" }).click();
   await expect(panel.getByTestId("breach-dump").getByTestId("status")).toContainText("Dumped");
+
+  await page.setViewportSize({ width: 320, height: 740 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  await page.setViewportSize({ width: 1280, height: 720 });
 
   // The dump is what the database holds for these records, and nothing else.
   const dump = JSON.parse(await panel.getByTestId("breach-dump-json").textContent() ?? "{}") as {
@@ -149,19 +153,19 @@ test("the dictionary attack cracks weak bcrypt and Schnorr records; OPAQUE recor
 test("the dump holds only lab accounts and refuses a foreign Origin or a GET", async ({ page, request }) => {
   // An account made on the ordinary register page, with its own address. That page enforces the
   // password policy (SPEC §12.1, S31): the lab's weak victim password is refused there, so the
-  // account gets a compliant one (the dump filter goes by address, D-071, not by password).
+  // account gets a compliant one (even an address shaped like a lab address stays private).
   const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
   await page.goto("/register");
   await page.getByLabel("Username").fill(`e2e-${id}`);
-  await page.getByLabel("Email").fill(`e2e-${id}@example.com`);
+  await page.getByLabel("Email").fill("lab-001122334455@example.com");
   await page.getByLabel("Password").fill("sunshine");
   await page.getByRole("button", { name: "Register" }).click();
   await expect(page.getByTestId("status")).toContainText("Use at least 15 characters");
   await page.getByLabel("Username").fill(`e2e-${id}`);
-  await page.getByLabel("Email").fill(`e2e-${id}@example.com`);
+  await page.getByLabel("Email").fill("lab-001122334455@example.com");
   await page.getByLabel("Password").fill(`sunshine on ${id} all day`);
   await page.getByRole("button", { name: "Register" }).click();
-  await expect(page.getByTestId("status")).toContainText("Check your email");
+  await expect(page.getByTestId("status")).toContainText("Registration request accepted");
 
   const origin = new URL(page.url()).origin;
   const dump = await request.post("/lab/breach/dump", { headers: { Origin: origin } });

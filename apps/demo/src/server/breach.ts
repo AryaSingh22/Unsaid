@@ -7,8 +7,7 @@
  * - `legacy`: `{username, hash}` from `lab_legacy_users` (the legacy site is lab-only).
  * - `unsaid`: `{username, mode: "schnorr-v1", salt, kdf, public_key}` and
  *   `{username, mode: "opaque-v1", opaque_record}`, exactly the stored credential fields, only for
- *   records whose address is the lab's throwaway one ({@link LAB_EMAIL_PATTERN}). An account made on
- *   the ordinary register page is never dumped.
+ *   records in the dedicated lab collection. Signup emails never determine eligibility.
  *
  * The newest {@link DUMP_LIMIT} of each kind. Emails, user ids, statuses and every verification or
  * upgrade token hash stay on the server: the projection never reads them. Server secrets
@@ -22,19 +21,16 @@
 import express, { type NextFunction, type Request, type Response, type Router } from "express";
 import type { Db } from "mongodb";
 
-import { LAB_EMAIL_PATTERN } from "../shared/config.js";
+import { LAB_COLLECTION_PREFIX } from "../shared/config.js";
 import { parseDump, type Dump } from "../shared/dump.js";
 
 /** Most records of each kind (legacy, Unsaid) in one dump. */
 export const DUMP_LIMIT = 20;
 
-/**
- * The dump router, to mount at `BREACH_BASE`. `usersCollection` is `@unsaid/server`'s users
- * collection (`mongoStores`' default prefix gives `unsaid_users`); `origin` is the demo's origin.
- */
-export function breachRouter(db: Db, origin: string, usersCollection = "unsaid_users"): Router {
+/** Public export of the lab collections only. */
+export function breachRouter(db: Db, origin: string): Router {
   const legacy = db.collection("lab_legacy_users");
-  const users = db.collection(usersCollection);
+  const users = db.collection(LAB_COLLECTION_PREFIX + "users");
 
   const router = express.Router();
   router.use((req: Request, res: Response, next: NextFunction) => {
@@ -59,7 +55,7 @@ export function breachRouter(db: Db, origin: string, usersCollection = "unsaid_u
         .toArray();
       const unsaidRows = await users
         .find(
-          { email: { $regex: LAB_EMAIL_PATTERN }, mode: { $in: ["schnorr-v1", "opaque-v1"] } },
+          { mode: { $in: ["schnorr-v1", "opaque-v1"] } },
           { projection: { _id: 0, username: 1, mode: 1, salt: 1, kdf: 1, public_key: 1, opaque_record: 1 } },
         )
         .sort({ created_at: -1 })

@@ -15,14 +15,11 @@
 
 import type { PendingVerification, RegisterOutcome, UserRecordDoc, UserStore } from "@unsaid/server";
 
-import { LAB_EMAIL_PATTERN } from "../shared/config.js";
 
 /**
  * Which new records are activated without the emailed link:
  * - `all`: every one (the throwaway in-memory database, or `UNSAID_DEMO_AUTO_ACTIVATE=1`);
- * - `lab`: only the attack lab's own accounts, whose address matches `LAB_EMAIL_PATTERN`. Those
- *   accounts are public anyway (D-071), so skipping their verification loses nothing, and the lab
- *   works on any deployment while ordinary registrations still verify by mail (R5 I3, D-073);
+ * - lab: only accounts created in the isolated lab store.
  * - `none`: no record (`UNSAID_DEMO_AUTO_ACTIVATE=0`; the lab's Unsaid side then cannot log in).
  */
 export type AutoActivatePolicy = "all" | "lab" | "none";
@@ -47,17 +44,17 @@ export function autoActivatePolicy(env: Readonly<Record<string, string | undefin
   }
 }
 
-/** Whether `policy` activates a new record with this address at once. */
-export function activatesAtOnce(policy: AutoActivatePolicy, email: string): boolean {
-  return policy === "all" || (policy === "lab" && LAB_EMAIL_PATTERN.test(email));
+/** Lab membership comes from the store, never a submitted address. */
+export function activatesAtOnce(policy: AutoActivatePolicy, lab: boolean): boolean {
+  return policy === "all" || (policy === "lab" && lab);
 }
 
 /** Wraps `users` so a created record that `policy` picks is activated right away. */
-export function autoActivate(users: UserStore, policy: AutoActivatePolicy): UserStore {
-  if (policy === "none") return users;
+export function autoActivate(users: UserStore, policy: AutoActivatePolicy, lab = false): UserStore {
+  if (!activatesAtOnce(policy, lab)) return users;
   const registerPending = async (record: UserRecordDoc, pending: PendingVerification): Promise<RegisterOutcome> => {
     const outcome = await users.registerPending(record, pending);
-    if (outcome === "created" && activatesAtOnce(policy, record.email)) {
+    if (outcome === "created") {
       await users.activate(pending.tokenHash, record.created_at);
     }
     return outcome;

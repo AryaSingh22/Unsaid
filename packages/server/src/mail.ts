@@ -85,7 +85,9 @@ export interface UnsaidMailer {
    * never inside a request (SPEC §10.3). A rejection is logged without data and the mail is
    * dropped; the registrant can register again (or request another reset) to get a new link.
    */
-  send(mail: UnsaidMail): Promise<void>;
+  send(mail: UnsaidMail, signal: AbortSignal): Promise<void>;
+  /** Per-message deadline, in milliseconds. Defaults to 15 seconds. */
+  timeoutMs?: number;
 }
 
 /** Mails waiting beyond this are dropped (and logged): the queue must not grow without bound. */
@@ -100,7 +102,7 @@ export interface MailQueue {
 }
 
 /** Builds the queue over `send`. `onError` gets a fixed, data-free reason. */
-export function mailQueue(send: (mail: UnsaidMail) => Promise<void>, onError: (reason: string) => void): MailQueue {
+export function mailQueue(send: UnsaidMailer["send"], onError: (reason: string) => void, timeoutMs = 15_000): MailQueue {
   const queue: UnsaidMail[] = [];
   let draining: Promise<void> | null = null;
 
@@ -108,11 +110,22 @@ export function mailQueue(send: (mail: UnsaidMail) => Promise<void>, onError: (r
     // Start after the request's own work (the response is already on its way).
     await new Promise<void>((resolve) => setImmediate(resolve));
     for (let mail = queue.shift(); mail !== undefined; mail = queue.shift()) {
+      const controller = new AbortController();
+      let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        await send(mail);
+        const deadline = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            reject(new Error("mail timeout"));
+            controller.abort();
+          }, timeoutMs);
+        });
+        // Adapters should honor the signal. Even an unresponsive adapter cannot block the queue.
+        await Promise.race([send(mail, controller.signal), deadline]);
       } catch {
         // The error may quote the address or the link: log none of it (SPEC §10.6).
-        onError("mail send failed");
+        onError(controller.signal.aborted ? "mail send timed out" : "mail send failed");
+      } finally {
+        clearTimeout(timer);
       }
     }
     draining = null;

@@ -56,9 +56,9 @@ describe("autoActivatePolicy", () => {
 describe("autoActivate under NODE_ENV=production", () => {
   const policy = autoActivatePolicy({ NODE_ENV: "production" });
 
-  it("activates a lab-address registration at once", async () => {
+  it("activates a lab-store registration at once", async () => {
     const { store, activated } = fakeStore();
-    assert.equal(await autoActivate(store, policy).registerPending(record(LAB), pending), "created");
+    assert.equal(await autoActivate(store, policy, true).registerPending(record(LAB), pending), "created");
     assert.deepEqual(activated, ["token-hash"]);
   });
 
@@ -70,7 +70,7 @@ describe("autoActivate under NODE_ENV=production", () => {
 
   it("never activates when nothing was created", async () => {
     const { store, activated } = fakeStore("username_taken");
-    assert.equal(await autoActivate(store, policy).registerPending(record(LAB), pending), "username_taken");
+    assert.equal(await autoActivate(store, policy, true).registerPending(record(LAB), pending), "username_taken");
     assert.deepEqual(activated, []);
   });
 
@@ -80,13 +80,11 @@ describe("autoActivate under NODE_ENV=production", () => {
   });
 });
 
-describe("activatesAtOnce", () => {
-  it("matches only the lab's exact address shape under the lab policy", () => {
-    assert.equal(activatesAtOnce("lab", LAB), true);
-    assert.equal(activatesAtOnce("lab", "lab-0123456789ab@example.com.evil"), false);
-    assert.equal(activatesAtOnce("lab", "xlab-0123456789ab@example.com"), false);
-    assert.equal(activatesAtOnce("lab", ORDINARY), false);
-    assert.equal(activatesAtOnce("all", ORDINARY), true);
-    assert.equal(activatesAtOnce("none", LAB), false);
-  });
+it("uses the store even when an ordinary signup supplies a lab-shaped address", async () => {
+  const { store, activated } = fakeStore();
+  await autoActivate(store, "lab").registerPending(record(LAB), pending);
+  assert.deepEqual(activated, []);
+  assert.equal(activatesAtOnce("lab", true), true);
+  assert.equal(activatesAtOnce("all", false), true);
+  assert.equal(activatesAtOnce("none", true), false);
 });

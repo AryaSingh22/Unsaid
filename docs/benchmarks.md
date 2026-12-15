@@ -12,6 +12,21 @@ Mode 3 uses the same parameters as OPAQUE's key-stretching function (SPEC §11).
 | OPAQUE login server cost: measured and published | **1.33 ms** per login in WASM (start 1.25 ms + finish 0.07 ms); 248 µs native. Published below (S21) ✅ |
 | WASM bundle (gzipped, no circuits) ≤ 300 KB | 268.3 kB (Vite build, default gzip); 262 748 B at gzip -9 (`pnpm --filter @unsaid/client size`, S11) ✅ (S11, before OPAQUE). With OPAQUE (S20a) the gzipped `.wasm` is about 292 KB (D-063, root `Cargo.toml`) |
 
+## Browser policy proof
+
+The [policy circuit measurements](../circuits/policy/README.md) from 10 December 2026
+used Chromium on a Ryzen 5 5600H and `pnpm --filter @unsaid/policy-circuit e2e`.
+For a single prover thread the first proof took 2.3–2.8 seconds and a warm proof took
+1.43–1.49 seconds. The four-thread isolated test took 1.8–1.9 seconds cold and
+0.91–1.00 seconds warm. The demo uses one thread.
+
+The first proof loads the prover, compiles WASM and fetches the 6.4 MB blocklist tree,
+1.05 MB CRS and 54 KB circuit from a local server. A warm measurement reuses a worker.
+These are circuit measurements. The demo starts a new worker for each submission to
+support cancellation. Actual registration also includes network time, key derivation
+and server verification. Ordinary login loads no policy prover. Real phone measurements
+are still pending.
+
 ## Mode 1 vs Mode 3 vs bcrypt (S21)
 
 Recorded 2026-12-09 on the S12 machine (Windows 11, AMD Ryzen 5 5600H, 7.4 GiB RAM, on mains

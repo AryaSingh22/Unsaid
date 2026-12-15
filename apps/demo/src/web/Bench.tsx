@@ -4,7 +4,7 @@
  * server (Mode 3's server answers from inside the page, untimed).
  */
 
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { DEFAULT_KDF } from "@unsaid/client";
 
 import { BENCH_MODES, PHASES, benchMode, loadWasm, runOnce, type BenchMode, type BenchSample } from "./bench-core";
@@ -19,9 +19,13 @@ type State =
   | { kind: "error" };
 
 /** Runs the benchmark in a Web Worker, like `@unsaid/client` does. */
-function runInWorker(mode: BenchMode, runs: number, onSample: (s: BenchSample) => void): Promise<number> {
+function runInWorker(mode: BenchMode, runs: number, signal: AbortSignal, onSample: (s: BenchSample) => void): Promise<number> {
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL("./bench.worker.ts", import.meta.url), { type: "module", name: "bench" });
+    signal.addEventListener("abort", () => {
+      worker.terminate();
+      reject(signal.reason);
+    }, { once: true });
     let wasmLoadMs = 0;
     worker.addEventListener("message", (event: MessageEvent) => {
       const m = event.data as { kind: string; wasmLoadMs?: number; sample?: BenchSample };
@@ -44,11 +48,13 @@ function runInWorker(mode: BenchMode, runs: number, onSample: (s: BenchSample) =
 }
 
 /** Runs the benchmark on the main thread (blocks the page between paints). */
-async function runOnMain(mode: BenchMode, runs: number, onSample: (s: BenchSample) => void): Promise<number> {
+async function runOnMain(mode: BenchMode, runs: number, signal: AbortSignal, onSample: (s: BenchSample) => void): Promise<number> {
   const wasmLoadMs = await loadWasm();
+  signal.throwIfAborted();
   runOnce(mode);
   for (let i = 0; i < runs; i++) {
     await new Promise((r) => setTimeout(r, 0));
+    signal.throwIfAborted();
     onSample(runOnce(mode));
   }
   return wasmLoadMs;
@@ -88,18 +94,31 @@ export function Bench(): ReactNode {
   const [mode, setMode] = useState<BenchMode>("schnorr-v1");
   const [state, setState] = useState<State>({ kind: "idle" });
 
+  const job = useRef<AbortController | null>(null);
+  const running = state.kind === "running";
+  useEffect(() => () => job.current?.abort(), []);
+
   const start = async (): Promise<void> => {
+    if (job.current && !job.current.signal.aborted) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    job.current = controller;
     const samples: BenchSample[] = [];
     setState({ kind: "running", done: 0 });
     const onSample = (s: BenchSample): void => {
+      if (signal.aborted) return;
       samples.push(s);
       setState({ kind: "running", done: samples.length });
     };
     try {
-      const wasmLoadMs = thread === "worker" ? await runInWorker(mode, runs, onSample) : await runOnMain(mode, runs, onSample);
+      const run = thread === "worker" ? runInWorker : runOnMain;
+      const wasmLoadMs = await run(mode, runs, signal, onSample);
+      if (signal.aborted) return;
       setState({ kind: "done", mode, thread, samples, wasmLoadMs });
     } catch {
-      setState({ kind: "error" });
+      if (!signal.aborted) setState({ kind: "error" });
+    } finally {
+      if (job.current === controller) job.current = null;
     }
   };
 
@@ -125,6 +144,7 @@ export function Bench(): ReactNode {
         <label>
           Runs
           <input
+            disabled={running}
             name="runs"
             type="number"
             min={1}
@@ -135,7 +155,7 @@ export function Bench(): ReactNode {
         </label>
         <label>
           Mode
-          <select name="mode" value={mode} onChange={(e) => setMode(benchMode(e.target.value))}>
+          <select disabled={running} name="mode" value={mode} onChange={(e) => setMode(benchMode(e.target.value))}>
             {BENCH_MODES.map((m) => (
               <option key={m} value={m}>
                 {PHASES[m].title}
@@ -145,14 +165,19 @@ export function Bench(): ReactNode {
         </label>
         <label>
           Thread
-          <select name="thread" value={thread} onChange={(e) => setThread(e.target.value === "main" ? "main" : "worker")}>
+          <select disabled={running} name="thread" value={thread} onChange={(e) => setThread(e.target.value === "main" ? "main" : "worker")}>
             <option value="worker">Web Worker (as the client)</option>
             <option value="main">Main thread</option>
           </select>
         </label>
-        <button type="submit" disabled={state.kind === "running"}>
+        <button type="submit" disabled={running}>
           Run
         </button>
+        {running && (
+          <button type="button" onClick={() => { job.current?.abort(); setState({ kind: "idle" }); }}>
+            Cancel
+          </button>
+        )}
       </form>
 
       {state.kind === "running" && (
@@ -163,6 +188,7 @@ export function Bench(): ReactNode {
       {state.kind === "error" && <p className="error">The benchmark failed.</p>}
       {state.kind === "done" && summary !== null && (
         <div data-testid="bench-result">
+          <h2>{PHASES[state.mode].title} · {state.thread} · {state.samples.length} runs</h2>
           <table>
             <thead>
               <tr>

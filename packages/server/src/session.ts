@@ -36,13 +36,13 @@ export function sessionTokenHash(value: string): string | null {
  * The session cookie value of a `Cookie` header, or `null` if it is absent or present more than
  * once (ambiguous: refuse rather than guess).
  */
-export function readSessionCookie(header: string | undefined): string | null {
+export function readSessionCookie(header: string | undefined, name = SESSION_COOKIE): string | null {
   if (header === undefined) return null;
   let found: string | null = null;
   for (const part of header.split(";")) {
     const eq = part.indexOf("=");
     if (eq < 0) continue;
-    if (part.slice(0, eq).trim() !== SESSION_COOKIE) continue;
+    if (part.slice(0, eq).trim() !== name) continue;
     if (found !== null) return null;
     found = part.slice(eq + 1).trim();
   }
@@ -50,11 +50,11 @@ export function readSessionCookie(header: string | undefined): string | null {
 }
 
 /** `Set-Cookie` for a new session. */
-export function sessionCookie(value: string, maxAgeSecs: number): string {
-  return `${SESSION_COOKIE}=${value}; Path=/; Max-Age=${maxAgeSecs}; HttpOnly; Secure; SameSite=Lax`;
+export function sessionCookie(value: string, maxAgeSecs: number, name = SESSION_COOKIE): string {
+  return `${name}=${value}; Path=/; Max-Age=${maxAgeSecs}; HttpOnly; Secure; SameSite=Lax`;
 }
 
 /** `Set-Cookie` that deletes the session cookie. */
-export function clearedSessionCookie(): string {
-  return `${SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax`;
+export function clearedSessionCookie(name = SESSION_COOKIE): string {
+  return `${name}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax`;
 }

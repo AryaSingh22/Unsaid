@@ -36,7 +36,7 @@ The last step builds `tools/blocklist/out/tree.bin` (gitignored, needs `cargo`),
 register page's policy proof. The demo serves it at `/policy/tree.bin` and refuses to start without a `tree.bin`
 that matches the committed blocklist root; it then prints this command (D-092).
 
-Optional, for the lab's *Nonce reuse* panel only: the deliberately broken build that reuses one
+Optional for ordinary development and required for the full browser suite: the deliberately broken build that reuses one
 Schnorr nonce (D-072). It is never a release artifact, and the demo leaves it out unless you opt in
 with `UNSAID_LAB_INSECURE_DEMO=1` (§6).
 
@@ -55,10 +55,33 @@ server setup per run, and Vite's dev middleware. Every new registration is activ
 without email verification. For the *Nonce reuse* panel, build the insecure-demo WASM (§2) and start
 with `UNSAID_LAB_INSECURE_DEMO=1 pnpm --filter demo dev`.
 
+### Verification and recovery
+
+The banner reports whether data survives a restart and whether mail is configured. To try
+the full email flow locally, run these commands from the repository root in a POSIX shell.
+
+```bash
+docker compose up -d mailpit
+MAILPIT_URL=http://localhost:8025 UNSAID_DEMO_AUTO_ACTIVATE=lab pnpm --filter demo dev
+```
+
+Open [Mailpit](http://localhost:8025) locally for verification and reset links. Keep this test
+inbox private. The demo hides the reset request form without mail and disables ordinary signup
+if verification is required but mail is unavailable. Automatic activation suppresses obsolete
+verification links. Delivery can still fail if the configured Mailpit service is down.
+
+The lab uses its own `unsaid_lab_` collections, `__Host-unsaid_lab` cookie and `/lab/api/me`
+and `/lab/api/logout` endpoints. Regular demo accounts use `unsaid_` collections and the
+standard session cookie. Existing mixed databases are left untouched. Use a new `MONGO_DB`
+for a fresh evaluation and recreate disposable lab accounts. Never copy old mixed records
+into the lab collections, which supply the public exercise data.
+
 ## 4. Tests
 
 ```bash
 pnpm -r test                                          # unit tests, every package
+bash crates/unsaid-wasm/scripts/build-insecure-demo.sh --locked
+pnpm --filter @unsaid/extension build
 pnpm --filter demo exec playwright install chromium   # once
 pnpm --filter demo exec playwright test               # e2e, on port 5199
 ```
@@ -66,6 +89,15 @@ pnpm --filter demo exec playwright test               # e2e, on port 5199
 The e2e suite starts `pnpm dev` itself, with `UNSAID_LAB_INSECURE_DEMO=1`
 (`playwright.config.ts`). `e2e/lab-nonce-phishing.spec.ts` needs the insecure-demo build from §2 and
 fails without it on purpose.
+
+If the parallel server tests time out on a small machine, run this sequence instead
+of `pnpm -r test`. Run the browser suite separately after both passes finish.
+
+```bash
+pnpm --filter '!@unsaid/server' -r --workspace-concurrency=1 test
+pnpm --filter @unsaid/server exec vitest run --maxWorkers=1
+pnpm --filter @unsaid/server exec vitest run --config vitest.timing.config.ts
+```
 
 ## 5. Public deployment (`build` + `start`)
 
@@ -89,8 +121,8 @@ Environment for a public deployment (all read by `apps/demo/src/server/main.ts`)
 | `MONGO_URL` | a MongoDB to keep data across restarts. Without it an in-memory MongoDB starts and everything is lost on restart. |
 | `UNSAID_SERVER_SECRET` | base64url of 32 random bytes. Required with `MONGO_URL`. |
 | `UNSAID_OPAQUE_SERVER_SETUP` | base64url of a 128-byte OPAQUE server setup (`generateOpaqueServerSetup()` from `@unsaid/server`). Required with `MONGO_URL`. Keep it secret and never change it: every OPAQUE record depends on it. |
-| `UNSAID_DEMO_AUTO_ACTIVATE` | Leave unset. In production (or with `MONGO_URL`) the default is `lab`: the attack lab's own accounts (`lab-<12 hex>@example.com`, public anyway) are activated at once, so the lab works, and accounts made on `/register` verify by mail (D-073). `1` activates every registration; `0` none (the lab's Unsaid side then cannot log in). |
-| `MAILPIT_URL` | optional: a Mailpit address to deliver verification and reset mail to. Without it, mail is dropped, so ordinary registrations on `/register` can never be verified. |
+| `UNSAID_DEMO_AUTO_ACTIVATE` | Leave unset. In production (or with `MONGO_URL`) the default is `lab`: accounts created in the dedicated lab store are activated at once, so the lab works, and accounts made on `/register` verify by mail (D-073). `1` activates every registration; `0` none (the lab's Unsaid side then cannot log in). |
+| `MAILPIT_URL` | optional: a Mailpit address to deliver verification and reset mail to. Without it, email recovery is disabled and ordinary registration requires auto-activation. |
 
 Behind a reverse proxy, every visitor shares the proxy's address for the per-IP rate limits: the
 demo server does not set Express's `trust proxy`.

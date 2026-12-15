@@ -343,7 +343,12 @@ class MongoUserStore implements UserStore {
    * replaced (none on a taken path) and then inserts the new record (created) or stamps
    * `last_register_attempt` on the record that blocked it (taken).
    */
-  private async registerOnce(record: UserRecordDoc, pending: PendingVerification): Promise<RegisterOutcome> {
+  async noteSuppressedRegistration(record: UserRecordDoc): Promise<void> {
+    await this.ready;
+    await this.registerOnce(record, null);
+  }
+
+  private async registerOnce(record: UserRecordDoc, pending: PendingVerification | null): Promise<RegisterOutcome> {
     const now = new Date(record.created_at);
     const rows = await this.col
       .find(
@@ -366,6 +371,14 @@ class MongoUserStore implements UserStore {
       outcome = "username_taken";
     }
     const stamp = { last_register_attempt: record.created_at };
+    if (pending === null) {
+      // Same indexed read and two writes as an unavailable name. No upsert or removal.
+      await this.col.bulkWrite([
+        { deleteMany: { filter: { _id: { $in: [] }, status: PENDING } } },
+        { updateOne: { filter: { email: record.email }, update: { $set: stamp } } },
+      ]);
+      return "email_taken"; // Ignored by noteSuppressedRegistration.
+    }
     let write: AnyBulkWriteOperation<UserRow>;
     if (outcome === "created") {
       write = {

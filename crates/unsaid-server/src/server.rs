@@ -285,9 +285,9 @@ where
     ///
     /// Takes a token from `client`'s `register` bucket first. Then validates the request
     /// (username and email normalization, KDF window; `salt` and `public_key` were strictly
-    /// decoded with the body), draws a verification token, and makes **one**
-    /// [`UserStore::register_pending`] call and one [`RateLimiter::record_registration`] call,
-    /// on every path. Every path returns `Ok` with the same response and exactly one mail
+    /// decoded with the body), draws a verification token and reserves a mail slot.
+    /// A capped request leaves pending records intact. The response stays uniform.
+    /// Only requests with a slot can write a pending record and queue mail
     /// (D-050): the verification link if the record was stored, otherwise "account exists" or
     /// "username taken", always to the request's email.
     ///
@@ -340,15 +340,21 @@ where
             created_at: now,
             updated_at: now,
         };
+        // A capped retry must not replace the pending record behind the last mailed link.
+        if !self.limiter.take_registration_mail(&email, now)? {
+            self.users.find_by_username(&username)?;
+            self.limiter.record_registration(&username, false)?;
+            return Ok(Registration {
+                created: None,
+                mail: None,
+            });
+        }
         let outcome = self.users.register_pending(record, pending, now)?;
         let created = (outcome == RegisterOutcome::Created).then_some(user_id);
         // A new record starts with a clean counter (SPEC §10.4 M14); a taken name resets nothing.
         self.limiter
             .record_registration(&username, created.is_some())?;
-        // The per-recipient cap (SPEC §10.4, D-059): one update on every path; over the cap the
-        // mail is dropped (the token is wiped with it) and the answer is unchanged.
-        let send = self.limiter.take_registration_mail(&email, now)?;
-        let mail = send.then(|| match outcome {
+        let mail = Some(match outcome {
             RegisterOutcome::Created => RegistrationMail::Verify {
                 to: email,
                 username,
@@ -860,6 +866,10 @@ where
             .users
             .find_by_user_id(&user_id)?
             .ok_or(AuthFault::ResetAccountGone)?;
+        // This native flow only creates Schnorr credentials.
+        if record.mode == RecordMode::OpaqueV1 {
+            return Err(ServerError::Conflict);
+        }
         if !self
             .users
             .reset_credentials(&user_id, record.record_rev, &new, now)?

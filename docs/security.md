@@ -6,8 +6,8 @@ does not, how to deploy it safely and how to rotate its secrets. The reasoning b
 normative: where this guide and SPEC disagree, SPEC wins and the gap is a bug to report
 ([SECURITY.md](../SECURITY.md)). Section signs (§) below refer to SPEC.md.
 
-> **Status:** pre-release (v0.1 in progress). Unsaid has had internal reviews (`docs/reviews/R0.md`…`R7.md`)
-> and a symbolic ProVerif model of the Mode 1/2 login (`formal/`), but **no external audit**. Do not protect
+> **Status:** v0.1.0 released, pre-1.0. Internal reviews run from [R0](reviews/R0.md) through [R8](reviews/R8.md).
+> A ProVerif model covers the Mode 1/2 login (`formal/`). There has been **no external audit**. Do not protect
 > real accounts with it yet.
 
 ---
@@ -44,8 +44,7 @@ reasons in [`threat-model.md` §4](threat-model.md#4-what-each-mode-protects-spe
 | Learning which accounts exist | ✅ fake salts, dummy keys, identical responses and timing, with the gaps listed in §3 below | ✅ same |
 | A proof relayed from a phishing origin (extension mode only) | ✅ the browser binds the origin into the proof | ❌ OPAQUE logins carry no origin binding (D-063) |
 
-¹ Except the one-time lazy bcrypt migration (§9.6): an imported account's first login sends the password once,
-over TLS, and only from a client created with `legacyLogin: true`.
+¹ Except opt-in lazy bcrypt migration (§9.6). A client with `legacyLogin: true` sends the password over TLS on each legacy attempt until the upgrade succeeds.
 
 **Unsaid does not protect against:**
 
@@ -76,7 +75,7 @@ SPEC §2.4 (D-031) requires this list here, word for word. It is written for use
 - **A pending OPAQUE registration answers `/opaque/register/start` from the account's real OPRF key** (§11, R4 C1, D-066): its owner re-registers through that route. Someone holding a database dump with the pending `opaque_record` can therefore test password guesses through `register/start` (uncounted, per-IP limited) until the pending record is verified, replaced or expires (24 h). Once the account is active or locked the route answers from a per-name fake key.
 - **An OPAQUE password change does not bind the new record to the proof** (§11, D-064 (3)): OPAQUE has no Schnorr `ACTION`, so the finalization authorizes "this session's change", not a specific new `upload`. Someone who can rewrite the request in flight (TLS broken) could swap in their own `upload`; the single-use challenge, the session and TLS carry that binding.
 - **Wrap mode makes old bcrypt hashes login-equivalent** (§9.6). Any surviving copy of a wrapped account's old hash logs in directly. Use the lazy path unless old copies can be ruled out.
-- **The lazy bcrypt migration sends the password once** (§9.6), over TLS, on each account's first login after import. A client with `legacyLogin` on trusts the server's mode answer: whoever answers `login/start` (a compromised server, an active TLS-terminating proxy) can make it send the password. Keep the option off (the default) outside a migration window; the extension (§13.3) never turns it on (D-057).
+- **Lazy bcrypt migration sends the typed password** (§9.6) over TLS on each legacy login attempt until the upgrade succeeds. A client with `legacyLogin` on trusts the server's mode answer: whoever answers `login/start` (a compromised server, an active TLS-terminating proxy) can make it send the password. Keep the option off (the default) outside a migration window; the extension (§13.3) never turns it on (D-057).
 - **Policy proofs do not prove that the policy-compliant password is the one behind `X`** (§12.4). A modified client can lie.
 - **`requireProof` checks registration only** (D-085): password change, reset and OPAQUE registration set passwords without a policy proof, so an account registered with a proof can change to a weak password at once. The upgrade out of wrap/legacy never enforces the policy (§9.6).
 - **Lockout can be abused**: anyone who knows a username can, over about nine hours of backoff, lock the account; the owner unlocks it by password reset (§10.4).
@@ -241,8 +240,7 @@ rotated in place: with a new setup, no existing OPAQUE account can log in.
    `tools/force-reset/README.md`). It locks every *active* OPAQUE record and ends its sessions (D-090); pending ones expire within 24 h, and any
    account can still reset.
 2. Generate a new setup with `generateOpaqueServerSetup()`, store it, and restart all instances with it.
-3. Tell OPAQUE users to reset their password (§9.4). The reset writes a new record under the new setup, in the
-   mode the client is configured for. Tell them that anyone holding the old setup and the database could guess
+3. Tell OPAQUE users to reset their password (§9.4). The reset writes a new OPAQUE record under the new setup. Tell them that anyone holding the old setup and the database could guess
    their old password offline, so a password reused elsewhere should be changed there too.
 
 **If it is lost**, follow the same steps; there is nothing to recover.

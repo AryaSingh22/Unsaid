@@ -125,8 +125,8 @@ describe("equal work on the deployed path (SPEC §10.2, §10.3)", () => {
   });
 
   it("register: under vs over the per-address mail cap (R3 I4, D-059)", async () => {
-    // Both paths create a pending record; the capped one always uses the same address, so after
-    // its first 3 runs (warmup) it replaces its own pending record and queues no mail. (The
+    // The capped path preserves the last deliverable record at the same address. After
+    // its first 3 runs (warmup) it queues no more mail. (The
     // taken paths above are over the cap too after their first 3 runs.)
     const r = await compare(
       (i) => timed("/register", reg(`h${String(i).padStart(4, "0")}`, `h${String(i).padStart(4, "0")}@example.com`), 202),

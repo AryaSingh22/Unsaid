@@ -14,7 +14,7 @@ import {
 } from "@unsaid/wasm/node";
 
 import type { UnsaidMail } from "../src/index.js";
-import { PASSWORD, REALM, RESET_URL, WRONG, harness, sessionCookieOf, startMongo, stopMongo, type Harness } from "./harness.js";
+import { key, KDF, SALT, PASSWORD, REALM, RESET_URL, WRONG, harness, sessionCookieOf, startMongo, stopMongo, type Harness } from "./harness.js";
 
 beforeAll(startMongo);
 afterAll(stopMongo);
@@ -362,6 +362,12 @@ describe("OPAQUE password reset (SPEC §9.4, §11, D-064)", () => {
     await h.db.collection("unsaid_users").updateOne({ username: "alice" }, { $set: { status: "locked" }, $inc: { record_rev: 1 } });
     const link = await resetLink(h, "alice@example.com");
     expect(link.username).toBe("alice");
+    // A stale reset UI cannot convert this account to Schnorr or spend the link.
+    const wrongMode = await h.post("/password/reset/complete", {
+      token: link.token,
+      new: { salt: SALT, kdf: KDF, public_key: key(NEW_PASSWORD, "alice", SALT).publicKey },
+    });
+    expect(wrongMode.status).toBe(409);
     const up = await resetUpload(h, link.token, link.username, NEW_PASSWORD);
     const r = await h.post("/opaque/password/reset/complete", { token: link.token, upload: up }, { cookie });
     expect(r.status).toBe(200);

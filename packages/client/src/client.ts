@@ -6,7 +6,7 @@
  * The password goes to the Web Worker in the very first step (`prepare`), before any network
  * request, and the main thread keeps no reference to it afterwards — with one exception: `login`
  * holds the caller's string until `login/start` answers, because an imported `legacy-bcrypt`
- * account needs it sent once, as typed, to `legacy/login` (SPEC §9.6, §2.4, D-054; only with the
+ * account needs it sent for each legacy attempt, as typed, to `legacy/login` (SPEC §9.6, §2.4, D-054; only with the
  * `legacyLogin` option on, D-057), and a
  * wrapped one (`schnorr-bcrypt-wrap-v1`) needs it as typed in the worker, for bcrypt (D-055; it
  * never leaves the device). For every other account the reference is dropped unused. JavaScript strings cannot be wiped
@@ -132,6 +132,8 @@ export interface UnsaidPasswordCheckConfig {
    * If the range cannot be fetched or does not parse, the check is skipped (fail-open, D-084).
    */
   readonly breached?: boolean | { readonly rangeUrl: string };
+  /** Reports the opt-in check on submission, including an unavailable range service. */
+  readonly onBreachCheck?: (outcome: PasswordCheckResult["breach"]) => void;
 }
 
 /** The result of {@link UnsaidClient.checkPassword}. */
@@ -166,8 +168,8 @@ export interface UnsaidClientOptions {
    * only picks the mode of *new* records: `login` always follows the mode `login/start` answers,
    * so one client logs in Schnorr and OPAQUE accounts alike. `kdf` does not apply to OPAQUE
    * records, whose key-stretching parameters are fixed at `kdf_v1` (D-062). `completeReset`
-   * also writes a new record, so `mode` picks its kind too; `changePassword` keeps the account's
-   * own kind (D-064).
+   * preserves OPAQUE even with a default client. An explicitly OPAQUE client upgrades
+   * Schnorr records on reset. Password changes preserve the current mode.
    */
   readonly mode?: UnsaidRecordMode;
   /** `fetch` credentials mode, so the session cookie is stored. Default `"same-origin"`. */
@@ -334,7 +336,7 @@ export interface UnsaidClient {
    * record stays, and the offer comes again at the next login) and does not fail the login.
    *
    * An imported account not yet migrated (`login/start` answers `legacy-bcrypt`, SPEC §9.6)
-   * logs in once with `legacy/login`, which sends the password as typed over TLS (the one
+   * logs in with `legacy/login` until upgrade succeeds, which sends the password as typed over TLS (the one
    * exception to "never sent", §2.4), **only if the client was created with `legacyLogin: true`**;
    * otherwise the login fails with `unsupported_mode` and nothing more is sent (D-057). On success the client derives the account's first Unsaid
    * key from the same (normalized) password with a fresh salt and the offered parameters and
@@ -383,11 +385,8 @@ export interface UnsaidClient {
    * (OQ-22), so call `login` next. `invalid_credentials` means the link is invalid, used or
    * expired; `conflict` means the account changed meanwhile: request a new link.
    *
-   * A reset writes a new record, so this client's `mode` picks its kind, as for `register`
-   * (D-064): with `mode: "opaque-v1"` it runs OPAQUE registration for the link's username, its
-   * OPRF step authorized by the token (`/opaque/password/reset/start`, R4 C1), and posts the
-   * upload to `/opaque/password/reset/complete`, and the
-   * account is OPAQUE from then on, whatever it was before (and Schnorr likewise by default).
+   * The default client discovers the account mode via login/start without sending a proof.
+   * OPAQUE accounts stay OPAQUE. An explicitly OPAQUE client also upgrades Schnorr accounts.
    */
   completeReset(input: CompleteResetInput): Promise<CompleteResetResult>;
   /**
@@ -464,6 +463,7 @@ function isPasswordCheckConfig(c: UnsaidPasswordCheckConfig): boolean {
   const min: unknown = c["minLength"];
   const b: unknown = c["breached"];
   return (
+    (c["onBreachCheck"] === undefined || typeof c["onBreachCheck"] === "function") &&
     (min === undefined || (typeof min === "number" && Number.isInteger(min) && min >= 0 && min <= 256)) &&
     (b === undefined ||
       typeof b === "boolean" ||
@@ -610,6 +610,7 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
     try {
       res = await doFetch(base + path, {
         method: "POST",
+        signal: AbortSignal.timeout(30_000),
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
         credentials,
@@ -838,6 +839,7 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
     try {
       const res = await doFetch(rangeUrl + prefix, {
         method: "GET",
+        signal: AbortSignal.timeout(8_000),
         headers: { "Add-Padding": "true" },
         credentials: "omit",
         referrerPolicy: "no-referrer",
@@ -894,7 +896,9 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
   /** Screens a new password if the client is configured to, and refuses one that fails. */
   async function enforce(password: string, field: "password" | "newPassword"): Promise<void> {
     if (!screening) return;
-    const [issue] = issuesOf(await screen(password, field));
+    const result = await screen(password, field);
+    if (rangeUrl !== undefined) options.passwordCheck?.onBreachCheck?.(result.breach);
+    const [issue] = issuesOf(result);
     if (issue === "too_short") throw new UnsaidClientError("password_too_short", { field });
     if (issue === "breached") throw new UnsaidClientError("password_breached", { field });
   }
@@ -1104,7 +1108,19 @@ export function createUnsaidClient(options: UnsaidClientOptions): UnsaidClient {
           const err = fromEngine(e);
           throw err.field === "password" ? new UnsaidClientError(err.code, { field: "newPassword" }) : err;
         });
-      if (registerOpaque) {
+      // Use the existing mode discovery exchange, including for links sent before this
+      // client was installed. The server independently refuses a downgrade at the swap.
+      let resetOpaque = registerOpaque;
+      if (!resetOpaque) {
+        try {
+          const start = decodeLoginStart(await post("/login/start", { username: prepared.username }, 200));
+          resetOpaque = start.mode === OPAQUE_MODE;
+        } catch (error) {
+          discard(prepared.ticket);
+          throw error;
+        }
+      }
+      if (resetOpaque) {
         // OPAQUE registration for the link's username, evaluated under the token's account key
         // (`reset/start`, R4 C1, D-066), then the token (SPEC §9.4, §11, D-064).
         const upload = await opaqueUpload(prepared, (request) =>

@@ -3,10 +3,8 @@
  *
  * - the Unsaid endpoints (`@unsaid/server`) under `/unsaid`, with `policy.requireProof` (SPEC
  *   §12.3, S33c): the register page's Schnorr registrations carry a ZK policy proof,
- * - two more copies over the same database: `/unsaid-strict` with `requireOriginBinding: true`
- *   (SPEC §13.3, S27), where the attack lab's extension-mode half of the phishing panel logs in
- *   (the extension has no prover, D-083 (4)), and `/unsaid-lab` without the policy proof, where
- *   the lab's clients register their weak victims (`UNSAID_LAB_BASE`),
+ * - two lab routers sharing a separate collection prefix and cookie. Only the strict lab
+ *   router requires origin binding. Lab registrations omit the policy proof.
  * - the policy proof's assets (`policy.json`, `tree.bin`, `policy.crs`) under `/policy`, so a
  *   registration contacts no third party (`policy-assets.ts`, D-086). The server refuses to start
  *   without a `tools/blocklist/out/tree.bin` that matches `root.json`
@@ -34,13 +32,13 @@
  *   otherwise a fresh setup per run.
  * - `UNSAID_DEMO_AUTO_ACTIVATE`: which new records are activated at once instead of staying
  *   `pending_verification` until the emailed link is used (D-045, D-050, D-073): `1` every record,
- *   `lab` only the attack lab's own accounts (`LAB_EMAIL_PATTERN`, public anyway, D-071), `0` none
+ *   `lab` only the attack lab's own accounts (separate collections), `0` none
  *   (the lab's Unsaid side then cannot log in). Default: `1` only for the throwaway in-memory
  *   database in development (R2 M3); `lab` with `MONGO_URL` or `NODE_ENV=production` (R5 I3).
  * - `MAILPIT_URL`: a Mailpit web/API address, e.g. `http://localhost:8025` (`docker compose up`
  *   at the repository root starts one). Account mail is delivered there through Mailpit's
  *   HTTP send API; open the UI to click the verification or reset link. Without it mail is
- *   dropped and only its kind is printed: links carry tokens and are never logged (CLAUDE.md
+ *   dropped with a fixed notice: links carry tokens and are never logged (CLAUDE.md
  *   rule 3).
  * - `UNSAID_LAB_PHISH_PORT`: a second port, on `127.0.0.1`, that serves the same pages under
  *   another origin (`http://127.0.0.1:<port>`): the attack lab's "phishing site" for extension
@@ -60,7 +58,6 @@ import {
   requireSession,
   unsaidRouter,
   type UnsaidMail,
-  type UserStore,
 } from "@unsaid/server";
 
 import {
@@ -68,10 +65,12 @@ import {
   DEFAULT_PORT,
   DEMO_POLICY,
   DEMO_REALM,
+  LAB_COLLECTION_PREFIX,
   LEGACY_BASE,
   UNSAID_BASE,
   UNSAID_LAB_BASE,
   UNSAID_STRICT_BASE,
+  type DemoConfig,
 } from "../shared/config.js";
 import { autoActivate, autoActivatePolicy } from "./auto-activate.js";
 import { breachRouter } from "./breach.js";
@@ -154,11 +153,12 @@ const assets = policyAssets();
 const mongo = await connectMongo();
 const db = mongo.client.db(env["MONGO_DB"] ?? "unsaid_demo");
 const stores = mongoStores(db);
-await stores.ready;
+const labStores = mongoStores(db, { collectionPrefix: LAB_COLLECTION_PREFIX });
+await Promise.all([stores.ready, labStores.ready]);
 
 /** Auto-activation (D-045, D-073): every record only where the data is thrown away anyway (R2 M3). */
 const activation = autoActivatePolicy(env);
-const users: UserStore = autoActivate(stores.users, activation);
+const users = autoActivate(stores.users, activation);
 if (activation === "all") {
   process.stdout.write("demo: new registrations are activated at once, without email verification (D-045)\n");
 } else if (activation === "lab") {
@@ -228,7 +228,8 @@ function render(mail: UnsaidMail): { subject: string; text: string } {
  * the mail's kind: next to the request log line, `account_exists` or `username_taken` would tell
  * a log reader which addresses and names are taken (SPEC §9.1, §10.6; R3 M7).
  */
-async function sendMail(mail: UnsaidMail): Promise<void> {
+async function sendMail(mail: UnsaidMail, signal: AbortSignal): Promise<void> {
+  if (activation === "all" && mail.kind === "verify_email") return;
   const mailpit = env["MAILPIT_URL"];
   if (mailpit === undefined) {
     process.stdout.write("demo: mail dropped (set MAILPIT_URL to deliver it to Mailpit)\n");
@@ -237,6 +238,7 @@ async function sendMail(mail: UnsaidMail): Promise<void> {
   const { subject, text } = render(mail);
   const res = await fetch(new URL("/api/v1/send", mailpit), {
     method: "POST",
+    signal,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       From: { Email: "noreply@demo.unsaid.localhost", Name: "Unsaid demo" },
@@ -269,18 +271,15 @@ const unsaid = unsaidRouter({
   ...routerOptions,
   policy: { requireProof: true, minLength: DEMO_POLICY.minLength, blocklistRoot: DEMO_POLICY.blocklistRoot },
 });
-/**
- * The same deployment (same database, secret and OPAQUE setup), refusing `web-unbound` proofs
- * (SPEC §13.3): only a proof bound to `origin:<origin>` logs in a Schnorr account here. Both
- * routers share one session store, so a session from either works on `/api/me` and logout.
- */
-const unsaidStrict = unsaidRouter({ ...routerOptions, requireOriginBinding: true });
-/**
- * The attack lab's deployment (same database, secret and setup), without the policy proof: the
- * breach panel registers weak victims here, as a client that skips the proof could anywhere
- * (SPEC §12.4). Lab accounts log in on any of the three routers.
- */
-const unsaidLab = unsaidRouter(routerOptions);
+// Lab addresses are fictional. Never deliver lab mail to the ordinary inbox.
+const labOptions = {
+  ...routerOptions,
+  sessions: { cookieName: "__Host-unsaid_lab" },
+  stores: { ...labStores, users: autoActivate(labStores.users, activation, true) },
+  mail: { ...routerOptions.mail, send: async () => {} },
+};
+const unsaidStrict = unsaidRouter({ ...labOptions, requireOriginBinding: true });
+const unsaidLab = unsaidRouter(labOptions);
 if (secret instanceof Uint8Array) secret.fill(0);
 if (opaqueSetup instanceof Uint8Array) opaqueSetup.fill(0);
 
@@ -295,26 +294,33 @@ app.use(UNSAID_LAB_BASE, unsaidLab);
 app.use(LEGACY_BASE, await legacyRouter(db, origin));
 app.use(BREACH_BASE, breachRouter(db, origin));
 
+app.get("/api/config", (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ mail: Boolean(env["MAILPIT_URL"]), autoActivate: activation === "all", temporary: !env["MONGO_URL"] } satisfies DemoConfig);
+});
+
 app.get("/lab/config", (_req: Request, res: Response) => {
   res.setHeader("Cache-Control", "no-store");
   res.json({ realOrigin: origin, phishOrigin });
 });
 
-app.get("/api/me", requireSession(unsaid), (req: Request, res: Response) => {
-  res.setHeader("Cache-Control", "no-store");
-  res.json({ userId: req.unsaidSession?.userId });
-});
+for (const [prefix, router] of [["/api", unsaid], ["/lab/api", unsaidLab]] as const) {
+  app.get(prefix + "/me", requireSession(router), (req: Request, res: Response) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ userId: req.unsaidSession?.userId });
+  });
 
-// Logout changes state, so it gets the same CSRF guard as the Unsaid POSTs (SPEC §10.5, D-044).
-app.post("/api/logout", async (req: Request, res: Response) => {
-  res.setHeader("Cache-Control", "no-store");
-  if (req.headers.origin !== origin) {
-    res.status(403).json({ error: "forbidden_origin" });
-    return;
-  }
-  await unsaid.revokeSession(req, res);
-  res.status(204).end();
-});
+  // Logout changes state, so it gets the same CSRF guard as the Unsaid POSTs (SPEC §10.5, D-044).
+  app.post(prefix + "/logout", async (req: Request, res: Response) => {
+    res.setHeader("Cache-Control", "no-store");
+    if (req.headers.origin !== origin) {
+      res.status(403).json({ error: "forbidden_origin" });
+      return;
+    }
+    await router.revokeSession(req, res);
+    res.status(204).end();
+  });
+}
 
 const server = createHttpServer(app);
 /** The lab's "phishing site": the same app under another origin (S27). */
@@ -351,13 +357,16 @@ phishServer?.listen(phishPort, "127.0.0.1", () => {
   process.stdout.write(`demo: attack-lab phishing origin on ${phishOrigin ?? ""}\n`);
 });
 
+let stopping = false;
 async function shutdown(): Promise<void> {
-  server.close();
-  phishServer?.close();
-  await unsaid.mailIdle();
-  await unsaidStrict.mailIdle();
-  await unsaidLab.mailIdle();
-  await unsaid.close();
+  if (stopping) return;
+  stopping = true;
+  // Wait for active requests before draining their mail and releasing the stores.
+  const stopHttp = (http: typeof server) => new Promise<void>((resolve) => http.close(() => resolve()));
+  await Promise.all([stopHttp(server), phishServer && stopHttp(phishServer)]);
+  const routers = [unsaid, unsaidStrict, unsaidLab];
+  await Promise.all(routers.map((router) => router.mailIdle()));
+  await Promise.all(routers.map((router) => router.close()));
   await mongo.stop();
   process.exit(0);
 }

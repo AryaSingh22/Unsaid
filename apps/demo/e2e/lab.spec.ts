@@ -47,7 +47,7 @@ test("the inspector shows the plaintext password in the legacy body and only a p
   await expect(legacy.getByTestId("status")).toContainText("Logged in.");
 
   await submit(unsaid, "Register", a);
-  await expect(unsaid.getByTestId("status")).toContainText("Registered.");
+  await expect(unsaid.getByTestId("status")).toContainText("Registration request accepted");
   await submit(unsaid, "Log in", a);
   await expect(unsaid.getByTestId("status")).toContainText("Logged in.");
 

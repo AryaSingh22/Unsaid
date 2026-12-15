@@ -75,11 +75,11 @@ function LoginForm(props: {
       </label>
       {props.children}
       <div className="buttons">
-        <button type="submit" value="register" disabled={props.status.kind === "busy"}>
-          Register
-        </button>
         <button type="submit" value="login" disabled={props.status.kind === "busy"}>
           Log in
+        </button>
+        <button type="submit" value="register" disabled={props.status.kind === "busy"}>
+          Register
         </button>
       </div>
       <StatusLine status={props.status} />
@@ -132,7 +132,7 @@ function UnsaidPanel(): ReactNode {
         result === "registered"
           ? {
               kind: "ok",
-              text: `Registered. The server stored ${mode === "opaque-v1" ? "an OPAQUE record" : "a public key"}. Lab accounts are activated at once unless the demo runs with auto-activation off (docs/demo.md).`,
+              text: "Registration request accepted. Try logging in to confirm the account.",
             }
           : result === "ok"
             ? { kind: "ok", text: "Logged in. The server checked the login and never saw the password." }
@@ -293,8 +293,8 @@ export function Lab(): ReactNode {
       <h1>Attack lab</h1>
       <p>
         The same login done two ways. Register a username and password on both sides, log in on both, and compare
-        what each one sends to the server. Logging in here, and the nonce-reuse and phishing panels below, replace this
-        browser's demo session with the account they log in as.
+        what each one sends to the server. The lab has separate accounts and a separate session.
+        Logging in here leaves your regular demo session unchanged.
       </p>
       <p className="lab-warning" role="note" data-testid="lab-throwaway-warning">
         ⚠️ Use a made-up password, not one you use anywhere else. Every account created here can be downloaded by

@@ -3,7 +3,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 /**
  * The attack lab's nonce-reuse and phishing panels (SPEC §14 panels 4–5, S24, D-072):
  * - with the insecure-demo build, two victim logins share one commitment R, and the attacker
- *   recovers x from them and logs in as the victim (same `/api/me` user id); the red banner is up;
+ *   recovers x from them and logs in as the victim (same `/lab/api/me` user id); the red banner is up;
  * - the release client never repeats R;
  * - a password typed into the fake page is captured and logs in at the real site, on both sides;
  *   the text follows SPEC §2.2 / §2.3; without the extension loaded, the extension-mode half says
@@ -30,7 +30,7 @@ async function submit(form: Locator, button: "Register" | "Log in", a: { usernam
 async function register(page: Page, side: "Legacy login" | "Unsaid login", a: { username: string; password: string }): Promise<void> {
   const form = page.getByRole("form", { name: side });
   await submit(form, "Register", a);
-  await expect(form.getByTestId("status")).toContainText("Registered.");
+  await expect(form.getByTestId("status")).toContainText(side === "Legacy login" ? "Registered." : "Registration request accepted");
 }
 
 test("nonce reuse: two victim logins reveal x and the attacker logs in as the victim", async ({ page }) => {
@@ -64,7 +64,7 @@ test("nonce reuse: two victim logins reveal x and the attacker logs in as the vi
   await test.info().attach("nonce-reuse-panel", { body: await panel.screenshot(), contentType: "image/png" });
 
   // The session is the victim's.
-  const me = await page.request.get("/api/me");
+  const me = await page.request.get("/lab/api/me");
   expect(me.status()).toBe(200);
   expect(((await me.json()) as { userId: string }).userId).toBe(victimUser);
 

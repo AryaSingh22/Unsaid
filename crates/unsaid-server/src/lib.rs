@@ -4,12 +4,10 @@
 //! [`decode_request`], calls one [`Server`] method, and turns the result into a response with
 //! [`ServerError::status`] / [`ServerError::body`] or the success types' `response()`.
 //!
-//! - [`Server::register`] (SPEC §8.4, §9.1, §10.3): validates the `new` record and stores it as
-//!   `pending_verification` with one atomic [`UserStore::register_pending`] (unique username and
-//!   email, pending replacement, D-050), so every path does the same store work, gets the same
-//!   `202` and yields one [`RegistrationMail`] for the transport's queue, unless the address had
-//!   [`REGISTRATION_MAILS_PER_WINDOW`] this hour ([`RateLimiter::take_registration_mail`], on
-//!   every path, D-059).
+//! - [`Server::register`] (SPEC §9.1): validates the request and reserves a mail slot via
+//!   [`RateLimiter::take_registration_mail`]. With a slot, [`UserStore::register_pending`]
+//!   applies the unique name and address rules and the transport queues a [`RegistrationMail`].
+//!   Capped retries preserve existing links. All accepted requests get the same `202`.
 //! - [`Server::verify`] (SPEC §9.1): a 32-byte token, stored only as SHA-256, single use, 24 h
 //!   ([`PENDING_TTL_SECS`]); one atomic [`UserStore::activate`].
 //! - [`Server::login_start`] (SPEC §8.4, §10.2): a stored single-use challenge plus the record's

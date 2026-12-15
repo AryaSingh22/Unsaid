@@ -241,6 +241,29 @@ describe("verify (SPEC §9.1)", () => {
     expect((await h.post("/verify", { token })).status).toBe(200);
   });
 
+  it("bounds a stuck mail send and continues draining the queue", async () => {
+    let aborted = false;
+    const delivered: string[] = [];
+    const h = await harness({
+      mail: {
+        verifyUrl: VERIFY_URL, resetUrl: RESET_URL, timeoutMs: 20,
+        send: async (mail, signal) => {
+          if (mail.to === "alice@example.com") {
+            signal.addEventListener("abort", () => { aborted = true; });
+            return new Promise<void>(() => {});
+          }
+          delivered.push(mail.to);
+        },
+      },
+    });
+    await h.register("alice");
+    await h.register("bob");
+    await h.unsaid.mailIdle();
+    expect(aborted).toBe(true);
+    expect(delivered).toEqual(["bob@example.com"]);
+    expect(h.logs.some((e) => e.reason === "mail send timed out")).toBe(true);
+  });
+
   it("delivers mail after the response; a failing mailer is logged without data", async () => {
     const sent: string[] = [];
     const h = await harness({

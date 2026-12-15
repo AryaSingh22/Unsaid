@@ -99,7 +99,8 @@ typed password to `/legacy/login` when `login/start` answers `legacy-bcrypt`, an
 never asked. No proof leaves the extension, but the password leaves the page. This is why
 `opaqueOnly` refuses `legacyLogin`.
 
-A pinned account that a reset turns back into a Schnorr account can no longer log in through the
+The current client and router preserve OPAQUE on reset. A pinned account converted to Schnorr
+by an older deployment can no longer log in through the
 extension on that origin. Remove the extension's data (or reinstall it) to clear the pins. There
 is no UI for that yet.
 

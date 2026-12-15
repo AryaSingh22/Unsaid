@@ -9,7 +9,7 @@
  *
  * The attacker then takes the victim's public key `X` from the breach dump (panel 3's endpoint),
  * recovers `x = (s₁ − s₂) / (c₁ − c₂)` inside the insecure build (`insecureDemoRecoverKey`), and
- * logs in as the victim with a fresh challenge. `GET /api/me` before and after shows the same user
+ * logs in as the victim with a fresh challenge. `GET /lab/api/me` before and after shows the same user
  * id. `x` is never shown: it stays in a WASM key handle like any derived key, and the panel shows
  * only that `x·G` equals `X` (CLAUDE.md rule 3).
  */
@@ -39,7 +39,7 @@ interface Capture {
 interface Victim {
   username: string;
   captures: [Capture, Capture];
-  /** `GET /api/me` right after the victim's second login. */
+  /** `GET /lab/api/me` right after the victim's second login. */
   userId: string | null;
 }
 
@@ -106,9 +106,9 @@ async function loginWith(
   return { capture: { challenge_id: start.challenge_id, nonce: start.nonce, commitment, response }, status: finish.status };
 }
 
-/** `GET /api/me`: the logged-in user id, or `null`. */
+/** `GET /lab/api/me`: the logged-in user id, or `null`. */
 async function me(): Promise<string | null> {
-  const res = await fetch("/api/me", { credentials: "same-origin", cache: "no-store" });
+  const res = await fetch("/lab/api/me", { credentials: "same-origin", cache: "no-store" });
   if (res.status !== 200) return null;
   const body = (await res.json()) as { userId?: unknown };
   return typeof body.userId === "string" ? body.userId : null;
@@ -150,7 +150,7 @@ async function victimLogsInTwice(w: InsecureWasm, onStep: (text: string) => void
 /** The attacker: `X` from the dump, `x` from the two captures, then a fresh login as the victim. */
 async function attackerLogsIn(w: InsecureWasm, victim: Victim, onStep: (text: string) => void): Promise<Attack> {
   // Leave the victim's session, so the session after the attack can only be the attacker's.
-  await fetch("/api/logout", { method: "POST", credentials: "same-origin", cache: "no-store" });
+  await fetch("/lab/api/logout", { method: "POST", credentials: "same-origin", cache: "no-store" });
   onStep("Dumping the database for the victim's public key X…");
   const res = await fetch(`${BREACH_BASE}/dump`, { method: "POST", credentials: "same-origin", cache: "no-store", redirect: "error" });
   if (!res.ok) throw new LabStepError(`The dump request answered ${res.status}.`);
@@ -282,7 +282,7 @@ export function NonceReusePanel(): ReactNode {
         public key <code>X</code> can compute the secret key: <code>x = (s₁ − s₂) / (c₁ − c₂)</code>. Here the victim's
         logins are read off the wire (as in the replay panel) and <code>X</code> comes from the breach dump.
       </p>
-      <p className="note">This logs this browser out and in as the victim, so any demo session you had is replaced.</p>
+      <p className="note">This logs this browser out and in as the victim, so any lab session you had is replaced.</p>
 
       {!INSECURE_DEMO_BUILT ? (
         <p className="error" data-testid="insecure-missing">
@@ -350,13 +350,13 @@ export function NonceReusePanel(): ReactNode {
                 <td data-testid="nonce-login-status">{attack.loginStatus}</td>
               </tr>
               <tr>
-                <th>/api/me after the victim's login</th>
+                <th>/lab/api/me after the victim's login</th>
                 <td>
                   <code data-testid="nonce-victim-user">{victim.userId ?? "–"}</code>
                 </td>
               </tr>
               <tr>
-                <th>/api/me after the attacker's login</th>
+                <th>/lab/api/me after the attacker's login</th>
                 <td>
                   <code data-testid="nonce-attacker-user">{attack.userId ?? "–"}</code>
                 </td>

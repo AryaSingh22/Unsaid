@@ -294,6 +294,17 @@ describe("OPAQUE password change + reset (SPEC §9.3, §9.4, §11, S20b, D-064)"
     expect(worker.engine.held).toBe(0);
   });
 
+  it("a default client preserves OPAQUE on reset and can sign in again", async () => {
+    const { server, client: c, worker } = await opaqueSignedIn();
+    await c.requestReset({ email: "alice@example.com" });
+    const link = new URLSearchParams(server.lastResetLink ?? "");
+    await c.completeReset({ token: link.get("t") ?? "", username: "alice", newPassword: NEW_PASSWORD });
+    expect(server.bodies("/password/reset/complete")).toHaveLength(0);
+    expect(server.bodies("/opaque/password/reset/complete")).toHaveLength(1);
+    await expect(c.login({ username: "alice", password: NEW_PASSWORD })).resolves.toEqual({ status: "ok" });
+    expect(worker.engine.held).toBe(0);
+  });
+
   it("completeReset with mode opaque-v1 writes an OPAQUE record for the link's username", async () => {
     const server = new MockServer();
     // A Schnorr account, reset by an OPAQUE client: the reset picks the new record's kind.

@@ -104,7 +104,7 @@ test("opt-in Have I Been Pwned: a breached password is refused; only a 5-digit p
   await fillRegister(page, a);
   await page.getByLabel("Also check Have I Been Pwned").check();
   await page.getByRole("button", { name: "Register" }).click();
-  await expect(page.getByTestId("status")).toContainText("Check your email");
+  await expect(page.getByTestId("status")).toContainText("Registration request accepted");
 });
 
 /** Aztec's CRS hosts, which bb.js would download the CRS from without the pinned file (D-086). */
@@ -148,7 +148,7 @@ test("a compliant password registers with a real policy proof, made from same-or
   await fillRegister(page, a);
   await expect(page.getByTestId("policy-note")).toContainText("zero-knowledge proof");
   await page.getByRole("button", { name: "Register" }).click();
-  await expect(page.getByTestId("status")).toContainText("Check your email");
+  await expect(page.getByTestId("status")).toContainText("Registration request accepted");
 
   // One registration, with the proof (UltraHonk with ZK: 14,656 bytes, strict base64url).
   expect(bodies).toHaveLength(1);

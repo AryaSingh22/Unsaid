@@ -8,9 +8,10 @@ https://github.com/user-attachments/assets/043fefbe-9875-441b-86cb-229dd6d9ffe2
 **[v0.1.0 is out.](https://github.com/AryaSingh22/Unsaid/releases/tag/v0.1.0)** `npm i @unsaid/client @unsaid/server`
 for the browser and Express, or the Rust crates `unsaid-core`, `unsaid-server` and `unsaid-opaque`.
 
-Password login where the password never leaves the browser. The client proves it knows the password
-(a Schnorr proof over Ristretto255, or OPAQUE through `opaque-ke`) instead of sending it. Server logs,
-TLS-terminating proxies and a stolen database never see a password.
+With Schnorr and OPAQUE, the browser proves knowledge of a password without transmitting it.
+Optional lazy bcrypt migration sends the password over TLS on each legacy attempt until
+the record upgrades. The attack lab includes a classic login for comparison.
+Use disposable credentials throughout the demo.
 
 Rust core compiled to WebAssembly, a TypeScript client and Express router, a Noir circuit for password
 policy proofs, a browser extension, and an attack lab that shows each attack against classic and
@@ -26,16 +27,16 @@ Unsaid login side by side.
   sees every password, a reused Schnorr nonce that gives the key away, and a phishing page that relays
   logins. [docs/demo.md](docs/demo.md)
 - **Migration from bcrypt.** Import existing bcrypt hashes and move users without a mass reset: the
-  lazy path checks the old hash once at each user's first login and upgrades the record, and the wrap
+  opt-in lazy path transmits the typed password until the upgrade succeeds. The wrap
   tool (`tools/migrate-bcrypt`) converts every record at once when no copy of the old hashes survives.
   `tools/force-reset` retires accounts that never come back. SPEC §9.6.
-- **Zero-knowledge blocklist proof.** At registration the browser proves, with a Noir circuit, that the
-  new password is at least 15 characters and not on a common-password blocklist (a Merkle
-  non-membership proof), without revealing it. The server verifies the proof with `requireProof`.
-  The limits of that proof are spelled out (SPEC §12.4). [circuits/](circuits/)
+- **Zero-knowledge blocklist proof.** The demo checks a minimum of 15 characters and a common-password
+  blocklist at Schnorr registration. With `requireProof`, the server verifies that a compliant password
+  was checked. The proof cannot link that password to the registered key. OPAQUE registration, password
+  changes, recovery and upgrades do not require this proof. [Policy limitations](docs/security.md#3-known-limitations)
 - **Code integrity.** Reproducible builds checked by a double build, SRI on the entry script, the
   `.wasm` pinned by hash from that script, a Manifest V3 extension that binds the browser's origin into
-  each proof, and a WEBCAT integration plan. [docs/reproducible-builds.md](docs/reproducible-builds.md),
+  Schnorr proofs, and a WEBCAT integration plan. [docs/reproducible-builds.md](docs/reproducible-builds.md),
   [docs/code-integrity.md](docs/code-integrity.md), [extension/](extension/)
 
 ## Quick start
@@ -64,8 +65,13 @@ passwords, never as a real login): [docs/demo.md](docs/demo.md).
 ```bash
 cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 pnpm -r test
-pnpm --filter demo exec playwright test     # after: pnpm --filter demo exec playwright install chromium
+bash crates/unsaid-wasm/scripts/build-insecure-demo.sh --locked
+pnpm --filter @unsaid/extension build
+pnpm --filter demo exec playwright install chromium
+pnpm --filter demo exec playwright test
 ```
+
+On memory-constrained machines, use the [serial test commands](docs/demo.md#4-tests).
 
 ## Modes
 
@@ -82,7 +88,7 @@ resistance. Full comparison: [docs/threat-model.md](docs/threat-model.md).
 ## Numbers
 
 Client login (Argon2id + proof) **37 ms** median in a desktop browser; server verification **0.33 ms**
-(Mode 1) and **1.33 ms** (Mode 3) in WASM; policy proof in the browser 1.8–3.1 s. Details and
+(Mode 1) and **1.33 ms** (Mode 3) in WASM; one-thread policy proof 2.3–2.8 s cold and 1.43–1.49 s warm. Details and
 method: [docs/benchmarks.md](docs/benchmarks.md).
 
 ## Security
@@ -98,12 +104,12 @@ method: [docs/benchmarks.md](docs/benchmarks.md).
 - [SPEC.md](SPEC.md) what is built (normative) · [PLAN.md](PLAN.md) build order and status ·
   [DECISIONS.md](DECISIONS.md) why things changed
 - [docs/protocol.md](docs/protocol.md) wire format and transcript ·
-  [docs/logging.md](docs/logging.md) log events · [docs/reviews/](docs/reviews/) internal reviews R0–R7 ·
+  [docs/logging.md](docs/logging.md) log events · [docs/reviews/](docs/reviews/) internal reviews R0–R8 ·
   [formal/](formal/) ProVerif model of the Mode 1/2 login
 
 ## Layout
 
-`crates/` Rust (core, server, opaque, wasm) · `packages/` TypeScript (client, server; react in S34) · `circuits/` Noir ·
+`crates/` Rust (core, server, opaque, wasm) · `packages/` TypeScript (client, server, React, Passport and WASM) · `circuits/` Noir ·
 `tools/` CLIs (blocklist, bcrypt migration, force reset, release checks) · `extension/` MV3 extension ·
 `apps/demo/` demo and attack lab · `formal/` ProVerif · `test-vectors/` · `fuzz/` · `docs/`. SPEC §15.
 

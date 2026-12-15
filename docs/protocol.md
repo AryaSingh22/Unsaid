@@ -211,7 +211,7 @@ Every endpoint in SPEC §8.4 and §9:
 | E7 | `POST /password/reset/request` | §9.4 | none | `202` always |
 | E8 | `POST /password/reset/complete` | §9.4 | reset token | `200 {"status":"ok"}`; record replaced, account `active`, all sessions revoked, no login |
 | E9 | `POST /upgrade` | §9.5 | session + (proof **or** `upgrade_token`) | `200 {"status":"ok"}`; record swapped |
-| E10 | `POST /legacy/login` | §9.6 lazy path | bcrypt password (once) | `200` + session cookie + `upgrade {kdf, upgrade_token, expires_at, mode}` |
+| E10 | `POST /legacy/login` | §9.6 lazy path | bcrypt password until upgrade | `200` + session cookie + `upgrade {kdf, upgrade_token, expires_at, mode}` |
 
 The **registration payload** (`new`) used by E1, E6, E8 and E9 is
 `{salt, kdf, public_key, policy_proof?}`. E1 also carries `username` and `email` (required).
@@ -264,7 +264,8 @@ Content-Type: application/json
 ```
 
 **Server behaviour.** Normalize the username, validate `X` (decodes, not identity), and validate the proof
-if the policy requires one. Then:
+if the policy requires one. Reserve a mail slot. A capped retry returns the same accepted
+response and preserves the previous pending record and link. With a slot available,
 - username/email free → create a `pending_verification` record (fresh `user_id`, `record_version: 1`,
   `mode: "schnorr-v1"`) and email a verification link (E2);
 - email held only by a `pending_verification` record → replace that record (new key, new verification token) and email the new link (SPEC §9.1 step 6);
@@ -516,6 +517,10 @@ visible.
   }
 }
 ```
+The default client first discovers the mode with `login/start`. OPAQUE accounts use
+the OPAQUE reset endpoints. The server rejects a Schnorr reset for an OPAQUE account
+with `409 conflict`. It checks the record revision at replacement as well.
+
 **Server behaviour.** Hash the token with SHA-256 and **atomically consume** the stored hash (lookup by
 hash, delete-on-read, check expiry). Replace the record's key material and revoke **all** sessions.
 

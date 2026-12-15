@@ -56,9 +56,10 @@ describe("registration mail cap (SPEC §10.4, D-059)", () => {
       expect((await h.register(`pend${i}`, undefined, undefined, "victim@example.com")).status).toBe(202);
     }
     expect(await mailsTo(h, "victim@example.com")).toEqual(["verify_email", "verify_email", "verify_email"]);
-    // The pending record is still replaced (D-050 rule 3); only the mail is dropped.
+    // The last delivered link and the corresponding record survive suppressed retries.
     const rows = await h.db.collection("unsaid_users").find({ email: "victim@example.com" }).toArray();
-    expect(rows.map((r) => r["username"])).toEqual(["pend5"]);
+    expect(rows.map((r) => r["username"])).toEqual(["pend2"]);
+    await h.activate("pend2");
 
     // "username taken" mails to an address are capped the same way.
     expect((await h.register("bob")).status).toBe(202);

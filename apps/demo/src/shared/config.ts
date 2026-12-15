@@ -12,13 +12,13 @@ export const DEMO_REALM = "demo.unsaid.localhost";
 export const UNSAID_BASE = "/unsaid";
 
 /**
- * The same Unsaid deployment with `requireOriginBinding: true` (SPEC §13.3, S27): it refuses
+ * The strict lab router with `requireOriginBinding: true` (SPEC §13.3, S27): it refuses
  * `web-unbound` proofs, so only a proof the extension bound to this origin logs in a Schnorr account.
  */
 export const UNSAID_STRICT_BASE = "/unsaid-strict";
 
 /**
- * The same Unsaid deployment without `policy.requireProof` (S33c): the attack lab's clients
+ * The isolated lab router without `policy.requireProof` (S33c): the attack lab's clients
  * register and log in here. The breach panel needs weak victims (`sunshine`, `trustno1`) that the
  * register page's router at {@link UNSAID_BASE} refuses, because they come with no policy proof
  * (SPEC §12.3). The policy proof checks an honest client, not a cheating one (SPEC §12.4), and
@@ -53,9 +53,11 @@ export const LEGACY_BASE = "/lab/legacy";
 /** Where the attack lab's breach panel dumps the lab's records from (S23, D-071). */
 export const BREACH_BASE = "/lab/breach";
 
-/**
- * The throwaway address the lab gives every Unsaid account it registers (`lab-` + 12 hex digits).
- * The breach dump returns only Unsaid records with such an address, so an account made on the
- * ordinary register page never leaves the server (D-071).
- */
-export const LAB_EMAIL_PATTERN = /^lab-[0-9a-f]{12}@example\.com$/;
+/** Only lab routers can write these collections. */
+export const LAB_COLLECTION_PREFIX = "unsaid_lab_";
+
+export interface DemoConfig {
+  mail: boolean;
+  autoActivate: boolean;
+  temporary: boolean;
+}
